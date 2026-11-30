@@ -12,7 +12,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M1 Minimal dependent type theory | Done (2026-11-30). |
 | M2 Lean-compatible logical core | Partial: universe polymorphism and global axioms/definitions/theorems exist. |
 | M3 Inductive machinery | Not started. |
-| M4 Interoperability | Research done (export format 3.1.0, arena contract). No code. |
+| M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
 
 ## M0 Specification and architecture: DONE
@@ -101,7 +101,7 @@ Risks:
 
 Deliverables:
 
-1. **NDJSON reader for format 3.1.0.** It uses an in-house JSON parser, hash-table index tables, version checks, and REJECTED [malformed] for duplicate or undefined indices.
+1. **NDJSON reader for format 3.1.0.** DONE 2026-12-01. It uses an in-house JSON parser, hash-table index tables, version checks, and REJECTED [malformed] for duplicate or undefined indices. Opaque, quot and inductive records give UNKNOWN [unsupported] until M2/M3; the reader keeps their validated data. The arena run line is `lean4lisp check --format ndjson -`. Tests: `test/test-json.lisp`, `test/test-export.lisp`.
 2. **Toolchain.** Install Lean `v4.36.0` (matches arena tests), with `leanexport` and `leanchecker`.
 3. **Arena runner script.** It runs the downloaded `lean-arena-tests.tar.gz` (140 good, 98 bad) and compares against the expected outcomes.
 4. **Differential testing** against `leanchecker --from-export`, nanoda and lean4lean on the arena corpus and on our own exports.
@@ -153,5 +153,5 @@ Risks:
 ## Next three tasks
 
 1. **Proof irrelevance (M2.1).** Add C-PI-IRREL with spec text, a `DEFRULE-DOC` entry, unit tests, and an update to `decl-theorems-do-not-unfold`.
-2. **NDJSON 3.1.0 reader (M4.1)**, brought forward so that the `other/` and `tutorial/` arena tests can drive M2 and M3. Install Lean v4.36.0, and add a script that runs the arena corpus and reports wrong accepts first.
+2. **Arena runner (M4.3)**. The NDJSON reader is done. Install Lean v4.36.0, and add a script that runs the arena corpus and reports wrong accepts first.
 3. **Dependent term generator (M2.6)**, to extend the generative soundness tests beyond the simply typed fragment.

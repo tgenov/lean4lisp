@@ -1,0 +1,14 @@
+{"meta":{"exporter":{"name":"handcrafted","version":"0.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"none","version":"4.36.0"}}}
+{"in":1,"str":{"pre":0,"str":"U"}}
+{"in":2,"str":{"pre":0,"str":"q"}}
+{"in":3,"str":{"pre":0,"str":"V"}}
+{"in":4,"str":{"pre":0,"str":"W"}}
+{"in":5,"str":{"pre":0,"str":"r"}}
+{"ie":0,"sort":0}
+{"axiom":{"name":1,"levelParams":[],"type":0,"isUnsafe":true}}
+{"ie":1,"const":{"name":1,"us":[]}}
+{"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}
+{"def":{"name":3,"levelParams":[],"type":0,"value":1,"hints":"opaque","safety":"partial","all":[3]}}
+{"def":{"name":4,"levelParams":[],"type":0,"value":1,"hints":"abbrev","safety":"unsafe","all":[4]}}
+{"ie":2,"const":{"name":3,"us":[]}}
+{"axiom":{"name":5,"levelParams":[],"type":2,"isUnsafe":false}}

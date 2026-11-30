@@ -18,6 +18,11 @@
 ;;;;   resource-exhausted      UNKNOWN   :resource
 ;;;;   depends on a failure    UNKNOWN   :dependency
 ;;;;   any other condition     UNKNOWN   :internal
+;;;;   PENDING-ITEM            UNKNOWN   :unsupported  (export.lisp; V-4 applies)
+;;;; For a whole input (CHECK-INPUT), a failure while reading gives one verdict:
+;;;;   malformed-input         REJECTED  :malformed
+;;;;   unsupported-construct   UNKNOWN   :unsupported  (for example, a format version)
+;;;;   storage-condition       UNKNOWN   :resource
 
 (in-package #:lean4lisp)
 
@@ -93,9 +98,40 @@ FAILED is a table of the names that did not enter ENV earlier in this run."
                              (fuel +default-fuel+))
   "Check DECLS in order.  Return the list of verdicts and the environment."
   (let ((failed (make-hash-table :test 'eq)))
-    (values (mapcar (lambda (d) (check-one env d :policy policy :failed failed :fuel fuel))
+    (values (mapcar (lambda (d)
+                      (if (pending-item-p d)
+                          (%pending-verdict d failed)
+                          (check-one env d :policy policy :failed failed :fuel fuel)))
                     decls)
             env)))
+
+(defun %pending-verdict (item failed)
+  "A PENDING-ITEM is never checked.  Its verdict is UNKNOWN, and all its
+names are marked failed, so no dependent is accepted (V-4)."
+  (dolist (n (pending-item-names item))
+    (setf (gethash n failed) t))
+  (%make-verdict :unknown :unsupported (first (pending-item-names item))
+                 (format nil "~A (declares ~{~A~^, ~})" (pending-item-reason item)
+                         (mapcar #'name-to-string (pending-item-names item)))
+                 nil))
+
+(defun check-input (read-items &key (env (make-empty-environment)) (policy (make-axiom-policy))
+                                    (fuel +default-fuel+))
+  "Call READ-ITEMS, a function of no arguments that returns the items of one
+input, then check the items with CHECK-ALL.  Return the verdicts and ENV.
+If reading fails, return one verdict for the whole input and check nothing.
+Other conditions from READ-ITEMS are not handled here: the caller reports
+them as unreadable input (exit code 4)."
+  (flet ((whole-input (status category c)
+           (return-from check-input
+             (values (list (%make-verdict status category nil (princ-to-string c) nil)) env))))
+    (let ((items (handler-case (funcall read-items)
+                   (malformed-input (c) (whole-input :rejected :malformed c))
+                   (unsupported-construct (c) (whole-input :unknown :unsupported c))
+                   (storage-condition (c)
+                     (setf *image-tainted* t)
+                     (whole-input :unknown :resource (type-of c))))))
+      (check-all items :env env :policy policy :fuel fuel))))
 
 (defun aggregate-status (verdicts)
   "One status for a whole input: REJECTED if any declaration is rejected,

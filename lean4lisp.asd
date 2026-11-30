@@ -2,7 +2,8 @@
 ;;;;
 ;;;; Systems:
 ;;;;   lean4lisp/kernel  -- the trusted logical core (TCB).
-;;;;   lean4lisp         -- kernel + imperative shell (surface reader, verdicts, CLI).
+;;;;   lean4lisp         -- kernel + imperative shell (surface reader, JSON and
+;;;;                        export readers, verdicts, CLI).
 ;;;;   lean4lisp/test    -- test suite (not trusted; it is the feedback loop).
 ;;;;
 ;;;; No third-party dependencies.  See SOUNDNESS.md, "Trusted computing base".
@@ -43,6 +44,8 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
   :pathname "src/shell/"
   :components ((:file "package")
                (:file "surface")
+               (:file "json")
+               (:file "export")
                (:file "verdict")
                (:file "cli"))
   :in-order-to ((test-op (test-op "lean4lisp/test"))))
@@ -61,6 +64,8 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-typing")
                (:file "test-decl")
                (:file "test-verdict")
+               (:file "test-json")
+               (:file "test-export")
                (:file "test-properties")
                (:file "test-tcb"))
   :perform (test-op (o c)

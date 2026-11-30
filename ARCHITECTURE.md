@@ -33,10 +33,10 @@ The checker is a **small pure logical core** inside an **imperative shell**.
 
 ```
  +--------------------------------------------------------------+
- |  Shell (untrusted except verdict.lisp)                       |
+ |  Shell (untrusted except verdict, json, export)              |
  |                                                              |
  |   cli.lisp ---- surface.lisp (test syntax)                   |
- |      |          [M4: ndjson.lisp, export format 3.1.0]       |
+ |      |          json.lisp + export.lisp (format 3.1.0, TCB)  |
  |      v                                                       |
  |   verdict.lisp  (TCB: maps conditions to verdicts,           |
  |      |           axiom policy, ACCEPTED built once)          |
@@ -64,7 +64,7 @@ The checker is a **small pure logical core** inside an **imperative shell**.
 
 ```
 input text
-   |  (shell: surface.lisp now, ndjson reader in M4)
+   |  (shell: surface.lisp, or json.lisp + export.lisp)
    v
 DECL            unvalidated input object: kind, name, uparams, type, value
    |  CHECK-DECLARATION  (kernel; signals on any failure)
@@ -399,10 +399,10 @@ Export data that is redundant is untrusted: recursors, rules, `k`, `isRec`, `all
 
 ### 5.4 Export ingestion (M4)
 
-- The reader for format 3.1.0 (NDJSON) goes in `src/shell/ndjson.lisp`, untrusted except for faithfulness.
+- The reader for format 3.1.0 (NDJSON) is `src/shell/json.lisp` plus `src/shell/export.lisp`. It is trusted for faithfulness (SOUNDNESS.md R-READ-1). Implemented 2026-12-01.
 - Three index tables (names `in`, levels `il`, exprs `ie`) are hash tables. Sparse and out-of-order indices are allowed. Duplicate definitions, uses before definition and undefined indices give REJECTED [malformed].
 - The reader checks the header format version and gives UNKNOWN for unknown versions.
 - `unsafe` and `partial` declarations give UNKNOWN [unsupported] unless a policy rejects them.
 - mdata is stripped at ingestion. It is logically transparent [LEAN].
-- A small JSON parser is written in the project (no dependency). It is fuzzed with property tests.
+- A small JSON parser is written in the project (no dependency). A round-trip property test checks it (`prop-json-round-trip`).
 - A whole file gets one exit code. This matches the arena contract.
