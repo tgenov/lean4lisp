@@ -68,20 +68,8 @@
                        :policy policy)))
       (check (every (lambda (v) (eq (verdict-status v) :rejected)) vs)))))
 
-(deftest decl-theorems-do-not-unfold ()
-  ;; Q-3 (SPECIFICATION.md §10).  Milestone 1 rejected this input, because
-  ;; the theorem t does not unfold.  Since Milestone 2 it is accepted through
-  ;; proof irrelevance: t and (pa a0) are proofs of the same proposition P a0.
-  (accepts "(theorem t () (P a0) (pa a0))
-            (axiom Q () (-> (P a0) Prop)) (axiom q () (Q (pa a0)))
-            (theorem t2 () (Q t) q)")
-  ;; The theorem value still does not unfold: whnf leaves t unchanged.  This
-  ;; is a white-box check, because proof irrelevance hides the behaviour at
-  ;; the verdict level (a theorem has a Prop type, so it is always a proof).
-  (let ((env (fixture-env)))
-    (check-all (decls "(theorem t () (P a0) (pa a0))") :env env)
-    (let ((tc (ex "t")))
-      (check (eq tc (with-checking-context (env '()) (whnf tc)))))))
+;; Q-3: theorems unfold since M3.  See decl-theorems-unfold in
+;; test-inductive.lisp (it needs an inductive type to observe the unfolding).
 
 ;;; --- Opaque declarations (SPEC §7.5 D-OPAQUE) ----------------------
 

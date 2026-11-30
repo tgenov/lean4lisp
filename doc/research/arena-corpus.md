@@ -250,12 +250,19 @@ make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 -
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Before M3 (M2 kernel, NDJSON reader) | 0 | 31 | 15 | 0 | 188 | 0 | 0 |
 | M3 stage 1: inductive declarations, generated recursors, I-EXPORT | 0 | 73 | 81 | 44 | 36 | 0 | 0 |
+| M3 stage 2: R-IOTA, R-IOTA-K, theorems unfold (Q-3), safe `opaque` records | 0 | 85 | 63 | 3 | 83 | 0 | 0 |
 
 Notes on stage 1:
 
 - Every wrong reject needs a reduction that stage 1 does not have: iota (R-IOTA, for example `tutorial/078_boolRecEqns`, and the `brecOn` definitions that the equation compiler makes, which fail as `Nat.brecOn.go … type mismatch`), K-iota (`099_ruleK`) or unit eta (`108_unitEta1`). Before stage 1 these tests were declined, because their inductive records were pending. A wrong reject is not a soundness failure; stage 2 and stage 3 address them.
 - Some correct rejects of stage 1 come from a missing reduction, not from the intended check. The intended checks of the inductive `bad/` tests are pinned by `inductive-export-arena-forgeries` (the inductive declaration itself is rejected, by the named rule).
 - Declined: projections (`proj`, M3 stage 3), Nat and String literals (M2-LIT), `quot` (stage 4), `opaque` records (export reader) and nested inductives (I-NESTED).
+
+Notes on stage 2:
+
+- 18 correct rejects of stage 1 became declined. They were rejected only because iota was missing; with iota, the checker reaches a projection or a literal and declines. This is the intended change: a rejection must come from a rule, not from a missing reduction.
+- The 3 wrong rejects need structure eta on the major premise (`075_typeSingletonRecReduction`, R-IOTA-ETA) and unit eta (`108_unitEta1`, `109_unitEta2`, C-UNIT). Stage 3 adds both.
+- Declines (83): 47 reach a projection first, 8 a `quot` record, 3 nested inductives, 4 fuel exhaustion, the rest literals, unsafe or partial declarations, and dependencies.
 
 ## Our checker before the NDJSON reader (historical)
 

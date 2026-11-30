@@ -311,16 +311,23 @@ Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUP
 | R-BETA | `(λx:A. b) a  ~>  b[a/x]` | — |
 | R-ZETA | `let x:A := v; b  ~>  b[v/x]` | — |
 | R-ZETA-FVAR | `x  ~>  v` | `(x : A := v) ∈ Γ` |
-| R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` |
+| R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` or `(theorem c.{us} : T := v) ∈ E` |
+| R-IOTA | `I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra` | `I.rec` is a generated recursor (§7.7), `whnf(m) = c ps' bs`, c has a rule in `I.rec`, and `|bs| = nfields(c)`. The major premise m is at position `p + nmotives + nminors + nindices`. |
+| R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
 
 [MATH] Each rule preserves typing. Subject reduction holds for beta, zeta and delta under the paper's typing judgment [L4L]. Test: `prop-type-preservation-under-whnf`.
 
-`whnf-core` applies R-BETA, R-ZETA and R-ZETA-FVAR at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`.
+`whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR and R-IOTA (with R-IOTA-K) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
 
-**Delta scope.** R-DELTA applies to definitions only.
+**Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise (`natLit`, `strLit`) needs the literal extension: the kernel signals UNSUPPORTED (milestone M2-LIT). Structure eta on the major premise (R-IOTA-ETA) comes with §4.9.
+
+**K.** [MATH] R-IOTA-K replaces a major premise only after the conversion check of the two types, which includes the indices. Without it, a hypothesis `h : Eq a b` would reduce as `Eq.refl a` (SOUNDNESS.md R-K-5; arena `tutorial/100_ruleKbad`, `bugs/k-rec-conv`). `infer-type` checks fully (R-PI-1). Tests: `r-k-5-k-iota-checks-indices`, `iota-nat-rec`, `iota-extra-arguments-and-list-rec`.
+
+**Delta scope.** R-DELTA applies to definitions and theorems.
 
 - [MATH] Opaque constants never unfold. They add `c : T` but no equation [L4L].
-- [ARCH] Theorems do not unfold. Unfolding fewer constants is always sound; it can only cause false rejection. The reference kernel may unfold theorems [SRC-K]. See Q-3 (resolved for M2). Test: `decl-theorems-do-not-unfold`.
+- [LEAN] Theorems unfold (Q-3, revisited in M3). A theorem is a checked constant `c : T := v`, so the equation `c ≡ v` is valid. The reference kernel unfolds theorems: Lean v4.36.0 accepts `accVal = Nat.zero` by `rfl`, where `accVal` is `Acc.rec` applied to a theorem (fixture `test/data/export/inductive/lean-m3.ndjson`). The theorem has height 0, so lazy delta unfolds it after the definitions [PERF]. Test: `decl-theorems-unfold`.
+- Axioms and inductive, constructor and recursor constants never unfold.
 - A reducibility hint never changes the delta scope (§7.3).
 
 **Termination.** [MATH] Reduction does not terminate in general in Lean's type theory (Abel–Coquand; [L4L §3.2]). Every step consumes one unit of fuel. When fuel runs out, the result is RESOURCE-EXHAUSTED (UNKNOWN), never "not equal" (SOUNDNESS.md R-T-1).
@@ -331,8 +338,7 @@ These are not implemented. Each is listed with its source.
 
 | Rule | Description | Source |
 |---|---|---|
-| R-IOTA | `I.rec ps motives minors idx (cᵢ ps fields) extra ~> rhsᵢ …`. The major premise is at position `nparams + nmotives + nminors + nindices`. A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. | [BOOK *Reduction*] |
-| R-IOTA-K | For a K-like inductive (Prop, one ctor, zero fields), build `c ps` from the type of the major premise. It is sound only after the check `infer(major) ≡ infer(c ps …)`, which checks the indices. | [MATH; BOOK] |
+| R-IOTA (literal major) | A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. Now UNSUPPORTED. | [BOOK *Reduction*] |
 | R-IOTA-ETA | Structure eta on a non-constructor major premise. Only for non-Prop structures. | [SRC-K] |
 | R-QUOT | `Quot.lift f h q ~> f a` and `Quot.ind h q ~> h a`, when `whnf q = Quot.mk r a`. Extra arguments are reapplied. | [BOOK] |
 | R-PROJ | `proj S i (c ps fs) ~> fsᵢ` | [BOOK] |
@@ -583,7 +589,9 @@ Declarations:
 | `axiom` with `isUnsafe` true, `def` with `safety` `unsafe` or `partial` | pending item: UNKNOWN [unsupported], "unsafe/partial declarations are outside proof checking" (§7.8) |
 | `inductive`, no `isUnsafe` true, at least one type | kernel inductive declaration (§7.7). Input: the types in record order; for each type, the `ctor` records whose `induct` names it, in record order; `levelParams` and `numParams` of the first type. Every other field is a claim (I-EXPORT). |
 | `inductive` with an unsafe type, ctor or rec, or with no types | pending item: UNKNOWN [unsupported] |
-| `opaque`, `quot` | pending item: UNKNOWN [unsupported] |
+| `opaque`, `isUnsafe` false | kernel opaque declaration (§7.5). `all` is ignored. |
+| `opaque` with `isUnsafe` true | pending item: UNKNOWN [unsupported] (§7.8) |
+| `quot` | pending item: UNKNOWN [unsupported] |
 
 A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The same set of names is marked failed when a kernel inductive declaration is not accepted (V-5).
 
@@ -697,7 +705,7 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 
 **Q-2. Theorem type must be Prop.** CLOSED 2026-12-01. The Arena tutorial requires it (`bad_decl nonPropThm`). Test: `decl-theorem-must-be-prop`.
 
-**Q-3. Theorem unfolding.** RESOLVED for M2, 2026-12-01. The reference kernel probably unfolds theorems with the lowest priority [SRC-K]. We do not unfold them. Reason: the type of a theorem is a proposition. So the theorem, applied to any arguments, is always a proof, and C-PROOF-IRREL makes it equal to every other proof of the same proposition. A theorem value is never a type, so `ensure-sort` and `ensure-pi` never need it. The M2 fragment has no iota and no projections, so no position needs a proof to reduce. Thus, not unfolding loses no derivation. **Revisit in M3:** iota on a recursor whose major premise is a proof (for example `Acc.rec`) needs that proof to reduce to a constructor. Test: `decl-theorems-do-not-unfold` (accepted through proof irrelevance, plus a white-box check that whnf leaves t unchanged).
+**Q-3. Theorem unfolding.** RESOLVED in M3, 2026-12-01: theorems unfold (§5.1 R-DELTA). History: M2 did not unfold theorems, with this argument: a theorem is always a proof, so C-PROOF-IRREL equates it with every other proof of its proposition, and no M2 position needs a proof to reduce. M3 adds iota, and iota needs the major premise to reduce to a constructor. The major premise of `Acc.rec` (well-founded recursion) is a proof, often a theorem. Evidence: Lean v4.36.0 `leanchecker` accepts `theorem accVal_eq : accVal = Nat.zero := Eq.refl Nat.zero`, where `accVal := Acc.rec … Nat.zero acc0` and `acc0` is a theorem (`test/data/export/inductive/lean-m3.ndjson`; the Lean elaborator refuses the same `rfl`, so the theorem was appended to the export by hand). Thus the reference kernel unfolds theorems. Unfolding a checked theorem is sound: its equation `c ≡ v` holds. Test: `decl-theorems-unfold`; mutant `theorem-does-not-unfold`.
 
 **Q-4. Nat extension operations.** The list of 15 operations, the `pow` guard (exponent ≤ 2²⁴?) and the exact `shiftLeft` guard are [SRC-K]. The book lists only add, sub, mul, pow, div, mod, beq and ble.
 

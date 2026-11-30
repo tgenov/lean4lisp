@@ -189,10 +189,11 @@
 (deftest export-unsupported-declarations ()
   (let ((vs (file-verdicts "unsupported-decls.ndjson")))
     ;; The dependents get [dependency], not [kernel-rule]: the names of the
-    ;; pending items are marked failed (V-4).
+    ;; pending items are marked failed (V-4).  The safe opaque O is a kernel
+    ;; declaration (M-4); its value uses the pending MyTrue.
     (check (equal (verdict-summary vs)
                   '(("MyTrue" :unknown :unsupported) ("t" :unknown :dependency)
-                    ("Quot" :unknown :unsupported) ("O" :unknown :unsupported)
+                    ("Quot" :unknown :unsupported) ("O" :unknown :dependency)
                     ("s" :unknown :dependency) ("free" :accepted :ok)))
            "~S" (verdict-summary vs))
     (check (eq (aggregate-status vs) :unknown)))
@@ -208,6 +209,16 @@
       (check (eq (getf (first (getf data :ctors)) :induct) (nm "MyTrue")))
       (check (eq (getf rec :k) t))
       (check (= (getf (first (getf rec :rules)) :nfields) 0)))))
+
+(deftest export-opaque-declarations ()
+  ;; M-4: a safe opaque record is a kernel opaque declaration.  An unsafe one
+  ;; is a pending item (M-5).
+  (let ((vs (file-verdicts "opaque-decls.ndjson")))
+    (check (equal (verdict-summary vs)
+                  '(("A" :accepted :ok) ("a" :accepted :ok) ("O" :accepted :ok)
+                    ("U" :unknown :unsupported)))
+           "~S" (verdict-summary vs)))
+  (check (eq (decl-kind (third (read-export-file "opaque-decls.ndjson"))) :opaque)))
 
 (deftest export-arena-static-tests ()
   ;; Expected: :accepted, :rejected (we saw the kernel reject it), or

@@ -479,3 +479,123 @@ result of FN, called with the plist of the claim's fields."
            (v (check-one (make-empty-environment) forged)))
       (check (and (eq (verdict-status v) :rejected) (search "IND-EXPORT" (verdict-message v)))
              "missing ctor record: got ~A ~A" (verdict-status v) (verdict-message v)))))
+
+;;; ------------------------------------------------------------------
+;;; Iota reduction (SPECIFICATION.md §5.1 R-IOTA, R-IOTA-K)
+
+(defparameter *nat-defs*
+  "(def two () Nat (Nat.succ (Nat.succ Nat.zero)))
+   (def four () Nat (Nat.succ (Nat.succ two)))
+   (def double () (-> Nat Nat)
+     (fun ((n Nat))
+       ((const Nat.rec 1) (fun ((x Nat)) Nat) Nat.zero
+                          (fun ((x Nat) (ih Nat)) (Nat.succ (Nat.succ ih))) n)))")
+
+(defun iota-env ()
+  (ind-env *ind-nat* *ind-eq* *ind-list* *ind-acc* *ind-misc* *nat-defs*))
+
+(deftest iota-nat-rec ()
+  (let ((env (iota-env)))
+    ;; Nat.rec on succ (succ zero): double 2 = 4.
+    (check (eq :accepted (verdict-status
+                          (ind-verdict env "(theorem t () ((const Eq 1) Nat (double two) four)
+                                              ((const Eq.refl 1) Nat four))"))))
+    (ind-rejects env "(theorem bad () ((const Eq 1) Nat (double two) two) ((const Eq.refl 1) Nat two))"
+                 "type mismatch")
+    ;; whnf reduces the recursor application to a constructor application.
+    (with-checking-context (env '())
+      (let ((w (whnf (ex "(double two)"))))
+        (check (and (app-p w) (eq (const-name (get-app-fn w)) (nm "Nat.succ"))))))
+    ;; No reduction on a variable major premise (not K-like).
+    (with-checking-context (env '())
+      (let* ((x (fresh-local (nm "x") (ex "Nat")))
+             (e (mk-app (ex "double") x))
+             (w (whnf e)))
+        (check (eq (const-name (get-app-fn w)) (nm "Nat.rec")))))))
+
+(deftest iota-extra-arguments-and-list-rec ()
+  (let ((env (iota-env)))
+    ;; List.rec computing the length, then applied to an extra argument
+    ;; through a motive of function type.
+    (check (eq :accepted
+               (verdict-status
+                (ind-verdict env "(def len () (-> ((const List 0) Nat) Nat)
+                                    (fun ((l ((const List 0) Nat)))
+                                      ((const List.rec 1 0) Nat (fun ((x ((const List 0) Nat))) Nat) Nat.zero
+                                        (fun ((h Nat) (tl ((const List 0) Nat)) (ih Nat)) (Nat.succ ih)) l)))
+                                  (theorem t () ((const Eq 1) Nat (len ((const List.cons 0) Nat Nat.zero ((const List.cons 0) Nat two ((const List.nil 0) Nat)))) two)
+                                    ((const Eq.refl 1) Nat two))"))))
+    (check (eq :accepted
+               (verdict-status
+                (ind-verdict env "(def k () (-> Nat Nat Nat)
+                                    (fun ((n Nat))
+                                      ((const Nat.rec 1) (fun ((x Nat)) (-> Nat Nat)) (fun ((m Nat)) m)
+                                        (fun ((x Nat) (ih (-> Nat Nat)) (m Nat)) (Nat.succ (ih m))) n)))
+                                  (theorem t2 () ((const Eq 1) Nat (k two two) four) ((const Eq.refl 1) Nat four))"))))))
+
+(deftest r-k-5-k-iota-checks-indices ()
+  ;; SOUNDNESS.md R-K-5.  K-like iota replaces a major premise by Eq.refl
+  ;; only when the types agree, indices included.
+  (let ((env (iota-env)))
+    ;; Matching indices: h : Eq Nat two two.  Eq.rec reduces without a
+    ;; constructor (arena tutorial/099_ruleK).
+    (check (eq :accepted
+               (verdict-status
+                (ind-verdict env "(theorem t () (pi ((h ((const Eq 1) Nat two two)))
+                                                  ((const Eq 1) Nat
+                                                     ((const Eq.rec 1 1) Nat two (fun ((y Nat) (e ((const Eq 1) Nat two y))) Nat) four two h)
+                                                     four))
+                                    (fun ((h ((const Eq 1) Nat two two))) ((const Eq.refl 1) Nat four)))"))))
+    ;; Non-matching indices: h : Eq Nat two four is a hypothesis.  Eq.rec must
+    ;; not reduce (arena tutorial/100_ruleKbad).
+    (ind-rejects env "(theorem bad () (pi ((h ((const Eq 1) Nat two four)))
+                                        ((const Eq 1) Nat
+                                           ((const Eq.rec 1 1) Nat two (fun ((y Nat) (e ((const Eq 1) Nat two y))) Nat) four four h)
+                                           four))
+                        (fun ((h ((const Eq 1) Nat two four))) ((const Eq.refl 1) Nat four)))"
+                 "type mismatch")
+    ;; White box: whnf leaves the stuck application unchanged.
+    (with-checking-context (env '())
+      (let* ((h (fresh-local (nm "h") (ex "((const Eq 1) Nat two four)")))
+             (e (mk-app (ex "((const Eq.rec 1 1) Nat two (fun ((y Nat) (e ((const Eq 1) Nat two y))) Nat) four four)") h)))
+        (check (eq (const-name (get-app-fn (whnf e))) (nm "Eq.rec")))))
+    ;; K does not apply to Acc (arena tutorial/101_ruleKAcc): Acc.rec on a
+    ;; variable does not reduce.
+    (with-checking-context (env '())
+      (check (not (recursor-val-k (constant-extra (env-lookup env (nm "Acc.rec")))))))))
+
+(deftest iota-literal-major-is-unknown ()
+  ;; A literal major premise needs the Nat extension (milestone M2-LIT).
+  (let ((env (iota-env)))
+    (with-checking-context (env '())
+      (check-signals unsupported-construct
+                     (whnf (mk-app (ex "double") (mk-nat-lit 2)))))))
+
+(deftest decl-theorems-unfold ()
+  ;; Q-3 (SPECIFICATION.md §10), revisited in M3: theorems unfold.  Iota on
+  ;; Acc.rec needs its major premise, a theorem, to reduce to Acc.intro.
+  ;; Lean's kernel accepts the export version of this test
+  ;; (test/data/export/inductive/lean-m3.ndjson, theorem accVal_eq).
+  (let ((env (iota-env)))
+    (dolist (src '("(def R () (-> Nat Nat Prop) (fun ((x Nat) (y Nat)) False))"
+                   "(theorem acc0 () ((const Acc 1) Nat R Nat.zero)
+                      ((const Acc.intro 1) Nat R Nat.zero
+                         (fun ((y Nat) (h (R y Nat.zero)))
+                           ((const False.rec 0) (fun ((f False)) ((const Acc 1) Nat R y)) h))))"
+                   "(def accVal () Nat
+                      ((const Acc.rec 1 1) Nat R (fun ((x Nat) (a ((const Acc 1) Nat R x))) Nat)
+                         (fun ((x Nat) (h (pi ((y Nat)) (-> (R y x) ((const Acc 1) Nat R y))))
+                               (ih (pi ((y Nat)) (-> (R y x) Nat))))
+                           Nat.zero)
+                         Nat.zero acc0))"
+                   "(theorem accVal_eq () ((const Eq 1) Nat accVal Nat.zero) ((const Eq.refl 1) Nat Nat.zero))"))
+      (let ((v (ind-verdict env src)))
+        (check (eq (verdict-status v) :accepted) "~A: ~A ~A" (verdict-name v) (verdict-status v)
+               (verdict-message v))))
+    ;; White box: whnf unfolds the theorem.
+    (with-checking-context (env '())
+      (check (not (const-p (whnf (ex "acc0")))))))
+  ;; Proof irrelevance still equates a theorem with another proof.
+  (accepts "(theorem t () (P a0) (pa a0))
+            (axiom Q () (-> (P a0) Prop)) (axiom q () (Q (pa a0)))
+            (theorem t2 () (Q t) q)"))

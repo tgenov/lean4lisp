@@ -24,7 +24,9 @@ Each row is one rule. The **Spec** column names the section and tag in
 | Rule | Spec | Judgment | Implementation |
 |---|---|---|---|
 | `beta` | SPEC §5.1 R-BETA | (λx:A. b) a  ~>  b[a/x] | `src/kernel/reduce.lisp` |
-| `delta` | SPEC §5.1 R-DELTA | c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E | `src/kernel/reduce.lisp` |
+| `delta` | SPEC §5.1 R-DELTA | c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E or (theorem c.{us} : T := v) ∈ E | `src/kernel/reduce.lisp` |
+| `iota` | SPEC §5.1 R-IOTA | I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra   if whnf(m) = c ps' bs, c a ctor of I, \|bs\| = nfields(c) | `src/kernel/reduce.lisp` |
+| `iota-k` | SPEC §5.1 R-IOTA-K | K-like I.rec: m ~> c.{ls'} ps'   if whnf(type(m)) = I.{ls'} ps' is  and  type(c.{ls'} ps') ≡ type(m) | `src/kernel/reduce.lisp` |
 | `zeta` | SPEC §5.1 R-ZETA | let x:A := v; b  ~>  b[v/x] | `src/kernel/reduce.lisp` |
 | `zeta-fvar` | SPEC §5.1 R-ZETA-FVAR | x  ~>  v   if (x : A := v) ∈ Γ | `src/kernel/reduce.lisp` |
 

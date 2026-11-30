@@ -61,10 +61,11 @@
 ;;;;   M-1  One index gives one object (the DAG sharing of the file is kept).
 ;;;;   M-2  mdata is transparent: its index maps to the inner expression.
 ;;;;   M-3  binderInfo becomes a keyword; nondep is dropped.
-;;;;   M-4  axiom (isUnsafe false), def (safety safe) and thm become kernel
-;;;;        declarations.  hints and all are dropped.
-;;;;   M-5  axiom with isUnsafe true, def with safety unsafe or partial,
-;;;;        opaque and quot become a PENDING-ITEM.  So does an inductive
+;;;;   M-4  axiom (isUnsafe false), def (safety safe), thm and opaque
+;;;;        (isUnsafe false) become kernel declarations.  hints and all are
+;;;;        dropped.
+;;;;   M-5  axiom or opaque with isUnsafe true, def with safety unsafe or
+;;;;        partial, and quot become a PENDING-ITEM.  So does an inductive
 ;;;;        record with an unsafe type, ctor or rec, or with no types.  A
 ;;;;        pending item names every constant that the record declares (for
 ;;;;        inductive: types, ctors, recs, and the ctors and all lists of each
@@ -314,8 +315,12 @@ other key and its value."
      (let ((r (%record v +thm-spec+ kind)))
        (make-theorem-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :value))))
     ((string= kind "opaque")
+     ;; ALL is untrusted and has no effect on checking.
      (let ((r (%record v +opaque-spec+ kind)))
-       (%pending :opaque (list (getf r :name)) "opaque declarations are not supported yet" r)))
+       (if (not (getf r :unsafe))
+           (make-opaque-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :value))
+           (%pending :opaque (list (getf r :name))
+                     "unsafe/partial declarations are outside proof checking" r))))
     ((string= kind "quot")
      (let ((r (%record v +quot-spec+ kind)))
        (%pending :quot (list (getf r :name)) "quotient declarations are not supported yet" r)))
