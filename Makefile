@@ -4,7 +4,7 @@
 
 SBCL ?= sbcl
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena
 
 all: test
 
@@ -31,3 +31,12 @@ traceability:
 
 mutants:
 	python3 scripts/mutants.py
+
+# Lean Kernel Arena corpus (corpus/ is gitignored; see doc/research/arena-corpus.md).
+fetch-arena:
+	scripts/fetch-arena.sh
+
+# Run our checker over the arena corpus. Pass options with ARENA_ARGS,
+# for example: make arena ARENA_ARGS="-j 4 tutorial/"
+arena: exe
+	python3 -I scripts/run-arena.py $(ARENA_ARGS)

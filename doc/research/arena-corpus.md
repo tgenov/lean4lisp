@@ -1,0 +1,250 @@
+# Research notes: Lean Kernel Arena test corpus
+
+Status: research record, 2026-12-01. This note tells how to get the arena corpus, how it is organised, and what the official checker does on it.
+
+## Tools
+
+| Item | Value |
+|---|---|
+| Toolchain | `leanprover/lean4:v4.36.0`, installed with `elan toolchain install leanprover/lean4:v4.36.0`. The global default toolchain is not changed. |
+| `lean --version` | `Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)` |
+| Binaries | `~/.elan/toolchains/leanprover--lean4---v4.36.0/bin/leanchecker` and `.../bin/leanexport` |
+| Exporter | `leanexport` writes the header `{"meta":{"exporter":{"name":"lean4export","version":"3.1.0"},"format":{"version":"3.1.0"},"lean":{"githash":"611c117b…","version":"4.36.0"}}}` |
+
+Use `elan run leanprover/lean4:v4.36.0 leanchecker …`.
+
+Neither tool has a `--help` option:
+
+- `leanchecker` reads its flags from the argument list (`src/lean/LeanChecker.lean`). `--from-export FILE` checks one export file. Other flags are `--silent`, `--fresh`, `-v`. Without `--from-export`, it replays the modules of the current Lake project. Do not run `leanchecker --help` or `leanchecker` with no argument, because it replays a full environment. If you call the binary by its absolute path outside elan, it can find the `.olean` files of the wrong toolchain.
+- `leanexport MOD… [-- CONST…] [--export-mdata] [--export-unsafe] [--ignore-missing]` (`src/lean/LeanExport.lean`). `leanexport --help` exports a full environment. Do not run it.
+- Smoke test: `elan run leanprover/lean4:v4.36.0 leanexport Init -- Nat.add` gives 338 lines, and `leanchecker --from-export` accepts them (exit 0).
+
+`leanchecker --from-export` gives exit 0 and prints `Lean default kernel accepts the solution`, or gives exit 1 and prints `… rejects the solution: <error>`. It also gives exit 1 when the `Quot` constants in the file are not equal to the constants that the kernel makes.
+
+The toolchain `bin/` also has other kernels (`lean4lean`, `nanoda_bin`, `con-leche`, `con-ron`, `leanchecker-paranoid`). We did not examine them.
+
+## How to get the corpus
+
+```sh
+make fetch-arena          # or: scripts/fetch-arena.sh
+```
+
+| Item | Value |
+|---|---|
+| Tarball | `https://arena.lean-lang.org/lean-arena-tests.tar.gz`, 8 788 623 bytes |
+| Tarball sha256 | `ec9c09b3042d40723b416b11414edb78e1a1813e71dd0b8920a867afe17d34b8` |
+| Metadata | `https://arena.lean-lang.org/results.json`, 10 130 867 bytes |
+| Metadata sha256 | `a9b6a7ce9e30bb8a2099b4d6a11422056d6fd4ba3dd4a3f28b42507c035f64f2` |
+| Upstream build | 2026-11-30 20:12 UTC, arena revision `e38a7d3f`, workflow run 46499567223 |
+| Destination | `corpus/arena/` (gitignored). Do not commit it. |
+
+The script:
+
+1. downloads both files into a new temporary directory;
+2. stops if a sha256 is not equal to the pinned value;
+3. stops if a tar member is not a regular file or a directory, or if its name is not a safe path under `good/` or `bad/`;
+4. extracts into an empty `corpus/arena/`;
+5. checks the sha256 and the expected outcome of each test file against `results.json`;
+6. writes `corpus/arena/SHA256` and prints it.
+
+On a second run, it only verifies `corpus/arena/SHA256`. Use `FORCE=1` to download again.
+
+CAUTION: the live URLs are not stable. The arena rebuilds them on each push. When upstream changes, the sha256 check fails. Then examine the new files and update the pins in `scripts/fetch-arena.sh`. The closed round `https://arena.lean-lang.org/round/2026-09/lean-arena-tests.tar.gz` (also GitHub release `round-2026-09`) does not change, but it is an older and smaller set (219 tests, 3.3 MB). To use it, set `ARENA_TARBALL_URL`, `ARENA_TARBALL_SHA256`, `ARENA_RESULTS_URL` and `ARENA_RESULTS_SHA256`.
+
+The downloaded files are untrusted data. The scripts only read them, with `python3 -I`. They never execute them.
+
+## Layout
+
+```
+corpus/arena/
+  SHA256                    sha256 of the two downloads
+  lean-arena-tests.tar.gz   the download
+  results.json              arena metadata: checkers, tests, all results
+  good/<category>/<name>.ndjson   expected outcome: accept
+  bad/<category>/<name>.ndjson    expected outcome: reject
+  good/init-prelude.ndjson        a real-world corpus at the top level
+```
+
+- The directory gives the expected outcome: `good/` is accept, `bad/` is reject.
+- The test name is the path below `good/` or `bad/`, without `.ndjson`, for example `bugs/nat-rec-rules`. It is the same as the `name` in `results.json`.
+- `results.json` has the keys `meta`, `checkers`, `tests` and `results`. Each test has `name`, `outcome` (`accept`, `reject` or `either`), `size`, `lines`, `sha256`, `description`, `lean_version` and sometimes `timeout` (seconds).
+- The tarball has no `either` tests. The arena keeps them out because they have no expected outcome. It also keeps out tests that are larger than 10 MB.
+- The tarball has no `.info.json` or `.stats.json` files. Descriptions are only in `results.json`.
+
+`results.json` lists 278 tests: 150 accept, 98 reject, 30 either. The tarball has 238: 140 accept and 98 reject.
+
+## Counts per category and outcome (tarball)
+
+| Category | accept (`good/`) | reject (`bad/`) | Total | Bytes |
+|---|---:|---:|---:|---:|
+| bugs | 3 | 38 | 41 | 3 174 897 |
+| corner-cases | 1 | 0 | 1 | 2 961 |
+| init-prelude | 1 | 0 | 1 | 3 811 816 |
+| other | 5 | 5 | 10 | 122 817 |
+| perf | 36 | 8 | 44 | 48 379 865 |
+| tutorial | 94 | 47 | 141 | 646 457 |
+| **total** | **140** | **98** | **238** | **56 138 813** |
+
+## Tests that are not in the tarball
+
+These 40 tests are only in `results.json`. To check them, generate them from the arena repository.
+
+Larger than 10 MB (all accept):
+
+| Test | Bytes | Lines |
+|---|---:|---:|
+| mathlib | 6 326 141 213 | 112 081 718 |
+| cslib | 2 500 956 112 | 44 051 112 |
+| navier-stokes-euler | 1 559 685 706 | 28 569 038 |
+| cedar | 904 722 064 | 15 913 292 |
+| con-leche | 701 947 717 | 12 734 575 |
+| std | 584 315 500 | 10 611 507 |
+| init | 347 772 063 | 6 495 296 |
+| reachability | 19 031 110 | 361 766 |
+| perf/magma-string-pair-n9 | 17 463 066 | 346 353 |
+| perf/magma-string-n4 | 17 461 675 | 346 332 |
+
+Outcome `either` (30 tests, all `corner-cases/`): `alg-conv-trans-acc`, `alg-conv-trans-acc-left`, `alg-conv-trans-acc-right`, `alg-conv-trans-quot`, `alg-conv-trans-quot-left`, `alg-conv-trans-quot-left-def`, `alg-conv-trans-quot-right`, `eta-ctor`, `eta-rec-struct`, `eta-rule-k`, `eta-struct-major-and`, `eta-struct-major-and-no-whnf`, `eta-struct-major-no-whnf`, `eta-unit-like-nested`, `eta-unit-like-pi`, `eta-unit-like-proof-field`, `eta-unit-like-struct`, `imax-nested-absorption`, `imax-right-successor`, `large-elim-maybe-prop`, `let-value-type-mismatch`, `nested-nonuniform-param`, `nested-redex-aux`, `positivity-whnf`, `proj-maybe-prop`, `proj-maybe-prop-past`, `proof-param-swap`, `subject-reduction-redex`, `subject-reduction-reduct`, `vanishing-occurrence`.
+
+In `results.json`, the official checker rejects 19 of them, accepts 9, and times out (60 s) on `eta-struct-major-and-no-whnf` and `eta-struct-major-no-whnf`.
+
+## Largest files in the tarball
+
+| Test | Outcome | Bytes |
+|---|---|---:|
+| perf/grind-ring-5 | accept | 10 408 972 |
+| perf/ite-taken-branch | accept | 4 557 142 |
+| perf/ite-taken-branch-bad | reject | 4 552 177 |
+| perf/loop-unfolded-once-bad | reject | 4 309 050 |
+| perf/loop-unfolded-once | accept | 4 309 048 |
+| perf/short-circuit-and | accept | 3 977 628 |
+| perf/short-circuit-and-bad | reject | 3 975 656 |
+| init-prelude | accept | 3 811 816 |
+| perf/grind-field-kernel-cancel | accept | 2 433 979 |
+| perf/magma-list-deep-n36 | accept | 1 279 481 |
+
+The other tests are smaller than 1.3 MB. 141 tutorial tests are smaller than 650 KB in total.
+
+## Export headers
+
+| Exporter | Format | Lean | Tests |
+|---|---|---|---:|
+| lean4export | 3.1.0 | 4.36.0 | 217 |
+| lean4export | 3.1.0 | 4.29.1 | 11 |
+| lean4export | 3.1.0 | 4.35.0 | 4 |
+| lean4export | 3.1.0 | 4.34.1 | 4 |
+| handcrafted | 3.1.0 | 4.29.1 | 2 |
+
+All tests use format 3.1.0. The Lean version is mixed. Thus a reader must not require a specific `lean.version`. Note: `results.json` gives `lean_version: 4.35.0` for many tests, and the arena `checkers/official.yaml` pins `leanprover/lean4:v4.35.0`. The file headers do not agree with these values.
+
+## Record kinds
+
+Number of tests that use each kind:
+
+| Kind | Tests | Kind | Tests |
+|---|---:|---|---:|
+| decl `def` | 195 | expr `sort` | 238 |
+| decl `inductive` | 195 | expr `forallE` | 219 |
+| decl `thm` | 114 | expr `bvar` | 215 |
+| decl `axiom` | 27 | expr `const` | 211 |
+| decl `quot` | 17 | expr `app` | 204 |
+| decl `opaque` | 15 | expr `lam` | 197 |
+| | | expr `proj` | 73 |
+| | | expr `natVal` | 51 |
+| | | expr `letE` | 38 |
+| | | expr `strVal` | 12 |
+
+No test uses `mdata`. No record has an unknown key.
+
+## Tests in the M1 fragment
+
+A test is in the M1 fragment when each declaration is `axiom`, `def` or `thm`, and no expression is `proj`, `natVal`, `strVal` or `mdata`. `scripts/arena-corpus-stats.py` computes this.
+
+43 tests are in the fragment: 31 accept and 12 reject.
+
+| Group | Tests |
+|---|---|
+| accept, tutorial (29) | `001_basicDef`, `003_arrowType`, `004_dependentType`, `005_constType`, `006_betaReduction`, `007_betaReduction2`, `008_forallSortWhnf`, `013_thmProof`, `015_levelComp1`, `016_levelComp2`, `017_levelComp3`, `018_levelParams`, `020_levelComp4`, `021_levelComp5`, `022_imax1`, `023_imax2`, `024_levelMaxComm`, `025_levelMaxAssoc`, `026_levelMaxIdem`, `027_levelMaxAbsorb`, `028_inferVar`, `029_defEqLambda`, `030_peano1`, `031_peano2`, `032_peano3`, `033_letType`, `034_letTypeDep`, `035_letRed`, `107_proofIrrelevanceUnderBinder` |
+| accept, other (2) | `level-index-out-of-order`, `sparse-name-index` |
+| reject, tutorial (8) | `002_badDef`, `009_forallSortBad`, `010_nonTypeType`, `011_nonTypeAxiom`, `012_nonPropThm`, `014_selfProof`, `019_tut06_bad01`, `132_dup_defs` |
+| reject, bugs (4) | `closure-level-subst`, `const-level-arity`, `open-term-cache-context`, `pi-closure-context` |
+
+CAUTION: the fragment is a syntactic filter. `tutorial/107_proofIrrelevanceUnderBinder` is in it, but it needs proof irrelevance, which M1 does not have. For that test, the correct M1 verdict is UNKNOWN or ACCEPTED, never REJECTED.
+
+To make the list again:
+
+```sh
+python3 -I scripts/arena-corpus-stats.py corpus/arena --json build/arena-corpus-stats.json > build/arena-corpus-stats.md
+```
+
+## Harness
+
+`scripts/run-arena.py` (Python 3, standard library only) runs a checker command over the corpus.
+
+```sh
+make arena                                        # our checker, all tests
+make arena ARENA_ARGS="-j 4 tutorial/"            # filter by name substring
+python3 -I scripts/run-arena.py --compare-official \
+  --checker 'elan run leanprover/lean4:v4.36.0 leanchecker --from-export "$IN"'
+```
+
+- The command runs with `/bin/sh -c` in the repository root. The test file is on stdin, and its path is in `$IN`, as in the arena.
+- Exit code to status: 0 accepted, 1 rejected, 2 declined, other code or signal error. A test that does not stop in time is `timeout`. The script kills the full process group.
+- Options: `--timeout S` (default 60), `--arena-timeouts` (use the per-test limits from `results.json`), `-j N`, `--skip SUBSTR`, `--max-size BYTES`, `--compare-official` (compare each status with the `official` row in `results.json`), `--output FILE` (default `build/arena-results.json`).
+- The script prints the wrong accepts first. Then it prints the summary, the per-category table, the wrong rejects, errors and timeouts, and the total time.
+- The script exits 1 if there is a wrong accept.
+
+Our exit codes 3 (internal error) and 4 (input error) are `error` for the arena, not `declined`.
+
+## Baseline: official leanchecker v4.36.0
+
+Command (2026-12-01, Apple M-series laptop, 8 cores, 16 GB, shared with other jobs):
+
+```sh
+python3 -I scripts/run-arena.py -q -j 4 --timeout 600 --compare-official \
+  --checker 'elan run leanprover/lean4:v4.36.0 leanchecker --from-export "$IN"' \
+  --output build/arena-results-official.json
+```
+
+No test was skipped: the tarball has no mathlib-size test (see "Tests that are not in the tarball" for the 10 tests that are larger than 10 MB).
+
+| Class | Tests |
+|---|---:|
+| WRONG ACCEPT | 0 |
+| correct accept | 139 |
+| correct reject | 98 |
+| wrong reject | 0 |
+| declined / error | 0 |
+| timeout (600 s) | 1 (`perf/magma-list-deep-n36`) |
+
+| Category | ok acc | ok rej | timeout | Sum of times (s) |
+|---|---:|---:|---:|---:|
+| bugs | 3 | 38 | 0 | 7.0 |
+| corner-cases | 1 | 0 | 0 | 0.1 |
+| init-prelude | 1 | 0 | 0 | 0.4 |
+| other | 5 | 5 | 0 | 1.2 |
+| perf | 35 | 8 | 1 | 1508.6 |
+| tutorial | 94 | 47 | 0 | 26.1 |
+
+Wall time 606 s. Each verdict agrees with the `official` (v4.35.0) row in `results.json`, except the timeout.
+
+The timeout is a resource effect, not a verdict difference. The `perf/magma-*` tests need much memory: `perf/magma-list-pair-n21` uses 4.2 GB RSS. It took 437 s with 4 parallel jobs, but 15.8 s when it ran alone. With `-j 4` on a 16 GB machine the system swaps. When `perf/magma-list-deep-n36` ran alone, leanchecker accepted it in 224 s (36 s user, 85 s system, 5.1 GB RSS). The high system time shows memory pressure. `results.json` gives 42.8 s on the arena runner, with an arena limit of 360 s. Thus the baseline is 238 of 238 correct when the memory is sufficient.
+
+Conclusions:
+
+- The official checker v4.36.0 gives the expected outcome on each test in the tarball. The corpus and the harness agree.
+- Run the `perf/` tests with `-j 1`, or skip them with `--skip perf/` during development. Use `--arena-timeouts` to get the arena limits.
+- Wall times on this machine are not comparable with the times in `results.json`.
+
+## Our checker today
+
+`./build/lean4lisp check --format ndjson -` does not yet read NDJSON. The current CLI does not know `--format ndjson`. It prints the usage text and gives exit 4 (UNKNOWN, input). Thus the harness gives:
+
+| Class | Tests |
+|---|---:|
+| WRONG ACCEPT | 0 |
+| correct accept / reject | 0 |
+| declined | 0 |
+| error | 238 |
+
+All 238 tests are `error` (exit 4), not `declined`. The arena scores an error like a decline, but it is better to give exit 2 for a construct that is not supported. When the NDJSON reader is added, examine the exit code for an unsupported construct.
