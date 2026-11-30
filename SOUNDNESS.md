@@ -1,6 +1,6 @@
 # Lean4Lisp Soundness
 
-Status: Milestone 1, 2026-11-30.
+Status: Milestone 1, plus the export reader of Milestone 4, 2026-12-01.
 
 This document states what an ACCEPTED verdict means, what you must trust to rely on it, and the known risks. The primary objective of the project is to minimise this trust.
 
@@ -52,12 +52,16 @@ Each claim has one of three evidence levels:
 | `src/kernel/infer.lisp` | Type inference rules (SPECIFICATION.md §4). |
 | `src/kernel/decl.lisp` | Declaration checks and axiom tracking (SPECIFICATION.md §7). |
 | `src/shell/verdict.lisp` | Maps kernel outcomes to verdicts (V-1 to V-4). |
+| `src/shell/json.lisp` | Strict JSON parser (RFC 8259) for export files. Trusted for "what was checked" (R-READ-1). |
+| `src/shell/export.lisp` | Reader for export format 3.1.0 (SPECIFICATION.md §8). Trusted for "what was checked" (R-READ-1). |
+
+The two reader files are in the TCB for a different reason than the kernel. A reader bug cannot make the kernel accept an ill-typed term. But it can make the kernel check a term that is not the term in the file, for example by a wrong index lookup, a wrong de Bruijn index, a wrong name or a wrong natural number. Then ACCEPTED is a true statement about the wrong declaration. The user trusts the export file to mean what Lean means, so the reader must be faithful.
 
 ### §2.2 Untrusted code
 
 Errors in these files cannot make the checker accept an ill-typed declaration:
 
-- `src/shell/surface.lisp` is the test syntax reader. A bug can make a test check the wrong term (R-SURF-1). It cannot make the kernel accept an ill-typed term, because the kernel checks whatever term it receives.
+- `src/shell/surface.lisp` is the test syntax reader. It is not used for export files. A bug can make a test check the wrong term (R-SURF-1). It cannot make the kernel accept an ill-typed term, because the kernel checks whatever term it receives.
 - `src/shell/cli.lisp` parses arguments and prints results. One part is trust-relevant: the process exit code. `check-file` calls `aggregate-status` and `status-exit-code` from verdict.lisp. Exit code 0 is reachable only when `aggregate-status` returns `:accepted`. An argument error returns 4, and any condition in `main` returns 3. Inspect `check-file` and `main` (about 40 lines) to confirm this.
 - `call-with-large-stack` in cli.lisp sets an SBCL runtime variable. If it fails, the depth limit still applies (R-RES-1).
 - `test/` is the feedback loop and is not trusted. The generator is a test oracle (R-GEN-1).
@@ -103,7 +107,7 @@ Each reduction, conversion and declaration rule has a `DEFRULE-DOC` entry. These
 | V-1 | ACCEPTED is constructed at exactly one site: the normal return of `add-declaration` followed by a passed axiom policy. | Inspected. Tested: `verdict-accepted-single-construction-site`. |
 | V-2 | Every `serious-condition` maps to REJECTED or UNKNOWN. | Inspected. Tested: `verdict-internal-error-is-unknown`, `verdict-storage-condition-taints-image`. |
 | V-3 | After a `storage-condition`, every later declaration in the run is UNKNOWN. | Tested: `verdict-storage-condition-taints-image`. |
-| V-4 | A declaration that uses a constant that was not accepted is not accepted. | Tested: `verdict-dependency`. |
+| V-4 | A declaration that uses a constant that was not accepted is not accepted. The names of a pending item from the export reader count as not accepted. | Tested: `verdict-dependency`, `export-unsupported-declarations`, `export-unsafe-and-partial-are-unknown`. |
 
 ### §3.3 Conversion soundness obligation
 
@@ -122,13 +126,14 @@ Each branch of `defeq-p`, `lazy-delta-p` and `structural-p` that returns T must 
 | Subject reduction (beta, zeta, delta) | [L4L] for the paper's judgment | — | `prop-type-preservation-under-whnf` |
 | Conversion branches match §6 | — | yes | symmetry property, unit tests |
 | Verdict contract | — | yes | §3.2 tests |
-| The tests detect removal or weakening of each kernel rule | — | — | `make mutants`: 23 curated mutants (`scripts/mutants.py`), all killed on 2026-12-01 |
+| The tests detect removal or weakening of each kernel rule | — | — | `make mutants`: 28 curated mutants (`scripts/mutants.py`), all killed on 2026-12-01 |
+| The export reader is faithful (R-READ-1) | — | yes | unit tests on every record kind, arena static files, JSON round-trip property |
 
 ---
 
 ## §4 Package rules enforced by tests
 
-These rules apply to `src/kernel/*` and `src/shell/verdict.lisp`.
+These rules apply to `src/kernel/*`, `src/shell/verdict.lisp`, `src/shell/json.lisp` and `src/shell/export.lisp`. The reader files may use `HANDLER-CASE`: they convert every error while reading into MALFORMED-INPUT, which gives REJECTED, never ACCEPTED.
 
 | Rule | Reason | Enforcement |
 |---|---|---|
@@ -160,6 +165,7 @@ The tests scan source text with comments removed. A rule broken through macro in
 | R-PROP-1 | Projecting a data field out of a Prop structure, or struct-eta on a Prop major premise, is unsound. | Future | SPEC §4.9 step 6, R-IOTA-ETA restriction. | — |
 | R-META | Unique typing and Π-inversion are conjectures. Nested inductives and struct eta are outside the published proof. | Open | Track [L4L]. Keep these features isolated and marked. | — |
 | D-1 | The level procedure is more complete than Lean's. It is semantically sound but may accept what Lean rejects. | Accepted divergence | Proof sketch SPEC §3.3. Oracle test. Arena `level-imax-*` behaviour checked: we reject `u ≤ imax u v`. | `level-oracle-agreement`, `level-leq` |
+| R-READ-1 | The export reader (`json.lisp`, `export.lisp`) gives the kernel a different term than the file holds: a wrong index mapping, a duplicate index that overwrites an earlier definition, a lost or merged character in a name (for example invalid UTF-8 replaced silently), a wrong natural number, or a dropped field. Then ACCEPTED refers to the wrong declaration. | Mitigated | Strict JSON parser: duplicate keys, trailing characters, lone surrogates and invalid UTF-8 are malformed. Every record is validated against an exact field list. Duplicate and undefined indices are malformed, including index 0. Digits are ASCII only, with exact bignums. Any error while reading gives REJECTED [malformed] for the whole file; nothing is checked. Unsafe, partial, opaque, quot and inductive records give UNKNOWN, and their names count as failed. Both files follow the package rules of §4. Mutants `reader-*`, `json-*`, `verdict-pending-not-failed`. | `json-rejections`, `prop-json-round-trip`, `export-duplicate-index`, `export-undefined-index`, `export-record-shapes`, `export-invalid-utf8`, `export-every-expression-kind`, `export-unsupported-declarations` |
 | R-SURF-1 | A surface reader bug makes a test check a different term than intended. | Open (tests only) | Tests compare parsed terms with hand-built terms. The reader is outside the TCB. | `expr-alpha-equivalence`, `expr-instantiate` |
 | R-GEN-1 | The generator's typing discipline is wrong, so a "well-typed" term is ill-typed or a "mutant" is well-typed. | Open (tests only) | The generator is small and documented (`test/gen.lisp`). A failure points to the generator or the kernel; it is investigated, not ignored. | `prop-generated-terms-are-accepted`, `prop-ill-typed-terms-are-rejected` |
 | R-LVL-1 | Level case splits grow as 2^n. | Mitigated | `*level-split-limit*` gives UNKNOWN. | `level-split-limit` |

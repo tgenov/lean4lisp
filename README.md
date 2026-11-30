@@ -30,7 +30,9 @@ Milestone 1 is complete: a minimal dependent type theory. It has:
 - axioms, definitions and theorems;
 - transitive axiom tracking and an axiom policy.
 
-Not implemented yet: proof irrelevance, inductive types, quotients, literals, projections, and the Lean export format reader. These constructs give the verdict **UNKNOWN**, never ACCEPTED. See [ROADMAP.md](ROADMAP.md).
+The checker reads the Lean export format 3.1.0 (NDJSON): `lean4lisp check FILE.ndjson`, or `lean4lisp check --format ndjson -` for standard input.
+
+Not implemented yet: proof irrelevance, inductive types, quotients, opaque declarations, literals and projections. These constructs give the verdict **UNKNOWN**, never ACCEPTED. See [ROADMAP.md](ROADMAP.md).
 
 ## Verdicts
 

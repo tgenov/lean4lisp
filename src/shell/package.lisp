@@ -1,8 +1,11 @@
 ;;;; package.lisp -- the imperative shell.
 ;;;;
 ;;;; The shell is NOT part of the trusted computing base for the meaning of
-;;;; ACCEPTED, with one exception: verdict.lisp, which maps kernel outcomes to
-;;;; verdicts.  It is small and is listed in SOUNDNESS.md §2 (TCB).
+;;;; ACCEPTED, with these exceptions, listed in SOUNDNESS.md §2 (TCB):
+;;;;   verdict.lisp            maps kernel outcomes to verdicts;
+;;;;   json.lisp, export.lisp  read the export format.  A bug here can make
+;;;;                           the kernel check a term that is not the term in
+;;;;                           the file (R-READ-1).
 ;;;; The surface reader (surface.lisp) is a test convenience; a bug in it can
 ;;;; make a test check the wrong term, but it cannot make the kernel accept an
 ;;;; ill-typed term.
@@ -13,10 +16,15 @@
   (:export
    ;; surface syntax
    #:read-surface-forms #:parse-expr #:parse-level #:parse-decl #:surface-error
+   ;; JSON and export format 3.1.0
+   #:json-parse #:json-error #:json-object-p #:read-export
+   #:pending-item #:pending-item-p #:pending-item-kind #:pending-item-names
+   #:pending-item-reason #:pending-item-data
    ;; verdicts
    #:verdict #:verdict-p #:verdict-status #:verdict-category #:verdict-name
-   #:verdict-message #:verdict-axioms #:check-one #:check-all #:aggregate-status
+   #:verdict-message #:verdict-axioms #:check-one #:check-all #:check-input
+   #:aggregate-status
    #:axiom-policy #:make-axiom-policy #:*image-tainted*
    #:status-exit-code
    ;; cli
-   #:main #:call-with-large-stack))
+   #:main #:check-file #:call-with-large-stack))

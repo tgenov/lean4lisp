@@ -1,0 +1,395 @@
+;;;; export.lisp -- reader for the Lean export format 3.1.0 (NDJSON).
+;;;;
+;;;; This file is part of the TCB for "what was checked" (SOUNDNESS.md §2.1,
+;;;; R-READ-1).  A reader bug can make the kernel check a term that is not
+;;;; the term in the file.  The grammar is in doc/research/export-and-arena.md;
+;;;; the checks are in SPECIFICATION.md §8.
+;;;;
+;;;; READ-EXPORT returns the input items in file order.  An item is a kernel
+;;;; DECL (axiom, definition, theorem) or a PENDING-ITEM: a declaration that
+;;;; the kernel cannot check yet.  verdict.lisp gives each PENDING-ITEM the
+;;;; verdict UNKNOWN [unsupported] and marks its names as failed (V-4).
+;;;;
+;;;; Layers.  json.lisp maps text to JSON values and knows nothing about the
+;;;; format.  This file resolves indices and validates records.  The rules
+;;;; below are the complete list of what this file checks, so that another
+;;;; implementation can port them one to one.  Test fixtures for each rule are
+;;;; in test/data/export/ (malformed/ holds one file per rejection).
+;;;;
+;;;; Validation rules (RD = reader rule; SPECIFICATION.md §8):
+;;;;   RD-1  Line 1 is a JSON object with the single key "meta".
+;;;;   RD-2  meta.format.version is a string "M.m.p" of ASCII digits with
+;;;;         M = 3 and m >= 1.  Otherwise: UNSUPPORTED (whole file UNKNOWN).
+;;;;         The other header fields are not examined.
+;;;;   RD-3  Every later line is a JSON object.  An empty line is malformed.
+;;;;   RD-4  A record with key "in", "il" or "ie" has exactly one other key,
+;;;;         its kind.  Any other record has exactly one key, its kind.
+;;;;   RD-5  The kind is one of:
+;;;;           in: str {pre: name, str: string}, num {pre: name, i: nat}
+;;;;           il: succ level, max [level, level], imax [level, level],
+;;;;               param name
+;;;;           ie: bvar nat, sort level, const {name, us: [level]},
+;;;;               app {fn, arg}, lam/forallE {name, type, body, binderInfo},
+;;;;               letE {name, type, value, body, nondep: bool},
+;;;;               proj {typeName: name, idx: nat, struct}, natVal, strVal,
+;;;;               mdata {expr, data: object}
+;;;;           declarations: axiom, def, thm, opaque, quot, inductive, with
+;;;;               the fields in the +...-SPEC+ parameters below.
+;;;;         Any other kind (including fvar, mvar and the 3.0.0 keys) is
+;;;;         malformed.
+;;;;   RD-6  A payload object has exactly the fields of its kind: no missing
+;;;;         field and no extra field.
+;;;;   RD-7  Field types: nat = JSON integer >= 0; bool = true or false only;
+;;;;         string; object; name/level/expr = an index that is defined.
+;;;;   RD-8  An index (the value of "in", "il", "ie", or a reference) is a
+;;;;         natural number.
+;;;;   RD-9  An index is defined at most once in its table.  Name index 0
+;;;;         (anonymous) and level index 0 (zero) are predefined, so a record
+;;;;         that defines them is a duplicate.
+;;;;   RD-10 A reference must name an index that an earlier line defined.
+;;;;   RD-11 Enumerations: binderInfo in default|implicit|strictImplicit|
+;;;;         instImplicit; safety in unsafe|safe|partial; hints in
+;;;;         "opaque"|"abbrev"|{"regular": nat}; quot kind in
+;;;;         type|ctor|lift|ind.  Comparison is case-sensitive.
+;;;;   RD-12 natVal is a non-empty string of ASCII digits with no leading
+;;;;         zero (except "0").  The value is exact.
+;;;;   RD-13 Any other error while reading a line is malformed.
+;;;; Any violation of RD-1, RD-3 .. RD-13 signals MALFORMED-INPUT with the line
+;;;; number.  The verdict for the whole file is then REJECTED [malformed].
+;;;;
+;;;; Mapping (no check, only construction):
+;;;;   M-1  One index gives one object (the DAG sharing of the file is kept).
+;;;;   M-2  mdata is transparent: its index maps to the inner expression.
+;;;;   M-3  binderInfo becomes a keyword; nondep is dropped.
+;;;;   M-4  axiom (isUnsafe false), def (safety safe) and thm become kernel
+;;;;        declarations.  hints and all are dropped.
+;;;;   M-5  axiom with isUnsafe true, def with safety unsafe or partial,
+;;;;        opaque, quot and inductive become a PENDING-ITEM.  It names every
+;;;;        constant that the record declares (for inductive: types, ctors,
+;;;;        recs, and the ctors and all lists of each type).
+
+(in-package #:lean4lisp)
+
+(defstruct (pending-item (:constructor make-pending-item (kind names reason data))
+                         (:copier nil))
+  "A declaration that the kernel does not check yet.
+KIND is :AXIOM, :DEFINITION, :OPAQUE, :QUOT or :INDUCTIVE.  NAMES are all the
+constant names that the record declares.  DATA is the validated record as a
+plist, kept for a later milestone.  It is not used for any verdict now."
+  (kind nil :type keyword :read-only t)
+  (names '() :type list :read-only t)
+  (reason "" :type string :read-only t)
+  (data nil :read-only t))
+
+(defvar *line* 0 "Number of the line that the reader processes.")
+(defvar *names*) (defvar *levels*) (defvar *exprs*)
+
+(defun %bad (fmt &rest args)
+  (malformed "line ~D: ~?" *line* fmt args))
+
+;;; ------------------------------------------------------------------
+;;; Index tables
+
+(defun %define (table index value what)
+  "RD-8, RD-9."
+  (unless (and (integerp index) (>= index 0))
+    (%bad "~A index ~S is not a natural number" what index))
+  (when (nth-value 1 (gethash index table))
+    (%bad "duplicate definition of ~A index ~D" what index))
+  (setf (gethash index table) value))
+
+(defun %ref (table index what)
+  "RD-8, RD-10."
+  (unless (and (integerp index) (>= index 0))
+    (%bad "~A reference ~S is not a natural number" what index))
+  (multiple-value-bind (value found) (gethash index table)
+    (unless found (%bad "undefined ~A index ~D" what index))
+    value))
+
+;;; ------------------------------------------------------------------
+;;; Field validation
+;;;
+;;; A record spec is a list of (JSON-KEY PLIST-KEY TYPE).  %RECORD requires
+;;; the object to have exactly these keys, and returns a plist.  TYPE is one
+;;; of the keywords in %FIELD, or (:LIST SPEC) for an array of records.
+
+(defun %field (v type key)
+  (flet ((need (ok what) (unless ok (%bad "field ~S: expected ~A, got ~S" key what v))))
+    (case type
+      (:nat (need (and (integerp v) (>= v 0)) "a natural number") v)
+      (:bool (need (member v '(:true :false)) "true or false") (eq v :true))
+      (:string (need (stringp v) "a string") v)
+      (:object (need (json-object-p v) "an object") v)
+      (:name (%ref *names* v "name"))
+      (:level (%ref *levels* v "level"))
+      (:expr (%ref *exprs* v "expression"))
+      ((:names :levels)
+       (need (simple-vector-p v) "an array")
+       (map 'list (lambda (x) (%field x (if (eq type :names) :name :level) key)) v))
+      (:level-pair
+       (need (and (simple-vector-p v) (= (length v) 2)) "an array of two levels")
+       (map 'list (lambda (x) (%field x :level key)) v))
+      (:nat-string
+       ;; Decimal digits only: no sign, no leading zero, not empty.
+       (need (and (stringp v) (plusp (length v)) (every #'ascii-digit-p v)
+                  (or (= (length v) 1) (char/= (char v 0) #\0)))
+             "a decimal natural number string")
+       (ascii-digits-to-integer v))
+      (:binder-info (%enum v key '(("default" . :default) ("implicit" . :implicit)
+                                   ("strictImplicit" . :strict-implicit)
+                                   ("instImplicit" . :inst-implicit))))
+      (:safety (%enum v key '(("unsafe" . :unsafe) ("safe" . :safe) ("partial" . :partial))))
+      (:quot-kind (%enum v key '(("type" . :type) ("ctor" . :ctor) ("lift" . :lift)
+                                 ("ind" . :ind))))
+      (:hints
+       (if (stringp v)
+           (%enum v key '(("opaque" . :opaque) ("abbrev" . :abbrev)))
+           (list :regular (getf (%record v '(("regular" :height :nat)) "hints") :height))))
+      (t
+       (unless (and (consp type) (eq (first type) :list))
+         (invariant "export reader: unknown field type ~S" type))
+       (need (simple-vector-p v) "an array")
+       (map 'list (lambda (x) (%record x (second type) key)) v)))))
+
+(defun %enum (v key table)
+  (or (and (stringp v) (cdr (assoc v table :test #'string=)))
+      (%bad "field ~S: ~S is not one of ~{~S~^, ~}" key v (mapcar #'car table))))
+
+(defun %record (obj spec what)
+  "RD-6, RD-7.  Return a plist."
+  (unless (json-object-p obj) (%bad "~A: expected an object, got ~S" what obj))
+  (let ((pairs (cdr obj)))
+    ;; JSON-PARSE rejects duplicate keys, so equal counts plus every spec key
+    ;; present means the key sets are equal.
+    (unless (= (length pairs) (length spec))
+      (%bad "~A: expected the fields ~{~S~^, ~}, got ~{~S~^, ~}"
+            what (mapcar #'first spec) (mapcar #'car pairs)))
+    (loop for (key plist-key type) in spec
+          for cell = (assoc key pairs :test #'string=)
+          unless cell do (%bad "~A: missing field ~S" what key)
+          append (list plist-key (%field (cdr cell) type key)))))
+
+;;; ------------------------------------------------------------------
+;;; Record specs
+
+(defparameter +binder-spec+
+  '(("name" :name :name) ("type" :type :expr) ("body" :body :expr)
+    ("binderInfo" :info :binder-info)))
+
+;;; Declaration specs.  Redundant data such as recursors, rules, `all`, `k`,
+;;; `isRec`, `isReflexive`, `cidx`, `induct`, `hints` and the counts is
+;;; UNTRUSTED (SPECIFICATION.md §8.4).  The reader only checks its shape.  A
+;;; later milestone must verify or recompute it.
+(defparameter +axiom-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("isUnsafe" :unsafe :bool)))
+(defparameter +def-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("value" :value :expr) ("hints" :hints :hints) ("safety" :safety :safety)
+    ("all" :all :names)))
+(defparameter +thm-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("value" :value :expr) ("all" :all :names)))
+(defparameter +opaque-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("value" :value :expr) ("isUnsafe" :unsafe :bool) ("all" :all :names)))
+(defparameter +quot-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("kind" :kind :quot-kind)))
+(defparameter +inductive-val-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("numParams" :num-params :nat) ("numIndices" :num-indices :nat) ("all" :all :names)
+    ("ctors" :ctors :names) ("numNested" :num-nested :nat) ("isRec" :rec :bool)
+    ("isReflexive" :reflexive :bool) ("isUnsafe" :unsafe :bool)))
+(defparameter +constructor-val-spec+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("induct" :induct :name) ("cidx" :cidx :nat) ("numParams" :num-params :nat)
+    ("numFields" :num-fields :nat) ("isUnsafe" :unsafe :bool)))
+(defparameter +recursor-rule-spec+
+  '(("ctor" :ctor :name) ("nfields" :nfields :nat) ("rhs" :rhs :expr)))
+(defparameter +recursor-val-spec+
+  `(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("all" :all :names) ("numParams" :num-params :nat) ("numIndices" :num-indices :nat)
+    ("numMotives" :num-motives :nat) ("numMinors" :num-minors :nat)
+    ("rules" :rules (:list ,+recursor-rule-spec+)) ("k" :k :bool) ("isUnsafe" :unsafe :bool)))
+(defparameter +inductive-spec+
+  `(("types" :types (:list ,+inductive-val-spec+))
+    ("ctors" :ctors (:list ,+constructor-val-spec+))
+    ("recs" :recs (:list ,+recursor-val-spec+))))
+
+;;; ------------------------------------------------------------------
+;;; Records
+
+(defun %index-record (pairs index-key)
+  "PAIRS has INDEX-KEY and exactly one other key.  Return the index, the
+other key and its value."
+  (unless (= (length pairs) 2)
+    (%bad "a record with ~S must have exactly one other field" index-key))
+  (let ((other (find-if (lambda (pair) (string/= (car pair) index-key)) pairs)))
+    (values (cdr (assoc index-key pairs :test #'string=)) (car other) (cdr other))))
+
+(defun %read-name (index kind v)
+  (%define *names* index
+           (cond ((string= kind "str")
+                  (let ((r (%record v '(("pre" :pre :name) ("str" :str :string)) "str")))
+                    (name-str (getf r :pre) (getf r :str))))
+                 ((string= kind "num")
+                  (let ((r (%record v '(("pre" :pre :name) ("i" :i :nat)) "num")))
+                    (name-num (getf r :pre) (getf r :i))))
+                 (t (%bad "unknown name record kind ~S" kind)))
+           "name"))
+
+(defun %read-level (index kind v)
+  (%define *levels* index
+           (cond ((string= kind "succ") (mk-succ (%field v :level kind)))
+                 ((string= kind "max") (apply #'mk-max (%field v :level-pair kind)))
+                 ((string= kind "imax") (apply #'mk-imax (%field v :level-pair kind)))
+                 ((string= kind "param") (mk-param (%field v :name kind)))
+                 (t (%bad "unknown level record kind ~S" kind)))
+           "level"))
+
+(defun %read-expr (index kind v)
+  (flet ((rec (spec) (%record v spec kind)))
+    (%define *exprs* index
+             (cond
+               ((string= kind "bvar") (mk-bvar (%field v :nat kind)))
+               ((string= kind "sort") (mk-sort (%field v :level kind)))
+               ((string= kind "const")
+                (let ((r (rec '(("name" :name :name) ("us" :us :levels)))))
+                  (mk-const (getf r :name) (getf r :us))))
+               ((string= kind "app")
+                (let ((r (rec '(("fn" :fn :expr) ("arg" :arg :expr)))))
+                  (mk-app (getf r :fn) (getf r :arg))))
+               ((or (string= kind "lam") (string= kind "forallE"))
+                (let ((r (rec +binder-spec+)))
+                  (funcall (if (string= kind "lam") #'mk-lam #'mk-pi)
+                           (getf r :name) (getf r :type) (getf r :body) (getf r :info))))
+               ((string= kind "letE")
+                ;; NONDEP has no logical meaning.  It is validated and dropped.
+                (let ((r (rec '(("name" :name :name) ("type" :type :expr) ("value" :value :expr)
+                                ("body" :body :expr) ("nondep" :nondep :bool)))))
+                  (mk-let (getf r :name) (getf r :type) (getf r :value) (getf r :body))))
+               ((string= kind "proj")
+                (let ((r (rec '(("typeName" :type-name :name) ("idx" :idx :nat)
+                                ("struct" :struct :expr)))))
+                  (mk-proj (getf r :type-name) (getf r :idx) (getf r :struct))))
+               ((string= kind "natVal") (mk-nat-lit (%field v :nat-string kind)))
+               ((string= kind "strVal") (mk-str-lit (%field v :string kind)))
+               ((string= kind "mdata")
+                ;; Transparent: the index maps to the inner expression.
+                (getf (rec '(("expr" :expr :expr) ("data" :data :object))) :expr))
+               (t (%bad "unknown expression record kind ~S" kind)))
+             "expression")))
+
+(defun %pending (kind names reason data)
+  (make-pending-item kind (remove-duplicates names :test #'eq :from-end t) reason data))
+
+(defun %read-decl (kind v)
+  "Return one input item for the declaration record KIND with payload V."
+  (cond
+    ((string= kind "axiom")
+     (let ((r (%record v +axiom-spec+ kind)))
+       (if (getf r :unsafe)
+           (%pending :axiom (list (getf r :name))
+                     "unsafe/partial declarations are outside proof checking" r)
+           (make-axiom-decl (getf r :name) (getf r :level-params) (getf r :type)))))
+    ((string= kind "def")
+     ;; HINTS and ALL are untrusted and have no effect on checking.
+     (let ((r (%record v +def-spec+ kind)))
+       (if (eq (getf r :safety) :safe)
+           (make-definition-decl (getf r :name) (getf r :level-params)
+                                 (getf r :type) (getf r :value))
+           (%pending :definition (list (getf r :name))
+                     "unsafe/partial declarations are outside proof checking" r))))
+    ((string= kind "thm")
+     (let ((r (%record v +thm-spec+ kind)))
+       (make-theorem-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :value))))
+    ((string= kind "opaque")
+     (let ((r (%record v +opaque-spec+ kind)))
+       (%pending :opaque (list (getf r :name)) "opaque declarations are not supported yet" r)))
+    ((string= kind "quot")
+     (let ((r (%record v +quot-spec+ kind)))
+       (%pending :quot (list (getf r :name)) "quotient declarations are not supported yet" r)))
+    ((string= kind "inductive")
+     ;; Every name that the record mentions as declared is marked failed,
+     ;; including the untrusted CTORS and ALL lists.  More failed names can
+     ;; only give fewer ACCEPTED verdicts.
+     (let ((r (%record v +inductive-spec+ kind)))
+       (%pending :inductive
+                 (append (loop for ty in (getf r :types)
+                               append (list* (getf ty :name)
+                                             (append (getf ty :ctors) (getf ty :all))))
+                         (mapcar (lambda (c) (getf c :name)) (getf r :ctors))
+                         (mapcar (lambda (c) (getf c :name)) (getf r :recs)))
+                 "inductive declarations are not supported yet" r)))
+    (t (%bad "unknown record kind ~S" kind))))
+
+;;; ------------------------------------------------------------------
+;;; Header
+
+(defun %check-header (obj)
+  "OBJ is the parsed first line.  Signal MALFORMED-INPUT if it is not a
+header, or UNSUPPORTED-CONSTRUCT if its format version is not 3.x, x >= 1.
+Fields of the header other than format.version have no logical meaning and
+are not validated."
+  (unless (and (json-object-p obj) (= (length (cdr obj)) 1)
+               (string= (car (first (cdr obj))) "meta"))
+    (%bad "the first line must be a {\"meta\": ...} header"))
+  (let* ((meta (cdr (first (cdr obj))))
+         (format (and (json-object-p meta) (cdr (assoc "format" (cdr meta) :test #'string=))))
+         (version (and (json-object-p format)
+                       (cdr (assoc "version" (cdr format) :test #'string=)))))
+    (unless (stringp version) (%bad "the header has no format.version string"))
+    (let* ((dot1 (position #\. version))
+           (dot2 (and dot1 (position #\. version :start (1+ dot1))))
+           (parts (and dot2 (list (subseq version 0 dot1) (subseq version (1+ dot1) dot2)
+                                  (subseq version (1+ dot2))))))
+      (unless (and parts (every (lambda (p) (and (plusp (length p)) (every #'ascii-digit-p p)))
+                                parts)
+                   (= (ascii-digits-to-integer (first parts)) 3)
+                   (>= (ascii-digits-to-integer (second parts)) 1))
+        (unsupported "export format version ~A is not supported (need 3.x with x >= 1)"
+                     version)))))
+
+;;; ------------------------------------------------------------------
+;;; Entry point
+
+(defun %read-line-checked (stream)
+  (handler-case (read-line stream nil nil)
+    (sb-int:character-decoding-error () (%bad "the line is not valid UTF-8"))))
+
+(defun %read-record (obj)
+  "Process one parsed line after the header.  Return an input item or NIL."
+  (unless (json-object-p obj) (%bad "a record must be a JSON object"))
+  (let ((pairs (cdr obj)))
+    (flet ((has (k) (assoc k pairs :test #'string=)))
+      (cond
+        ((has "in") (multiple-value-call #'%read-name (%index-record pairs "in")) nil)
+        ((has "il") (multiple-value-call #'%read-level (%index-record pairs "il")) nil)
+        ((has "ie") (multiple-value-call #'%read-expr (%index-record pairs "ie")) nil)
+        ((= (length pairs) 1) (%read-decl (car (first pairs)) (cdr (first pairs))))
+        (t (%bad "a record must have exactly one kind field"))))))
+
+(defun read-export (stream)
+  "Read an export file in format 3.1.0 from STREAM (a character stream that
+decodes UTF-8).  Return the list of input items in file order."
+  (let ((*line* 0)
+        (*names* (make-hash-table :test 'eql))
+        (*levels* (make-hash-table :test 'eql))
+        (*exprs* (make-hash-table :test 'eql))
+        (items '()))
+    (setf (gethash 0 *names*) (anonymous-name)
+          (gethash 0 *levels*) (level-zero))
+    (loop for text = (progn (incf *line*) (%read-line-checked stream))
+          while text
+          do (handler-case
+                 (let ((obj (json-parse text)))
+                   (if (= *line* 1)
+                       (%check-header obj)
+                       (let ((item (%read-record obj)))
+                         (when item (push item items)))))
+               (malformed-input (c) (error c))
+               (unsupported-construct (c) (error c))
+               (error (c) (%bad "~A" c))))
+    (when (= *line* 1) (%bad "the file is empty; a header is required"))
+    (nreverse items)))

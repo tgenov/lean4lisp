@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """scripts/mutants.py -- curated mutation testing of the kernel.
 
-Each mutant weakens one kernel rule.  The test suite must FAIL for every
+Each mutant weakens one kernel rule, or one check of the verdict layer or
+the export reader.  The test suite must FAIL for every
 mutant ("killed").  A surviving mutant shows a gap in the feedback loop.
 Mutants are applied to a copy of the repository in a temporary directory;
 the working tree is never modified.
@@ -58,6 +59,18 @@ MUTANTS = [
     ("verdict-unsupported-accepts", "src/shell/verdict.lisp",
      "(unsupported-construct (c) (%fail :unknown :unsupported decl \"~A\" c))",
      "(unsupported-construct (c) (%make-verdict :accepted :ok (decl-name decl) \"\" nil))"),
+    ("verdict-pending-not-failed", "src/shell/verdict.lisp",
+     "(setf (gethash n failed) t)", "(identity n)"),
+    ("reader-allow-duplicate-index", "src/shell/export.lisp",
+     "(when (nth-value 1 (gethash index table))", "(when nil"),
+    ("reader-allow-extra-fields", "src/shell/export.lisp",
+     "(unless (= (length pairs) (length spec))", "(unless t"),
+    ("reader-unsafe-axiom-checked", "src/shell/export.lisp",
+     "(if (getf r :unsafe)", "(if nil"),
+    ("reader-any-major-version", "src/shell/export.lisp",
+     "(= (ascii-digits-to-integer (first parts)) 3)", "t"),
+    ("json-allow-duplicate-keys", "src/shell/json.lisp",
+     "(when (assoc k pairs :test #'string=)", "(when nil"),
     ("verdict-resource-rejects", "src/shell/verdict.lisp",
      "(resource-exhausted (c) (%fail :unknown :resource decl \"~A\" c))",
      "(resource-exhausted (c) (%fail :rejected :resource decl \"~A\" c))"),

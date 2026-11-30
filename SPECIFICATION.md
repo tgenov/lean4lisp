@@ -494,13 +494,22 @@ One record is one mutual group. These are checked [MATH; BOOK *Secret Life of In
 
 ## §8 Export format 3.1.0 ingestion (Milestone 4)
 
-Source: [EXT], [ARENA]; details in `doc/research/export-and-arena.md`.
+Source: [EXT], [ARENA]; details in `doc/research/export-and-arena.md`. Implementation: `src/shell/json.lisp` and `src/shell/export.lisp`. Both files are in the TCB for "what was checked" (SOUNDNESS.md §2.1, R-READ-1). The header of `export.lisp` lists the reader rules RD-1 to RD-13 one by one, for a port to another reader. Each rule has fixtures in `test/data/export/`; each fixture has a sidecar `NAME.expect` (accept, reject or unknown).
 
 ### §8.1 File structure
 
-- The file is NDJSON. Line 1 is a `meta` header.
-- The checker requires `format.version` = `3.1.0`.
-- An unknown version gives UNKNOWN [ARCH]. Version 3.0.0 used other key names; see the research notes.
+- The file is NDJSON: one JSON value per line, UTF-8. Line 1 is a `meta` header.
+- The JSON parser is strict (RFC 8259). These are malformed input:
+  - invalid UTF-8,
+  - trailing characters after the value,
+  - a duplicate key in an object,
+  - an unescaped control character in a string,
+  - a lone UTF-16 surrogate (as a `\u` escape or as a raw character),
+  - nesting deeper than 512 levels.
+- Key comparison is case-sensitive. A number with a fraction or an exponent is malformed, because the format has only integers. Digits are ASCII only.
+- An empty line, or a line that is not a JSON object, is malformed.
+- The header must be an object with the single key `meta`, and `meta.format.version` must be a string. The reader does not examine the other header fields, because they have no logical meaning.
+- The version must be `3.x.y` with x ≥ 1. Any other version gives UNKNOWN [unsupported] for the whole file and the reader checks nothing. Version 3.0.0 used other key names; see the research notes.
 - Key order inside objects is not significant.
 
 ### §8.2 Index tables
@@ -513,19 +522,37 @@ There are three tables:
 
 Rules:
 
-- A duplicate definition of an index is malformed input.
+- An index is a natural number (a JSON integer ≥ 0, of any size).
+- A duplicate definition of an index is malformed input. This includes a redefinition of a predefined index 0.
 - A use before the definition is malformed input.
 - A use of an undefined index is malformed input.
-- Indices can be sparse and out of order (arena `sparse-name-index`, `level-index-out-of-order`).
+- Indices can be sparse and out of order (arena `sparse-name-index`, `level-index-out-of-order`). The tables are hash tables.
+- One index gives one Lisp object, so the sharing of the file is kept.
 
 ### §8.3 Records
 
-The record grammar is in `doc/research/export-and-arena.md`.
+The record grammar is in `doc/research/export-and-arena.md`. The reader validates every record completely:
 
-- `natVal` is a decimal string of any size.
-- `mdata` is transparent: the reader removes it [MATH].
-- Binder info and `nondep` are ignored [MATH].
-- `fvar` and `mvar` records do not exist. Any such content is malformed input.
+- A record has exactly the fields of its kind. A missing field, an extra field or an unknown kind is malformed input. A record that has two kind fields is malformed input.
+- Each field has a type: natural number, boolean (`true`/`false` only), string, index into a table, array of indices, or an enumeration. A value of the wrong type is malformed input.
+- Enumerations: `binderInfo` ∈ `default|implicit|strictImplicit|instImplicit`; `safety` ∈ `unsafe|safe|partial`; `hints` ∈ `"opaque"|"abbrev"|{"regular":n}`; quotient `kind` ∈ `type|ctor|lift|ind`. Any other value is malformed input.
+- `natVal` is a decimal string of ASCII digits, of any size, with no sign and no leading zero (except `"0"`). The value is exact (a bignum).
+- `strVal` is a JSON string. Escapes and surrogate pairs give the Unicode scalar values.
+- `mdata` is transparent: its index maps to the inner expression [MATH]. The `data` field must be an object. Its content is not examined.
+- The reader validates binder info and `nondep`, then the kernel ignores them [MATH].
+- `fvar` and `mvar` records do not exist. Any such record is malformed input.
+
+Declarations:
+
+| Record | Item |
+|---|---|
+| `axiom`, `isUnsafe` false | kernel axiom |
+| `def`, `safety` = `safe` | kernel definition. `hints` and `all` are ignored. |
+| `thm` | kernel theorem. `all` is ignored. |
+| `axiom` with `isUnsafe` true, `def` with `safety` `unsafe` or `partial` | pending item: UNKNOWN [unsupported], "unsafe/partial declarations are outside proof checking" (§7.8) |
+| `opaque`, `quot`, `inductive` | pending item: UNKNOWN [unsupported] |
+
+A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The pending item keeps the validated record for a later milestone.
 
 ### §8.4 Redundant data is untrusted
 
@@ -545,6 +572,21 @@ Arena tests that check this include `orphan-ctor`, `orphan-rec`, `extra-rec`, `i
 ### §8.5 Declaration order
 
 The checker processes declarations in file order. A use of an undeclared constant is a REJECT (Q-7).
+
+### §8.6 Verdicts for the whole file
+
+The reader reads the whole file before the kernel checks a declaration.
+
+| Reader outcome | Verdict for the file | Exit code |
+|---|---|---|
+| malformed input (any rule of §8.1–§8.3, or any other error while reading a line) | one verdict REJECTED [malformed], with the line number. No declaration is checked. | 1 |
+| unsupported format version | one verdict UNKNOWN [unsupported] | 2 |
+| the file cannot be opened or read (I/O error) | UNKNOWN [input] | 4 |
+| success | one verdict per item (§9) | §9.4 |
+
+The arena reference page requires that duplicate and undefined indices are rejected. A malformed file gets one REJECTED verdict because the reader cannot give a meaning to any part of it.
+
+CLI: `lean4lisp check --format ndjson FILE`. A path that ends in `.ndjson` selects this format without `--format`. The path `-` reads standard input; the arena runs `checker < "$IN"`, so its run line is `lean4lisp check --format ndjson -`.
 
 ---
 
@@ -574,6 +616,9 @@ From `src/shell/verdict.lisp`:
 | `resource-exhausted`, `storage-condition` | UNKNOWN | `resource` |
 | uses a constant that was not accepted | UNKNOWN | `dependency` |
 | any other condition | UNKNOWN | `internal` |
+| pending item from the export reader (§8.3) | UNKNOWN | `unsupported` |
+
+For a whole export file, §8.6 adds REJECTED [malformed] and UNKNOWN [unsupported] when the reader fails.
 
 ### §9.3 Aggregation
 
@@ -634,3 +679,7 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 **Q-10. Init.Prelude identity.** The arena promises that Init.Prelude declarations are absent or official. Trusting this, to identify `Nat` and `String`, is an [ASSUMPTION]. An alternative is to verify their shapes and defining equations (R-LIT-1).
 
 **Q-11. Literal without Nat.** What is the exact behaviour when a literal appears and `Nat` is absent or has the wrong shape? [BOOK] says reject. The exact shape check is unspecified.
+
+**Q-12. Export format minor versions.** The reader accepts every version 3.x with x ≥ 1. A later minor version can add a record kind or a field. The reader then gives REJECTED [malformed], which is a false REJECT, not a soundness defect. Strict 3.1.0 would give UNKNOWN instead. Decide when a 3.2 exporter exists.
+
+**Q-13. Validation of fields that have no logical meaning.** The kernel ignores binder info, `nondep`, `hints` and the `mdata` content, but the reader validates their shape (§8.3). An exporter that emits a new binder info value gives REJECTED [malformed]. This is the fail-closed choice.

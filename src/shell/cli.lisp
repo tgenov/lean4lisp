@@ -1,7 +1,9 @@
 ;;;; cli.lisp -- command-line interface.
 ;;;;
 ;;;;   lean4lisp check [options] FILE
-;;;;     --format sexp       input syntax (default: sexp; ndjson: Milestone 4)
+;;;;     FILE                a path, or - for standard input
+;;;;     --format F          input syntax: sexp or ndjson (export format 3.1.0).
+;;;;                         Default: ndjson if FILE ends in .ndjson, else sexp.
 ;;;;     --allow-axioms A,B  axiom policy: only these axioms may be used
 ;;;;     --no-axioms         axiom policy: no axioms may be used
 ;;;;     --fuel N            reduction fuel per declaration
@@ -28,29 +30,61 @@
   (when (and (eq (verdict-status v) :accepted) (verdict-axioms v))
     (format stream "  axioms: ~{~A~^, ~}~%" (mapcar #'name-to-string (verdict-axioms v)))))
 
-(defun check-file (path &key (format "sexp") (policy (make-axiom-policy))
+(defun %stdin-utf-8 ()
+  "A character stream that decodes standard input as UTF-8, whatever the
+locale of the process is."
+  (sb-sys:make-fd-stream 0 :input t :external-format :utf-8 :buffering :full))
+
+(defun %ndjson-path-p (path)
+  (let ((n (length path)))
+    (and (> n 7) (string= ".ndjson" path :start2 (- n 7)))))
+
+(defun check-file (path &key format (policy (make-axiom-policy))
                              (fuel +default-fuel+) quiet (stream *standard-output*))
-  "Check PATH.  Return the exit code."
-  (flet ((give-up (category fmt &rest args)
-           (format stream "UNKNOWN [~(~A~)] ~?~%" category fmt args)
-           (return-from check-file (status-exit-code :unknown category))))
-    (unless (string= format "sexp")
-      (give-up :unsupported "input format ~A is not implemented (Milestone 4)" format))
-    (let ((decls (handler-case
-                     (with-open-file (in path :external-format :utf-8)
-                       (mapcar #'parse-decl (read-surface-forms in)))
-                   (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
-                   (surface-error (c) (give-up :input "~A" c))
-                   (serious-condition (c) (give-up :input "cannot parse ~A: ~A" path c)))))
-      (let* ((verdicts (check-all decls :policy policy :fuel fuel))
-             (status (aggregate-status verdicts)))
-        (unless quiet (dolist (v verdicts) (%print-verdict v stream)))
-        (format stream "RESULT ~A (~D declarations)~%" (string-upcase (symbol-name status))
-                (length verdicts))
-        (status-exit-code status
-                          (and (eq status :unknown)
-                               (some (lambda (v) (eq (verdict-category v) :internal)) verdicts)
-                               :internal))))))
+  "Check PATH (\"-\" means standard input).  Return the exit code.
+FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
+.ndjson selects ndjson, and any other path selects sexp."
+  (let ((format (or format (if (%ndjson-path-p path) "ndjson" "sexp"))))
+    (flet ((give-up (category fmt &rest args)
+             (format stream "UNKNOWN [~(~A~)] ~?~%" category fmt args)
+             (return-from check-file (status-exit-code :unknown category)))
+           (call-with-input (fn)
+             (if (string= path "-")
+                 (funcall fn (%stdin-utf-8))
+                 (with-open-file (in path :external-format :utf-8) (funcall fn in)))))
+      (let ((verdicts
+              (cond
+                ((string= format "sexp")
+                 (let ((decls (handler-case
+                                  (call-with-input
+                                   (lambda (in) (mapcar #'parse-decl (read-surface-forms in))))
+                                (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
+                                (surface-error (c) (give-up :input "~A" c))
+                                (serious-condition (c)
+                                  (give-up :input "cannot parse ~A: ~A" path c)))))
+                   (check-all decls :policy policy :fuel fuel)))
+                ((string= format "ndjson")
+                 ;; CHECK-INPUT maps malformed input to REJECTED and an
+                 ;; unsupported format version to UNKNOWN.  Only other
+                 ;; conditions while reading (I/O errors) reach these handlers.
+                 (let ((items (handler-case
+                                  (call-with-input
+                                   (lambda (in)
+                                     (multiple-value-list
+                                      (check-input (lambda () (read-export in))
+                                                   :policy policy :fuel fuel))))
+                                (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
+                                (stream-error (c) (give-up :input "cannot read ~A: ~A" path c)))))
+                   (first items)))
+                (t (give-up :unsupported "input format ~A is not implemented" format)))))
+        (let ((status (aggregate-status verdicts)))
+          (unless quiet (dolist (v verdicts) (%print-verdict v stream)))
+          (format stream "RESULT ~A (~D declarations)~%" (string-upcase (symbol-name status))
+                  (length verdicts))
+          (status-exit-code status
+                            (and (eq status :unknown)
+                                 (some (lambda (v) (eq (verdict-category v) :internal)) verdicts)
+                                 :internal)))))))
 
 (defun print-rules (stream)
   (dolist (r (list-rules))
@@ -58,7 +92,7 @@
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp] [--allow-axioms A,B | --no-axioms] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--allow-axioms A,B | --no-axioms] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -67,7 +101,7 @@
         (cond
           ((equal cmd "rules") (print-rules *standard-output*) 0)
           ((equal cmd "check")
-           (let ((format "sexp") (policy (make-axiom-policy)) (fuel +default-fuel+)
+           (let ((format nil) (policy (make-axiom-policy)) (fuel +default-fuel+)
                  (quiet nil) (file nil))
              (loop while args
                    do (let ((a (pop args)))
@@ -79,7 +113,9 @@
                               ((equal a "--no-axioms") (setf policy (make-axiom-policy :allowed '())))
                               ((equal a "--fuel") (setf fuel (parse-integer (pop args))))
                               ((equal a "--quiet") (setf quiet t))
-                              ((and (null file) (plusp (length a)) (char/= (char a 0) #\-))
+                              ((and (null file)
+                                    (or (string= a "-")
+                                        (and (plusp (length a)) (char/= (char a 0) #\-))))
                                (setf file a))
                               (t (usage *error-output*) (return-from main 4)))))
              (if file
