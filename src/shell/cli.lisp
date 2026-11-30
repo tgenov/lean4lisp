@@ -1,0 +1,124 @@
+;;;; cli.lisp -- command-line interface.
+;;;;
+;;;;   lean4lisp check [options] FILE
+;;;;     --format sexp       input syntax (default: sexp; ndjson: Milestone 4)
+;;;;     --allow-axioms A,B  axiom policy: only these axioms may be used
+;;;;     --no-axioms         axiom policy: no axioms may be used
+;;;;     --fuel N            reduction fuel per declaration
+;;;;     --quiet             print only the final status
+;;;;   lean4lisp rules       print the registered inference rules
+;;;;
+;;;; Exit codes: 0 accepted, 1 rejected, 2 unknown, 3 internal error,
+;;;; 4 unreadable input.  See SPECIFICATION.md §9.
+
+(in-package #:lean4lisp)
+
+(defun %split-commas (s)
+  (loop with start = 0
+        for pos = (position #\, s :start start)
+        collect (subseq s start pos)
+        while pos do (setf start (1+ pos))))
+
+(defun %print-verdict (v stream)
+  (format stream "~A ~A~@[ [~(~A~)]~]~@[ ~A~]~%"
+          (string-upcase (symbol-name (verdict-status v)))
+          (if (verdict-name v) (name-to-string (verdict-name v)) "?")
+          (unless (eq (verdict-category v) :ok) (verdict-category v))
+          (let ((m (verdict-message v))) (and (plusp (length m)) m)))
+  (when (and (eq (verdict-status v) :accepted) (verdict-axioms v))
+    (format stream "  axioms: ~{~A~^, ~}~%" (mapcar #'name-to-string (verdict-axioms v)))))
+
+(defun check-file (path &key (format "sexp") (policy (make-axiom-policy))
+                             (fuel +default-fuel+) quiet (stream *standard-output*))
+  "Check PATH.  Return the exit code."
+  (flet ((give-up (category fmt &rest args)
+           (format stream "UNKNOWN [~(~A~)] ~?~%" category fmt args)
+           (return-from check-file (status-exit-code :unknown category))))
+    (unless (string= format "sexp")
+      (give-up :unsupported "input format ~A is not implemented (Milestone 4)" format))
+    (let ((decls (handler-case
+                     (with-open-file (in path :external-format :utf-8)
+                       (mapcar #'parse-decl (read-surface-forms in)))
+                   (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
+                   (surface-error (c) (give-up :input "~A" c))
+                   (serious-condition (c) (give-up :input "cannot parse ~A: ~A" path c)))))
+      (let* ((verdicts (check-all decls :policy policy :fuel fuel))
+             (status (aggregate-status verdicts)))
+        (unless quiet (dolist (v verdicts) (%print-verdict v stream)))
+        (format stream "RESULT ~A (~D declarations)~%" (string-upcase (symbol-name status))
+                (length verdicts))
+        (status-exit-code status
+                          (and (eq status :unknown)
+                               (some (lambda (v) (eq (verdict-category v) :internal)) verdicts)
+                               :internal))))))
+
+(defun print-rules (stream)
+  (dolist (r (list-rules))
+    (format stream "~A  (~(~A~))  ~A~%    ~A~%"
+            (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
+
+(defun usage (stream)
+  (format stream "usage: lean4lisp check [--format sexp] [--allow-axioms A,B | --no-axioms] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+
+(defun main (&optional (args (rest sb-ext:*posix-argv*)))
+  "Entry point.  Return an exit code."
+  (handler-case
+      (let ((cmd (first args)) (args (rest args)))
+        (cond
+          ((equal cmd "rules") (print-rules *standard-output*) 0)
+          ((equal cmd "check")
+           (let ((format "sexp") (policy (make-axiom-policy)) (fuel +default-fuel+)
+                 (quiet nil) (file nil))
+             (loop while args
+                   do (let ((a (pop args)))
+                        (cond ((equal a "--format") (setf format (pop args)))
+                              ((equal a "--allow-axioms")
+                               (setf policy (make-axiom-policy
+                                             :allowed (mapcar #'name-from-string
+                                                              (%split-commas (pop args))))))
+                              ((equal a "--no-axioms") (setf policy (make-axiom-policy :allowed '())))
+                              ((equal a "--fuel") (setf fuel (parse-integer (pop args))))
+                              ((equal a "--quiet") (setf quiet t))
+                              ((and (null file) (plusp (length a)) (char/= (char a 0) #\-))
+                               (setf file a))
+                              (t (usage *error-output*) (return-from main 4)))))
+             (if file
+                 (check-file file :format format :policy policy :fuel fuel :quiet quiet)
+                 (progn (usage *error-output*) 4))))
+          (t (usage *error-output*) 4)))
+    (serious-condition (c)
+      (format *error-output* "internal error: ~A~%" c)
+      3)))
+
+(defparameter *checker-stack-bytes* (* 1024 1024 1024)
+  "Control stack size for the checking thread.  This is reserved address
+space, not committed memory.")
+
+(defun call-with-large-stack (fn &optional (bytes *checker-stack-bytes*))
+  "Call FN in a new thread whose control stack has BYTES bytes, and return
+its value.  SBCL has no public API for this; we set the runtime variable
+that sizes new threads.  If that fails, FN runs in the current thread; the
+kernel depth limit (SOUNDNESS.md R-RES-1) still applies."
+  (let ((ok (handler-case
+                (progn (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned-long)
+                             bytes)
+                       t)
+              (serious-condition () nil))))
+    (if ok
+        (sb-thread:join-thread (sb-thread:make-thread fn :name "lean4lisp checker"))
+        (funcall fn))))
+
+(defun toplevel ()
+  "Entry point for the saved executable.
+Exit-path guarantees (SOUNDNESS.md R-RES-1, R-EXIT-1):
+  * the debugger and LDB are disabled first, so no failure can wait on
+    stdin or drop into a debugger;
+  * any condition outside MAIN exits with code 3, never 0;
+  * the image is saved with :SAVE-RUNTIME-OPTIONS T, so the SBCL runtime
+    does not interpret arguments such as --help or --version."
+  (sb-ext:disable-debugger)
+  (let ((code (handler-case (call-with-large-stack #'main)
+                (serious-condition (c)
+                  (format *error-output* "internal error: ~A~%" c)
+                  3))))
+    (sb-ext:exit :code (if (integerp code) code 3) :abort nil)))

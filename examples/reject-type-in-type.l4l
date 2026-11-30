@@ -1,0 +1,2 @@
+; Type : Type is not derivable (Girard's paradox guard).
+(def bad () Type Type)

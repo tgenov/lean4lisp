@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SBCL, ripgrep, fd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sbcl ripgrep fd-find
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+          sbcl --version
+      - name: Test suite (fixed seed, then a random seed)
+        run: |
+          L4L_SEED=1 make test
+          make test
+      - name: Executable exit codes
+        run: |
+          make exe
+          expect() { want=$1; shift; ./build/lean4lisp "$@" </dev/null >/dev/null 2>&1; got=$?;
+                     echo "lean4lisp $* -> $got (want $want)"; test "$got" -eq "$want"; }
+          expect 0 check examples/accept-basics.l4l
+          expect 1 check examples/reject-mismatch.l4l
+          expect 1 check examples/reject-type-in-type.l4l
+          expect 1 check --no-axioms examples/accept-basics.l4l
+          expect 4 check does-not-exist.l4l
+          expect 4 --help
+          expect 4 --version
+          expect 4
+      - name: Traceability table is up to date
+        run: |
+          make traceability
+          git diff --exit-code doc/TRACEABILITY.md
+      - name: TCB size
+        run: make tcb-size
+
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SBCL, ripgrep, fd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sbcl ripgrep fd-find
+          sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
+      - name: Curated mutation testing (every mutant must be killed)
+        run: make mutants
+
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v27
+      - name: Nix flake check (runs the test suite)
+        run: nix flake check -L

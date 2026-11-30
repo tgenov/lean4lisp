@@ -1,0 +1,82 @@
+;;;; test-verdict.lisp -- the verification contract (V-1 .. V-4).
+
+(in-package #:lean4lisp.test)
+
+(deftest verdict-fuel-exhaustion-is-unknown ()
+  ;; With tiny fuel the verdict must be UNKNOWN [resource], never REJECTED
+  ;; or ACCEPTED.  The setup declarations get normal fuel.
+  (let ((env (fixture-env)))
+    (check-all (decls "(def NatC () (Sort 2) (pi ((X Type)) (-> (-> X X) X X)))
+                       (def two () NatC (fun ((X Type) (s (-> X X)) (z X)) (s (s z))))
+                       (axiom R () (-> NatC Prop)) (axiom r () (R two))")
+               :env env)
+    (let ((v (check-one env (first (decls "(theorem t () (R (fun ((X Type)) (two (-> X X) (two X)))) r)"))
+                        :fuel 50)))
+      (check (eq (verdict-status v) :unknown))
+      (check (eq (verdict-category v) :resource)))))
+
+(deftest verdict-dependency ()
+  ;; V-4: a declaration that uses a failed one is not accepted.
+  (let ((vs (run-src "(def bad () A b0) (def user () A bad)")))
+    (check (eq (verdict-status (first vs)) :rejected))
+    (check (eq (verdict-status (second vs)) :unknown))
+    (check (eq (verdict-category (second vs)) :dependency))))
+
+(deftest verdict-internal-error-is-unknown ()
+  ;; V-2: an unexpected Lisp error inside the kernel gives UNKNOWN/INTERNAL.
+  ;; We provoke one with a declaration whose type is not an EXPR at all, by
+  ;; bypassing the constructor type check through a broken environment entry.
+  (let ((v (let ((d (make-axiom-decl (nm "z") '() (ex "A"))))
+             (check-one (fixture-env) d :fuel 'not-a-number))))
+    (check (eq (verdict-status v) :unknown))
+    (check (eq (verdict-category v) :internal))))
+
+(deftest verdict-deep-term-is-unknown ()
+  ;; R-RES-1: a very deep term hits the kernel depth limit and gives
+  ;; UNKNOWN [resource] before the Lisp control stack can overflow.
+  (let ((*image-tainted* nil)
+        (deep (let ((e (ex "a0")))
+                (dotimes (i 200000 e) (setf e (mk-app (ex "(fun ((x A)) x)") e))))))
+    (let ((v (check-one (fixture-env) (make-definition-decl (nm "deep") '() (ex "A") deep))))
+      (check (eq (verdict-status v) :unknown))
+      (check (eq (verdict-category v) :resource))
+      (check (not *image-tainted*)))))
+
+(deftest verdict-storage-condition-taints-image ()
+  ;; V-2/V-3: a STORAGE-CONDITION (not an ERROR) gives UNKNOWN, and every
+  ;; later declaration in the run is UNKNOWN.  We inject the condition by
+  ;; wrapping the kernel entry point for the duration of the test.
+  (let ((*image-tainted* nil) (env (fixture-env)))
+    (sb-int:encapsulate 'infer-type 'inject-storage
+                        (lambda (f e) (declare (ignore f e))
+                          (error (make-condition 'storage-condition))))
+    (let ((v (unwind-protect
+                  (check-one env (make-axiom-decl (nm "z") '() (ex "Type")))
+               (sb-int:unencapsulate 'infer-type 'inject-storage))))
+      (check (eq (verdict-status v) :unknown))
+      (check *image-tainted*)
+      (check (eq (verdict-status (check-one (fixture-env) (make-axiom-decl (nm "ok") '() (ex "Type"))))
+                 :unknown)))))
+
+(deftest verdict-aggregate ()
+  (flet ((v (status) (lean4lisp::%make-verdict status :ok nil "" nil)))
+    (check (eq (aggregate-status (list (v :accepted) (v :accepted))) :accepted))
+    (check (eq (aggregate-status (list (v :accepted) (v :unknown))) :unknown))
+    (check (eq (aggregate-status (list (v :unknown) (v :rejected))) :rejected))
+    (check (eq (aggregate-status '()) :unknown))))
+
+(deftest verdict-exit-codes ()
+  (check (= 0 (status-exit-code :accepted)))
+  (check (= 1 (status-exit-code :rejected)))
+  (check (= 2 (status-exit-code :unknown :unsupported)))
+  (check (= 3 (status-exit-code :unknown :internal)))
+  (check (= 4 (status-exit-code :unknown :input))))
+
+(deftest verdict-accepted-single-construction-site ()
+  ;; V-1: ":accepted" appears in exactly one constructor call in verdict.lisp.
+  (let* ((path (asdf:system-relative-pathname "lean4lisp" "src/shell/verdict.lisp"))
+         (text (uiop:read-file-string path))
+         (count (loop with start = 0
+                      for pos = (search "(%make-verdict :accepted" text :start2 start)
+                      while pos do (setf start (1+ pos)) count t)))
+    (check (= count 1) "found ~D construction sites of ACCEPTED" count)))

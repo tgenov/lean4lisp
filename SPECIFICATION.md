@@ -1,0 +1,636 @@
+# Lean4Lisp Specification
+
+Status: Milestone 1, 2026-11-30.
+
+This document states the logical rules that the checker implements. It also states the rules that the checker does not implement yet. The code cites the section numbers and rule tags of this document. Do not renumber sections. Do not rename tags.
+
+## Classification tags
+
+Each requirement has one tag:
+
+| Tag | Meaning |
+|---|---|
+| [MATH] | Required for soundness of the type theory. |
+| [LEAN] | Required for compatibility with the Lean 4 reference kernel. Not required for soundness. |
+| [ARCH] | An architectural decision of this project. See ARCHITECTURE.md. |
+| [PERF] | An optimisation. It must not change any verdict. |
+| [ASSUMPTION] | An unproven assumption. SOUNDNESS.md lists each one. |
+| [SRC-K] | Recalled from the C++ reference kernel, not from a written source. Verify it before relying on it. |
+
+## Sources
+
+- [BOOK] *Type Checking in Lean 4*, https://ammkrn.github.io/type_checking_in_lean4/. Notes: `doc/research/kernel-rules.md`.
+- [L4L] M. Carneiro, *Lean4Lean*, arXiv 2403.14064v3. Notes: `doc/research/kernel-rules.md`.
+- [EXT] Lean reference manual, *External Kernels* and *Validating Proofs*. Notes: `doc/research/export-and-arena.md`.
+- [ARENA] `leanprover/lean-kernel-arena`, commit e38a7d3. Notes: `doc/research/export-and-arena.md`.
+
+---
+
+## §1 Scope
+
+### §1.1 Target
+
+- The target is the logical kernel of Lean 4 as of release **v4.36.0**. The arena builds its tests with this release [ARENA].
+- The input format is the official export format, **version 3.1.0** [EXT]. See §8.
+
+### §1.2 In scope
+
+The checker validates declarations against a global environment. In scope:
+
+- Expressions: bound variables, sorts, constants, application, λ, Π, let, literals, projections. mdata is transparent.
+- Universe levels with parameters, `max`, `imax`, and equivalence.
+- Type inference and definitional equality.
+- Declarations: axiom, definition, theorem, opaque, quotient, inductive (with constructors and recursors).
+- Axiom tracking and an axiom policy.
+
+### §1.3 Out of scope
+
+These are excluded:
+
+- Lean source parsing.
+- Elaboration, tactics and metaprogramming.
+- Code generation.
+- Native evaluation (`Lean.reduceBool`, `Lean.reduceNat`, `_native` axioms) [L4L §3.2.3].
+
+Unsafe and partial declarations are also excluded (§7.8).
+
+### §1.4 Milestone 1 coverage
+
+| Construct | Status |
+|---|---|
+| bvar, fvar, sort, const, app, λ, Π, let | Implemented |
+| Nat and String literals | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
+| Projections | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
+| axiom, definition, theorem | Implemented |
+| opaque, quot, inductive | Not implemented |
+| Export format reader | Not implemented (Milestone 4) |
+
+An unsupported construct never yields ACCEPTED [ARCH].
+
+---
+
+## §2 Notation and judgments
+
+### §2.1 Contexts
+
+| Symbol | Meaning |
+|---|---|
+| E | Global environment: a finite map from names to checked constants. |
+| Δ | The universe parameters of the declaration under check. A list of distinct names. |
+| Γ | Local context: a list of entries `x : A` or `x : A := v`. |
+
+### §2.2 Judgments
+
+| Judgment | Meaning |
+|---|---|
+| `Δ ⊢ l ok` | Every parameter of level l is in Δ. |
+| `l ≤ l'`, `l == l'` | Level order and level equivalence (§3.2). |
+| `E; Δ; Γ ⊢ e : T` | e has type T. We write `Γ ⊢ e : T` when E and Δ are fixed. |
+| `E; Δ; Γ ⊢ e ≡ e'` | e and e' are definitionally equal. |
+| `e ~> e'` | e reduces to e' in one head step (§5). `~>*` is the reflexive-transitive closure. |
+| `E ⊢ d ok` | Declaration d is valid in E. |
+
+### §2.3 Rule notation
+
+Each rule is written as premises, then `⟹`, then a conclusion. Premises run left to right in the order the checker runs them. In the code, each typing rule is one `DEFRULE` form (`src/kernel/rules.lisp`, `src/kernel/infer.lisp`). Each reduction, conversion and declaration rule is one `DEFRULE-DOC` entry. `make rules` prints the registry.
+
+### §2.4 Binding
+
+[ARCH] Bound variables are de Bruijn indices. The checker opens a binder by substituting a fresh free variable (locally nameless, ARCHITECTURE.md ADR-002).
+
+- `B[a/x]` is capture-avoiding substitution of a for the outermost bound variable of B.
+- Binder names and binder info have no logical meaning [MATH].
+- Two terms that differ only in binder names are identical (alpha-equivalence is syntactic equality).
+- Free variables appear only in terms that the checker builds. Input never contains them (§7, D-CLOSED).
+
+---
+
+## §3 Universe levels
+
+### §3.1 Syntax
+
+```
+l ::= zero | succ l | max l l | imax l l | param n
+```
+
+We write `n` for `succ^n zero` and `l+k` for `succ^k l`.
+
+### §3.2 Semantics and judgments
+
+[MATH] A valuation V maps each parameter name to a natural number. The value of a level under V is:
+
+```
+[zero]V     = 0
+[succ l]V   = [l]V + 1
+[max a b]V  = max([a]V, [b]V)
+[imax a b]V = 0               if [b]V = 0
+            = max([a]V, [b]V) otherwise
+[param p]V  = V(p)
+```
+
+The judgments are:
+
+- `a ≤ b` iff `[a]V ≤ [b]V` for every valuation V.
+- `a == b` iff `a ≤ b` and `b ≤ a`.
+
+This is the extensional definition of [L4L §2.1].
+
+**Well-scopedness [MATH].** `Δ ⊢ l ok` iff `params(l) ⊆ Δ`. Every level in a sort or a constant instance must be well scoped. Without this check, an uninstantiated parameter leaks into the environment [BOOK; L4L].
+
+### §3.3 Decision procedure
+
+[ARCH] The procedure is complete and sound for the semantics of §3.2 (ARCHITECTURE.md ADR-004). The implementation is `level<=` and `level-equiv` in `src/kernel/level.lisp`.
+
+**Step 1: case split.** Let P be the set of parameters that occur anywhere inside the right argument of some `imax`, in a or in b. Take one p ∈ P. Every valuation has V(p) = 0 or V(p) ≥ 1.
+
+- Branch 0: substitute `zero` for p on both sides.
+- Branch S: substitute `succ p` for p on both sides.
+
+The map V ↦ V' with V'(p) = V(p) − 1 is a bijection from the valuations with V(p) ≥ 1 onto all valuations. Branch S under V' has the same values as the original under V. So `a ≤ b` holds iff it holds in both branches. Repeat for each p ∈ P.
+
+*Lemma L-ZERO.* Take a level in which every parameter of every `imax` right argument has been replaced by `zero` or by `succ p`. Then each `imax` right argument r is either:
+
+- definitely zero (`[r]V = 0` for all V), or
+- definitely positive (`[r]V ≥ 1` for all V).
+
+The procedure `%definitely-zero-p` decides which.
+
+*Proof sketch.* By induction on r:
+
+- `zero` is zero.
+- `succ _` is positive.
+- `max x y` is zero iff both x and y are zero.
+- `imax x y` is zero iff y is zero.
+- A bare parameter cannot occur, because every parameter now sits under `succ`.
+
+Applying L-ZERO, each `imax a r` becomes `zero` (if r is zero) or `max a r` (if r is positive). After this the level contains no `imax`.
+
+**Step 2: normal form.** Every `imax`-free level denotes `max(c, p₁+k₁, …, pₙ+kₙ)`: one constant c ≥ 0, and at most one offset per distinct parameter. The procedure computes it by structural recursion:
+
+- `succ` adds 1 to every entry.
+- `max` takes the pointwise maximum.
+
+This is valid because `succ (max x y) = max (succ x) (succ y)`, and `max` is associative, commutative and idempotent.
+
+**Step 3: comparison.** For normal forms A = `max(c, pᵢ+kᵢ)` and B = `max(d, qⱼ+mⱼ)`, A ≤ B for every valuation iff:
+
+- (a) `c ≤ max(d, m₁, …, mₘ)`, and
+- (b) for each `pᵢ+kᵢ` in A there is an entry `qⱼ+mⱼ` in B with `qⱼ = pᵢ` and `mⱼ ≥ kᵢ`.
+
+*Proof sketch.*
+
+- (⇐) Under any V, each entry of A is at most some entry of B. Case (a): every entry of B is at least its offset, so `max(d, mⱼ) ≤ [B]V`. Case (b): `pᵢ+kᵢ ≤ pᵢ+mⱼ`.
+- (⇒) If (a) fails, the all-zero valuation is a counterexample. If (b) fails for `pᵢ+kᵢ`, set V(pᵢ) larger than every constant and offset in B, and set every other parameter to 0. B's value then has no dominating entry, so `[A]V > [B]V`.
+
+**Resource bound.** The procedure makes at most 2^|P| comparisons. If |P| exceeds `*level-split-limit*` (default 16), it signals RESOURCE-EXHAUSTED (verdict UNKNOWN) [ARCH]. It never guesses.
+
+**Divergence D-1.** The reference kernel uses a normalisation procedure that may be incomplete [SRC-K]. Our procedure can accept a level equation that Lean rejects, but only if the equation is semantically valid. SOUNDNESS.md records this as D-1.
+
+Evidence: tests `level-oracle-agreement`, `level-equiv-is-equivalence`, `level-leq-stable-under-substitution`, `level-leq`.
+
+---
+
+## §4 Typing rules
+
+All rules below are [MATH] unless marked otherwise.
+
+- The checker has one inference mode, and that mode always checks every premise [ARCH] (SOUNDNESS.md R-K-4).
+- The checker infers a type; it does not check against an expected type. Checking `e : T` means inferring T' and requiring `T ≡ T'` (`check-expr`).
+- "whnf" is weak-head normalisation (§5).
+- `Γ ⊢ e : Sort u` written as a premise means: infer T, then whnf T must be `Sort u`. Otherwise REJECT (`ensure-sort`).
+
+### §4.1 Sorts — T-SORT
+
+```
+Δ ⊢ u ok
+──────────────────────────
+Γ ⊢ Sort u : Sort (succ u)
+```
+
+`Sort 0` is `Prop`. `Sort 1` is `Type`. There is no rule `Type : Type`. Test: `typing-sort`.
+
+### §4.2 Constants — T-CONST
+
+```
+(c.{u₁…uₙ} : T) ∈ E     |ls| = n     Δ ⊢ lsᵢ ok  for each i
+────────────────────────────────────────────────────────────
+Γ ⊢ c.{ls} : T[ls/us]
+```
+
+- An unknown constant is a REJECT.
+- A wrong number of levels is a REJECT. This covers arena tests `const-level-arity` and `constlevels`.
+- [LEAN] future: a safe declaration must not reference an unsafe or partial constant (§7.8).
+
+Tests: `decl-constant-level-arity`, `decl-unknown-constant`.
+
+### §4.3 Variables — T-VAR
+
+```
+(x : A) ∈ Γ   or   (x : A := v) ∈ Γ
+───────────────────────────────────
+Γ ⊢ x : A
+```
+
+[ARCH] Each free variable carries its type, so the rule is a field read. A loose bound variable during inference is malformed input (MALFORMED).
+
+### §4.4 Dependent function types — T-PI
+
+```
+Γ ⊢ A : Sort u     Γ, x:A ⊢ B : Sort v
+──────────────────────────────────────
+Γ ⊢ (Πx:A. B) : Sort (imax u v)
+```
+
+`imax` makes Prop impredicative: if B is a proposition (v = 0), then Π is a proposition. Test: `typing-pi`.
+
+### §4.5 Abstraction — T-LAM
+
+```
+Γ ⊢ A : Sort u     Γ, x:A ⊢ b : B
+─────────────────────────────────
+Γ ⊢ (λx:A. b) : (Πx:A. B)
+```
+
+The checker does not check that the result Π is well formed. It follows from the premises (isType, proved in [L4L §2.4]).
+
+### §4.6 Application — T-APP
+
+```
+Γ ⊢ f : Πx:A. B     Γ ⊢ a : A'     Γ ⊢ A ≡ A'
+─────────────────────────────────────────────
+Γ ⊢ f a : B[a/x]
+```
+
+"Γ ⊢ f : Πx:A. B" means that the whnf of the inferred type of f is a Π. Tests: `typing-lambda-app`, `typing-dependent-app`.
+
+### §4.7 Let — T-LET
+
+```
+Γ ⊢ A : Sort u     Γ ⊢ v : A'     Γ ⊢ A ≡ A'     Γ, x:A:=v ⊢ b : B
+──────────────────────────────────────────────────────────────────
+Γ ⊢ (let x:A := v; b) : B[v/x]
+```
+
+The value v is visible to conversion inside b (R-ZETA-FVAR). Test: `typing-let`.
+
+### §4.8 Literals (UNSUPPORTED in Milestone 1)
+
+[LEAN] The reference rules are [BOOK]:
+
+- `Γ ⊢ natLit n : Nat`, where n is a non-negative integer of any size.
+- `Γ ⊢ strLit s : String`.
+
+These rules are sound only if `Nat` and `String` exist in E with the expected shape. A literal must be rejected when `Nat` is not declared [BOOK *Adversarial inputs*]. The kernel identifies `Nat`, `String` and their operations by name. That is a trust assumption (SOUNDNESS.md R-LIT-1, Q-4, Q-5).
+
+Milestone 1 signals UNSUPPORTED. Test: `typing-unsupported-literal`.
+
+### §4.9 Projections (UNSUPPORTED in Milestone 1)
+
+[MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. The reference rule [BOOK]:
+
+1. whnf of the type of e is `S ps` with head constant S.
+2. S is an inductive type with exactly one constructor and zero indices.
+3. Instantiate the constructor type with the levels of S and the parameters ps.
+4. Walk the field binders. Replace field j by `proj S j e`.
+5. The result is the type of field i. Require i < number of fields.
+6. If `S ps : Prop`, the projected field type must be a proposition (arena tests `proj-of-prop`, `proj-of-*-prop`).
+
+Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUPPORTED.
+
+---
+
+## §5 Reduction
+
+### §5.1 Implemented reductions
+
+| Tag | Rule | Condition |
+|---|---|---|
+| R-BETA | `(λx:A. b) a  ~>  b[a/x]` | — |
+| R-ZETA | `let x:A := v; b  ~>  b[v/x]` | — |
+| R-ZETA-FVAR | `x  ~>  v` | `(x : A := v) ∈ Γ` |
+| R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` |
+
+[MATH] Each rule preserves typing. Subject reduction holds for beta, zeta and delta under the paper's typing judgment [L4L]. Test: `prop-type-preservation-under-whnf`.
+
+`whnf-core` applies R-BETA, R-ZETA and R-ZETA-FVAR at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`.
+
+**Delta scope.** R-DELTA applies to definitions only.
+
+- [MATH] Opaque constants never unfold. They add `c : T` but no equation [L4L].
+- [ARCH] Theorems do not unfold in Milestone 1. Unfolding fewer constants is always sound; it can only cause false rejection. The reference kernel may unfold theorems [SRC-K]. This is open question Q-3. Test: `decl-theorems-do-not-unfold`.
+
+**Termination.** [MATH] Reduction does not terminate in general in Lean's type theory (Abel–Coquand; [L4L §3.2]). Every step consumes one unit of fuel. When fuel runs out, the result is RESOURCE-EXHAUSTED (UNKNOWN), never "not equal" (SOUNDNESS.md R-T-1).
+
+### §5.2 Future reductions
+
+These are not implemented. Each is listed with its source.
+
+| Rule | Description | Source |
+|---|---|---|
+| R-IOTA | `I.rec ps motives minors idx (cᵢ ps fields) extra ~> rhsᵢ …`. The major premise is at position `nparams + nmotives + nminors + nindices`. A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. | [BOOK *Reduction*] |
+| R-IOTA-K | For a K-like inductive (Prop, one ctor, zero fields), build `c ps` from the type of the major premise. It is sound only after the check `infer(major) ≡ infer(c ps …)`, which checks the indices. | [MATH; BOOK] |
+| R-IOTA-ETA | Structure eta on a non-constructor major premise. Only for non-Prop structures. | [SRC-K] |
+| R-QUOT | `Quot.lift f h q ~> f a` and `Quot.ind h q ~> h a`, when `whnf q = Quot.mk r a`. Extra arguments are reapplied. | [BOOK] |
+| R-PROJ | `proj S i (c ps fs) ~> fsᵢ` | [BOOK] |
+| R-NAT | `natLit` arithmetic on literal arguments (§6.2). | [LEAN] |
+| R-STR | `strLit s` expands to `String.mk` of a `List Char` (representation: Q-5). | [LEAN] |
+
+---
+
+## §6 Definitional equality
+
+### §6.1 Implemented conversion rules
+
+The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules below and is closed under symmetry and transitivity [L4L Fig. 1].
+
+| Tag | Rule |
+|---|---|
+| C-REFL | `e ≡ e` (alpha-equivalent terms). |
+| C-SORT | `u == v  ⟹  Sort u ≡ Sort v` (§3.2). |
+| C-CONST | `|ls| = |ls'|`, `lsᵢ == ls'ᵢ`  ⟹  `c.{ls} ≡ c.{ls'}` |
+| C-PI | `A ≡ A'`, `Γ, x:A ⊢ B[x] ≡ B'[x]`  ⟹  `(Πx:A.B) ≡ (Πx:A'.B')` |
+| C-LAM | `A ≡ A'`, `Γ, x:A ⊢ b[x] ≡ b'[x]`  ⟹  `(λx:A.b) ≡ (λx:A'.b')` |
+| C-APP | `f ≡ f'`, `aᵢ ≡ a'ᵢ`  ⟹  `f a₁…aₙ ≡ f' a'₁…a'ₙ` |
+| C-RED | `a ~>* a'`, `b ~>* b'`, `a' ≡ b'`  ⟹  `a ≡ b` |
+| C-ETA | `Γ ⊢ f : Πx:A.B`, `Γ, x:A ⊢ b[x] ≡ f x`  ⟹  `(λx:A.b) ≡ f` |
+
+**Algorithm.** `defeq-p` in `src/kernel/defeq.lisp`:
+
+1. Quick checks: C-REFL, C-SORT, binder congruence.
+2. whnf-core both sides. If either side changed, recurse (C-RED).
+3. Lazy delta. If both heads are the same definition, try C-APP with C-CONST first. Otherwise unfold the side with the greater definitional height, or both sides on equal heights [PERF]. The unfolding order affects only performance.
+4. Structural comparison of the weak-head normal forms: sorts, binders, fvars by identity, constants, application spines.
+5. C-ETA in both directions. Precondition: the non-λ side has a Π type. The checker verifies this precondition by inference on an already checked subterm.
+
+**Precondition [MATH].** Both arguments are well typed in the current context. They are checked terms, or reducts of checked terms.
+
+**Semi-decision.** Definitional equality is undecidable in Lean [L4L §3.2.4]. A result of T means "derivable by the rules above". A result of NIL means "this algorithm found no derivation". NIL is **not** a proof of inequality. A failed conversion premise yields REJECTED, as in the reference kernel (Q-8).
+
+A literal or projection that reaches structural comparison signals UNSUPPORTED, so the verdict is UNKNOWN.
+
+Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-eta`, `typing-conversion-sort-levels`, `prop-defeq-reflexive-symmetric`.
+
+### §6.2 Future conversion rules
+
+| Rule | Statement | Class |
+|---|---|---|
+| C-PROOF-IRREL | `Γ ⊢ p : Prop`, `Γ ⊢ h : p`, `Γ ⊢ h' : p'`, `p ≡ p'`  ⟹  `h ≡ h'` | [MATH] |
+| C-STRUCT-ETA | `t = c ps fs` is a fully applied constructor of a structure-like S, and `type(s) ≡ type(t)`. Then `proj S i s ≡ fsᵢ` for all i gives `s ≡ t`. Both directions. | [MATH] (outside the published proof, R-META) |
+| C-UNIT-ETA | whnf type of s is an inductive with zero indices and one constructor with zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` | [MATH] |
+| C-NAT-LIT | `natLit 0 ≡ Nat.zero`. `natLit (n+1) ≡ Nat.succ (natLit n)`. | [LEAN] |
+| C-NAT-OP | Literal evaluation of `Nat.add, sub, mul, div, mod, gcd, beq, ble, land, lor, xor, shiftLeft, shiftRight, pow, log2` (list: Q-4). `sub` truncates. `div x 0 = 0`. `mod x 0 = x`. `pow` and `shiftLeft` need size guards (arena `nat-shift-huge`). | [LEAN] |
+| C-STR-LIT | `strLit s ≡ String.mk (list of Char.ofNat (natLit c))` (representation: Q-5). Arena test `str-lit-utf8-bad`. | [LEAN] |
+| C-PROJ | `proj S i e ≡ proj S i e'` when `e ≡ e'` | [MATH] |
+
+The reference kernel's rule order is recorded in `doc/research/kernel-rules.md` §4 [SRC-K]. Order affects performance and completeness, not soundness.
+
+---
+
+## §7 Declarations
+
+A declaration `d = (kind, c, us, T, v?)` is unvalidated input. `check-declaration` (`src/kernel/decl.lisp`) turns it into a checked constant or signals a condition. Only checked constants enter E (SOUNDNESS.md ENV-1).
+
+### §7.1 Checks for every kind
+
+| Tag | Check | Class | Failure |
+|---|---|---|---|
+| D-FRESH | `c ∉ dom(E)` | [MATH] | REJECT |
+| D-UPARAMS | the names in `us` are pairwise distinct | [MATH] | REJECT |
+| D-CLOSED | T and v have no loose bound variable and no free variable | [MATH] | MALFORMED |
+
+D-FRESH covers generated names in the future too (`I.rec`, constructor names).
+
+D-UPARAMS: arena tests use `Foo.{u,v,u}`.
+
+D-CLOSED covers arena test `loose-bvar-value` and also mvars. Mvars are not representable in this checker.
+
+### §7.2 Axiom — D-AXIOM
+
+```
+us; · ⊢ T : Sort u
+───────────────────────────────
+E ⊢ (axiom c.{us} : T) ok
+```
+
+### §7.3 Definition — D-DEF
+
+```
+us; · ⊢ T : Sort u     us; · ⊢ v : T
+────────────────────────────────────
+E ⊢ (def c.{us} : T := v) ok
+```
+
+The definition adds the equation `c.{us} ≡ v` (R-DELTA).
+
+- [ARCH] The checker computes the definitional height itself: 1 + the maximum height of the definitions in v.
+- [PERF] The exported `hints` field affects only unfolding order. The checker does not need it for soundness.
+
+### §7.4 Theorem — D-THM
+
+```
+us; · ⊢ T : Prop     us; · ⊢ v : T
+──────────────────────────────────
+E ⊢ (theorem c.{us} : T := v) ok
+```
+
+- [LEAN] The requirement `T : Prop` is confirmed by the Lean Kernel Arena tutorial (`tutorial/Tutorial.lean`, item `bad_decl nonPropThm`: "The type of a theorem has to be a proposition"; arena HEAD e38a7d3). Q-2 is closed.
+- It is not needed for consistency.
+- It is stricter than the type theory, so it can cause only false rejection.
+
+Test: `decl-theorem-must-be-prop`.
+
+### §7.5 Opaque (future)
+
+As D-DEF, but no equation is added. An opaque constant never unfolds [MATH; L4L].
+
+### §7.6 Quotient (future)
+
+The kernel generates the quotient constants; it does not accept them from input [EXT].
+
+Prerequisite: `Eq.{u} : {α : Sort u} → α → α → Prop` and `Eq.refl` exist with this exact shape.
+
+Fixed types:
+
+```
+Quot.{u}      : {α : Sort u} → (α → α → Prop) → Sort u
+Quot.mk.{u}   : {α : Sort u} → (r : α → α → Prop) → α → Quot r
+Quot.lift.{u,v} : {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β)
+                  → (∀ a b, r a b → f a = f b) → Quot r → β
+Quot.ind.{u}  : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop}
+                  → (∀ a, β (Quot.mk r a)) → ∀ q, β q
+```
+
+The checker compares each exported `quot` record with these types and rejects a mismatch (arena test `quot-bad-type`). `Quot.sound` is an ordinary axiom.
+
+### §7.7 Inductive types (future)
+
+One record is one mutual group. These are checked [MATH; BOOK *Secret Life of Inductive Types*]:
+
+1. **Type telescopes.** Each type is a telescope that ends in `Sort ℓ`. The first `numParams` binders are parameters. The rest are indices. All types in the group have definitionally equal parameters and the same result level ℓ.
+2. **Constructor parameters.** The first `numParams` binders of each constructor are definitionally equal to the parameters.
+3. **Universe constraint.** Each field type has sort s with `s ≤ ℓ`, unless ℓ is zero.
+4. **Strict positivity.** In each field type (after whnf), a type of the group does not occur, or it occurs only as the final codomain `Iⱼ ps idx` of a Π. The parameters ps must be exactly the parameter variables. The domains and indices contain no type of the group.
+5. **Constructor result.** It is `I ps idx`, with no type of the group in idx.
+6. **Nested inductives.** An occurrence `J As` with a group type inside the parameters As of an existing inductive J is translated to an auxiliary mutual group, checked, and translated back [LEAN translation, MATH semantics]. Occurrences in indices are rejected.
+7. **Elimination restriction.** If ℓ may be zero, elimination is restricted to Prop when any of these holds:
+   - the group has more than one type, or
+   - there is more than one constructor, or
+   - the single constructor has a non-Prop field that does not occur in the result indices.
+
+   Zero constructors allow large elimination. Arena tests: `large-elim-param`, `large-elim-prop-bool`.
+8. **Recursor regeneration.** The checker generates every recursor type, every rule (`nfields`, `rhs`) and the K flag. It does not trust the exported ones. It compares them with the export, or replaces them. K holds iff the type is in Prop, the group has one type, and there is one constructor with zero fields.
+9. **Derived fields.** The fields `all`, `isRec`, `isReflexive`, `cidx`, `numNested`, `numFields`, `numMotives` and `numMinors` are derived and checked, never trusted (§8.4).
+
+### §7.8 Unsafe and partial
+
+[ARCH] Unsafe and partial declarations are excluded.
+
+- A declaration marked unsafe or partial gets UNKNOWN (declined), never ACCEPTED.
+- A safe declaration that references one gets UNKNOWN (dependency).
+
+[L4L §5] lists the checks that the reference kernel disables for these declarations.
+
+---
+
+## §8 Export format 3.1.0 ingestion (Milestone 4)
+
+Source: [EXT], [ARENA]; details in `doc/research/export-and-arena.md`.
+
+### §8.1 File structure
+
+- The file is NDJSON. Line 1 is a `meta` header.
+- The checker requires `format.version` = `3.1.0`.
+- An unknown version gives UNKNOWN [ARCH]. Version 3.0.0 used other key names; see the research notes.
+- Key order inside objects is not significant.
+
+### §8.2 Index tables
+
+There are three tables:
+
+- Names: key `in`. Index 0 is anonymous.
+- Levels: key `il`. Index 0 is `zero`.
+- Expressions: key `ie`. Nothing is predefined.
+
+Rules:
+
+- A duplicate definition of an index is malformed input.
+- A use before the definition is malformed input.
+- A use of an undefined index is malformed input.
+- Indices can be sparse and out of order (arena `sparse-name-index`, `level-index-out-of-order`).
+
+### §8.3 Records
+
+The record grammar is in `doc/research/export-and-arena.md`.
+
+- `natVal` is a decimal string of any size.
+- `mdata` is transparent: the reader removes it [MATH].
+- Binder info and `nondep` are ignored [MATH].
+- `fvar` and `mvar` records do not exist. Any such content is malformed input.
+
+### §8.4 Redundant data is untrusted
+
+[MATH] Several export fields are derivable. The checker treats each of them as an untrusted claim and verifies or recomputes it:
+
+- recursors and their rules
+- `k`
+- `all`
+- `isRec`, `isReflexive`
+- `cidx`
+- `numParams`, `numIndices`, `numFields`, `numMotives`, `numMinors`, `numNested`
+- `induct`
+- `hints`
+
+Arena tests that check this include `orphan-ctor`, `orphan-rec`, `extra-rec`, `inductive-forged-all`, `inductive-split-all`, `rec-k-lie`, `nat-rec-k-lie`, `rec-rule-wrong-arg`, `rec-missing-ih`, `unit-rec-rule`, `nested-rec-hijack`, `nested-rec-rule-nfields` and `ctor-num-fields`.
+
+### §8.5 Declaration order
+
+The checker processes declarations in file order. A use of an undeclared constant is a REJECT (Q-7).
+
+---
+
+## §9 Verification contract and CLI
+
+### §9.1 Verdicts
+
+| Verdict | Meaning |
+|---|---|
+| ACCEPTED | The declaration is valid in the reported environment, and its axioms satisfy the policy. |
+| REJECTED | The checker established a violation of a kernel rule, malformed input, or an axiom-policy violation. |
+| UNKNOWN | The checker cannot establish validity or invalidity. |
+
+The meaning of ACCEPTED is defined in SOUNDNESS.md §1.
+
+### §9.2 Categories
+
+From `src/shell/verdict.lisp`:
+
+| Kernel outcome | Verdict | Category |
+|---|---|---|
+| normal return, policy satisfied | ACCEPTED | `ok` |
+| `kernel-rejection` | REJECTED | `kernel-rule` |
+| `malformed-input` | REJECTED | `malformed` |
+| axiom policy violated | REJECTED | `axiom-policy` |
+| `unsupported-construct` | UNKNOWN | `unsupported` |
+| `resource-exhausted`, `storage-condition` | UNKNOWN | `resource` |
+| uses a constant that was not accepted | UNKNOWN | `dependency` |
+| any other condition | UNKNOWN | `internal` |
+
+### §9.3 Aggregation
+
+One status covers a whole input file:
+
+- REJECTED if any declaration is rejected,
+- else UNKNOWN if any declaration is unknown,
+- else ACCEPTED.
+
+An empty input is UNKNOWN.
+
+### §9.4 Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ACCEPTED |
+| 1 | REJECTED |
+| 2 | UNKNOWN (arena "declined") |
+| 3 | UNKNOWN because of an internal error |
+| 4 | input unreadable or unparseable |
+
+Codes 0, 1 and 2 match the arena contract [ARENA]. The arena scores 3 and 4 as errors.
+
+### §9.5 Axiom tracking and policy
+
+- Each checked constant records its transitive axiom set: the axioms of every constant in its type and value, plus itself if it is an axiom.
+- An axiom policy is `:any` or a list of allowed axiom names.
+- A declaration whose axiom set exceeds the policy is REJECTED, category `axiom-policy`.
+- The constant stays in E. Its dependents inherit the violation through their own axiom sets.
+- [EXT] The expected axioms for Lean are `propext`, `Classical.choice` and `Quot.sound`. `sorryAx` marks an incomplete proof.
+
+CLI options: `--allow-axioms A,B` and `--no-axioms`.
+
+Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
+
+---
+
+## §10 Ambiguities and open questions
+
+**Q-1. Kernel version drift.** The rules target v4.36.0. Several items are [SRC-K] and were not read from v4.36.0 source. Action: read `src/kernel/*.cpp` of v4.36.0 and update the tags.
+
+**Q-2. Theorem type must be Prop.** CLOSED 2026-12-01. The Arena tutorial requires it (`bad_decl nonPropThm`). Test: `decl-theorem-must-be-prop`.
+
+**Q-3. Theorem unfolding.** Does the reference kernel delta-unfold theorem values? Milestone 1 does not, which is sound. Proof irrelevance (C-PROOF-IRREL) makes most cases moot, because theorem types are propositions.
+
+**Q-4. Nat extension operations.** The list of 15 operations, the `pow` guard (exponent ≤ 2²⁴?) and the exact `shiftLeft` guard are [SRC-K]. The book lists only add, sub, mul, pow, div, mod, beq and ble.
+
+**Q-5. String literal representation in v4.36.** The export emits `Char.ofNat` and `String.ofList` before a `strVal`. Older descriptions use `String.mk` with `List Char`. The expansion target must match the v4.36 prelude.
+
+**Q-6. Mutual and nested inductives.** The exact auxiliary translation, the order and naming of the generated motives, minors and `rec_i`, and how nested occurrences under binders are handled need a precise statement before Milestone 3.
+
+**Q-7. Declaration order.** The format does not state the order. Do arena files always declare dependencies first? The exporter does, and §8.5 assumes it.
+
+**Q-8. REJECTED on algorithmic failure.** When `defeq-p` returns NIL, we REJECT. A NIL result is not a proof of inequality (§6.1). The reference kernel also rejects in this case. So REJECTED means "not derivable by the algorithmic rules", not "semantically invalid". Should some such cases be UNKNOWN? The arena counts a false REJECT as a completeness error, not a soundness error.
+
+**Q-9. Level procedure divergence (D-1).** Our procedure is complete for §3.2. The reference kernel's procedure may be incomplete. An arena "must reject" test that relies on an incompleteness of Lean would see us accept a semantically valid equation. Arena tests `level-imax-leq` and `level-imax-normalization` are consistent with us: we reject `u ≤ imax u v` (test `level-leq`).
+
+**Q-10. Init.Prelude identity.** The arena promises that Init.Prelude declarations are absent or official. Trusting this, to identify `Nat` and `String`, is an [ASSUMPTION]. An alternative is to verify their shapes and defining equations (R-LIT-1).
+
+**Q-11. Literal without Nat.** What is the exact behaviour when a literal appears and `Nat` is absent or has the wrong shape? [BOOK] says reject. The exact shape check is unspecified.

@@ -1,0 +1,175 @@
+# Lean4Lisp Soundness
+
+Status: Milestone 1, 2026-11-30.
+
+This document states what an ACCEPTED verdict means, what you must trust to rely on it, and the known risks. The primary objective of the project is to minimise this trust.
+
+Each claim has one of three evidence levels:
+
+| Level | Meaning |
+|---|---|
+| **Proved** | A formal proof exists. In Milestone 1, nothing is formally proved. |
+| **Inspected** | Established by reading the code against SPECIFICATION.md. |
+| **Tested** | Supported by tests. Tests are evidence, not proof. |
+
+---
+
+## §1 What ACCEPTED means
+
+**Claim.** The checker reports ACCEPTED for declaration d in input file F. Then d is derivable as `E ⊢ d ok` under the rules of SPECIFICATION.md §3–§7. Here E is the environment built from the declarations of F that came before d and were accepted.
+
+**Assumptions under which the claim holds:**
+
+1. **Axioms.** ACCEPTED is relative to the axioms that the checker reports for d. It does not mean that those axioms are consistent or true. Use an axiom policy (SPECIFICATION.md §9.5) to restrict them.
+2. **The rules.** The rules of SPECIFICATION.md must be sound for Lean's type theory. Part of the metatheory is open. Lean4Lean [L4L §2.4] proves weakening, substitution and isType. Unique typing and Π-inversion (definitional inversion) are **conjectures**: the stratification proof in Carneiro's thesis has an error. Nested inductives and structure eta are outside the published soundness proof.
+3. **The platform.** The SBCL compiler and runtime, the operating system and the hardware must execute the code correctly.
+4. **The TCB code.** The TCB code (§2) must implement the rules. This is established by inspection, supported by tests.
+
+**What ACCEPTED does not mean:**
+
+- It does not mean the declaration matches its informal statement (Pollack consistency). Name shadowing and Unicode lookalikes are outside the kernel's scope.
+- It does not mean that the reference Lean kernel accepts the declaration. See D-1 and Q-2.
+
+---
+
+## §2 Trusted computing base
+
+### §2.1 Trusted Lisp code
+
+`make tcb-size` reports the line counts of these files.
+
+| File | Role |
+|---|---|
+| `src/kernel/package.lisp` | Package definition. Shadows `open`, `sort` and `pi`. |
+| `src/kernel/conditions.lisp` | Failure vocabulary. The kernel signals; it never returns failure as a value. |
+| `src/kernel/name.lisp` | Interned hierarchical names. Equality is `EQ` (invariant N-1). |
+| `src/kernel/level.lisp` | Level syntax, semantics and the decision procedure (SPECIFICATION.md §3). |
+| `src/kernel/expr.lisp` | Expressions, loose-bvar cache, substitution, abstraction, level instantiation. |
+| `src/kernel/env.lisp` | Environment of checked constants (ENV-1, ENV-2). |
+| `src/kernel/rules.lisp` | The `DEFRULE` macro and the rule registry. Expands to destructuring plus `LET*`. |
+| `src/kernel/reduce.lisp` | whnf-core and whnf. Fuel and depth limits. |
+| `src/kernel/defeq.lisp` | Definitional equality (SPECIFICATION.md §6). |
+| `src/kernel/infer.lisp` | Type inference rules (SPECIFICATION.md §4). |
+| `src/kernel/decl.lisp` | Declaration checks and axiom tracking (SPECIFICATION.md §7). |
+| `src/shell/verdict.lisp` | Maps kernel outcomes to verdicts (V-1 to V-4). |
+
+### §2.2 Untrusted code
+
+Errors in these files cannot make the checker accept an ill-typed declaration:
+
+- `src/shell/surface.lisp` is the test syntax reader. A bug can make a test check the wrong term (R-SURF-1). It cannot make the kernel accept an ill-typed term, because the kernel checks whatever term it receives.
+- `src/shell/cli.lisp` parses arguments and prints results. One part is trust-relevant: the process exit code. `check-file` calls `aggregate-status` and `status-exit-code` from verdict.lisp. Exit code 0 is reachable only when `aggregate-status` returns `:accepted`. An argument error returns 4, and any condition in `main` returns 3. Inspect `check-file` and `main` (about 40 lines) to confirm this.
+- `call-with-large-stack` in cli.lisp sets an SBCL runtime variable. If it fails, the depth limit still applies (R-RES-1).
+- `test/` is the feedback loop and is not trusted. The generator is a test oracle (R-GEN-1).
+
+### §2.3 Third-party components
+
+| Component | Trust |
+|---|---|
+| SBCL 2.6.x compiler and runtime | Trusted. Includes bignum arithmetic, which literals will use. |
+| ASDF | Build only. It loads files in the declared order. Its `:around-compile` hook enforces the safety floor (R-CL-1). |
+| Operating system and hardware | Trusted. |
+
+There is no third-party Lisp library. Nix (if used) and CI pin the build environment but are not trusted for logic.
+
+---
+
+## §3 Structure of the soundness argument
+
+### §3.1 Rule correspondence
+
+Each typing rule is one `DEFRULE` form. The form carries:
+
+- the rule in judgment notation,
+- a `SPEC §` reference,
+- the premises in execution order,
+- the conclusion.
+
+Each reduction, conversion and declaration rule has a `DEFRULE-DOC` entry. These are the auditor's checks:
+
+1. For each rule in the registry (`make rules`), the code matches the judgment. **Inspected.**
+2. Every registered rule has a SPEC reference, and the tag exists in SPECIFICATION.md. **Tested:** `tcb-every-rule-has-spec-reference`, `tcb-spec-references-exist`.
+3. `DEFRULE` expands to plain code with no hidden control flow. **Tested:** `tcb-rule-expansion-is-plain`.
+4. No inference path skips a premise. There is no infer-only mode. **Inspected.**
+
+### §3.2 Invariants
+
+| ID | Invariant | Evidence |
+|---|---|---|
+| E-1 | Each expression node caches LBR = 1 + its largest loose bound index (0 if closed), as an exact integer. HAS-FVAR is true iff some fvar occurs. | Inspected. Tested: `expr-lbr-basic`, `expr-lbr-invariant`. |
+| N-1 | Names are interned with key `(prefix . component)` under `EQUAL`. Two names are equal iff they are `EQ`. Case is significant. | Inspected. Tested: `name-case-sensitive`, `decl-case-sensitivity-regression`. |
+| ENV-1 | E contains only `constant-info` objects. Only `check-declaration` builds them, after a full check. `%env-add` is called only from `add-declaration`. | Inspected. |
+| ENV-2 | E is monotone: constants are added, never removed or replaced. No rule depends on the absence of a constant, except D-FRESH. | Inspected. Tested: `decl-environment-monotone`. |
+| V-1 | ACCEPTED is constructed at exactly one site: the normal return of `add-declaration` followed by a passed axiom policy. | Inspected. Tested: `verdict-accepted-single-construction-site`. |
+| V-2 | Every `serious-condition` maps to REJECTED or UNKNOWN. | Inspected. Tested: `verdict-internal-error-is-unknown`, `verdict-storage-condition-taints-image`. |
+| V-3 | After a `storage-condition`, every later declaration in the run is UNKNOWN. | Tested: `verdict-storage-condition-taints-image`. |
+| V-4 | A declaration that uses a constant that was not accepted is not accepted. | Tested: `verdict-dependency`. |
+
+### §3.3 Conversion soundness obligation
+
+Each branch of `defeq-p`, `lazy-delta-p` and `structural-p` that returns T must correspond to one rule of SPECIFICATION.md §6.1, applied to subresults that are T. **Inspected.**
+
+- C-ETA additionally requires that the non-λ side has a Π type. The code checks this with `infer-type` on an already checked subterm.
+- Unfolding order and the same-head shortcut affect only which derivation is found, not its validity.
+
+### §3.4 Evidence summary
+
+| Claim | Proved | Inspected | Tested |
+|---|---|---|---|
+| Level procedure decides §3.2 | proof sketch in SPEC §3.3 (not mechanised) | yes | oracle agreement |
+| Substitution is capture-avoiding | — | yes | `expr-instantiate-capture-avoidance`, round-trip property |
+| Inference rules match §4 | — | yes | unit tests, generated well-typed and ill-typed terms |
+| Subject reduction (beta, zeta, delta) | [L4L] for the paper's judgment | — | `prop-type-preservation-under-whnf` |
+| Conversion branches match §6 | — | yes | symmetry property, unit tests |
+| Verdict contract | — | yes | §3.2 tests |
+| The tests detect removal or weakening of each kernel rule | — | — | `make mutants`: 23 curated mutants (`scripts/mutants.py`), all killed on 2026-12-01 |
+
+---
+
+## §4 Package rules enforced by tests
+
+These rules apply to `src/kernel/*` and `src/shell/verdict.lisp`.
+
+| Rule | Reason | Enforcement |
+|---|---|---|
+| No `(safety 0)` | R-CL-1 | `tcb-no-safety-0`. ASDF `:around-compile` sets `sb-ext:restrict-compiler-policy 'safety 1`. |
+| No `EQUALP` | R-CL-2 | `tcb-no-equalp` |
+| No `IGNORE-ERRORS` | A suppressed error could become a success. | `tcb-no-ignore-errors` |
+| No `HANDLER-CASE` or `HANDLER-BIND` in the kernel | The kernel signals. Only verdict.lisp interprets. | `tcb-kernel-has-no-handlers` |
+
+The tests scan source text with comments removed. A rule broken through macro indirection is not detected. Inspection remains necessary.
+
+---
+
+## §5 Risk register
+
+| ID | Risk | Status | Mitigation | Regression test |
+|---|---|---|---|---|
+| R-CL-1 | Under `(safety 0)`, SBCL treats a violated type declaration as undefined behaviour. This can produce silent false acceptance. | Mitigated | Safety floor 1 through ASDF. Source scan. | `tcb-no-safety-0` |
+| R-CL-2 | `EQUALP` compares strings case-insensitively. `Foo` and `foo` would collapse into one constant. | Mitigated | Names interned with `EQUAL` keys. No `EQUALP`. | `name-case-sensitive`, `decl-case-sensitivity-regression`, `tcb-no-equalp` |
+| R-K-1 | Loose-bvar range overflow. Lean4Lean found that the reference kernel cached it in 20 bits; on overflow `hasLooseBVars` was false [L4L §4.1]. | Mitigated | LBR is an unbounded integer `(integer 0)`. | `expr-lbr-basic` (index 2⁴⁰), `expr-lbr-invariant` |
+| R-K-2 | Level parameter count or scope. Too few or too many levels on a constant, or an undeclared parameter, leaks parameters. | Mitigated | T-CONST arity and scope checks. T-SORT scope check. D-UPARAMS. | `decl-constant-level-arity`, `typing-universe-scoping`, `decl-duplicate-universe-params` |
+| R-K-3 | A free variable in input carries a type the kernel never checked. | Mitigated | D-CLOSED rejects any fvar in input (MALFORMED). The export format cannot express fvars. | `typing-malformed` |
+| R-K-4 | Infer-only mode applied to unchecked input skips premises. | Mitigated | There is no infer-only mode. Inference used inside conversion (C-ETA) sees only checked subterms. | (inspection) |
+| R-K-5 | K-like iota without the index check turns `h : Eq a b` into `refl a`. | Future | SPEC §5.2 R-IOTA-K requires the check. | — |
+| R-T-1 | Non-termination of reduction (Abel–Coquand). | Mitigated | Every step uses fuel. Exhaustion gives UNKNOWN, never "not equal". | `verdict-fuel-exhaustion-is-unknown` |
+| R-RES-1 | Control stack exhaustion. In SBCL it can be a fatal runtime error, not a catchable condition. | Mitigated | (1) Kernel depth limit `*max-depth*` (20000) signals RESOURCE-EXHAUSTED first. (2) Checking runs in a thread with a 1 GiB control stack. (3) A `storage-condition` gives UNKNOWN and taints the image (V-3). (4) `expr-constants` is iterative. (5) The executable disables the debugger and LDB first (`sb-ext:disable-debugger` in `toplevel`), so a fatal runtime error terminates the process with a nonzero status instead of waiting on stdin. The aggregate RESULT line prints only after all declarations finish, so a crash prints no ACCEPTED result. | `verdict-deep-term-is-unknown`, `verdict-storage-condition-taints-image` |
+| R-EXIT-1 | Exit status from a path other than the aggregate verdict. Found 2026-12-01: the saved image let the SBCL runtime parse `--help`/`--version` and exit 0, which the arena reads as ACCEPTED. | Mitigated | Image saved with `:save-runtime-options t` (runtime ignores argv); `toplevel` disables the debugger, maps any condition outside `main` to exit 3, and exits 3 for a non-integer code. | CI step "Executable exit codes" (`--help`, `--version`, missing file give exit 4) |
+| R-LIT-1 | Nat and String are trusted by name. The reference kernel does not check that `Nat.add` etc. satisfy their equations [L4L fn. 13; BOOK *Open issues*]. | Future | Plan: verify shapes and defining equations before enabling the literal extensions (as Lean4Lean does), or document the Init.Prelude assumption (Q-10). Literals are UNSUPPORTED now. | `typing-unsupported-literal` |
+| R-IND-1 | Exported recursors, rules and flags can be forged (arena `rec-k-lie`, `nested-rec-hijack`, …). | Future | Regenerate and compare all derived data (SPEC §7.7, §8.4). | — |
+| R-PROP-1 | Projecting a data field out of a Prop structure, or struct-eta on a Prop major premise, is unsound. | Future | SPEC §4.9 step 6, R-IOTA-ETA restriction. | — |
+| R-META | Unique typing and Π-inversion are conjectures. Nested inductives and struct eta are outside the published proof. | Open | Track [L4L]. Keep these features isolated and marked. | — |
+| D-1 | The level procedure is more complete than Lean's. It is semantically sound but may accept what Lean rejects. | Accepted divergence | Proof sketch SPEC §3.3. Oracle test. Arena `level-imax-*` behaviour checked: we reject `u ≤ imax u v`. | `level-oracle-agreement`, `level-leq` |
+| R-SURF-1 | A surface reader bug makes a test check a different term than intended. | Open (tests only) | Tests compare parsed terms with hand-built terms. The reader is outside the TCB. | `expr-alpha-equivalence`, `expr-instantiate` |
+| R-GEN-1 | The generator's typing discipline is wrong, so a "well-typed" term is ill-typed or a "mutant" is well-typed. | Open (tests only) | The generator is small and documented (`test/gen.lisp`). A failure points to the generator or the kernel; it is investigated, not ignored. | `prop-generated-terms-are-accepted`, `prop-ill-typed-terms-are-rejected` |
+| R-LVL-1 | Level case splits grow as 2^n. | Mitigated | `*level-split-limit*` gives UNKNOWN. | `level-split-limit` |
+
+---
+
+## §6 Regression policy
+
+1. Every discovered soundness defect gets a permanent regression test before or with its fix. A soundness defect is a false ACCEPTED, or a path where an error could become ACCEPTED.
+2. The test name goes into the risk register (§5). Add a new risk ID if none fits.
+3. A regression test is never deleted. If the rule it tests changes, the test is updated, and the change is recorded in the risk register.
+4. Property-test failures print `L4L_SEED` and `L4L_TEST`. Turn the failing case into a fixed unit test before you change the code.
+5. Completeness defects (false REJECTED) also get tests, but they do not block a release in the way soundness defects do.

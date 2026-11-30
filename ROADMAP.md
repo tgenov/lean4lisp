@@ -1,0 +1,157 @@
+# Lean4Lisp Roadmap
+
+Mission: an independent Lean 4 kernel designed to minimise the intellectual burden of trusting a machine-verified proof.
+
+Each milestone has deliverables, **exit criteria that are executable checks**, and risks. A milestone is complete only when `make test` passes and CI is green.
+
+## Status summary
+
+| Milestone | Status |
+|---|---|
+| M0 Specification and architecture | Done (2026-11-30). Documents are kept up to date as work proceeds. |
+| M1 Minimal dependent type theory | Done (2026-11-30). |
+| M2 Lean-compatible logical core | Partial: universe polymorphism and global axioms/definitions/theorems exist. |
+| M3 Inductive machinery | Not started. |
+| M4 Interoperability | Research done (export format 3.1.0, arena contract). No code. |
+| M5 Hardening | Not started. |
+
+## M0 Specification and architecture: DONE
+
+Deliverables:
+
+- `SPECIFICATION.md`, `ARCHITECTURE.md`, `SOUNDNESS.md`, `ROADMAP.md`.
+- Research notes in `doc/research/`.
+
+Exit criteria:
+
+- `test-tcb.lisp`: every registered rule cites a `SPEC §` tag that exists in `SPECIFICATION.md`.
+
+## M1 Minimal dependent type theory: DONE
+
+What exists now:
+
+- **Names.** Interned hierarchical names, `EQ` equality, case-sensitive.
+- **Levels.** `zero/succ/max/imax/param`, the reference semantics `level-eval`, the complete `level<=`/`level-equiv`, and level instantiation.
+- **Expressions.** `bvar`, `fvar` (kernel only), `sort`, `const`, `app`, `lam`, `pi`, `let`. `nat-lit`, `str-lit` and `proj` are represented but give UNSUPPORTED. Each node caches the exact `lbr` and `has-fvar`.
+- **Substitution.** Capture-avoiding `instantiate` (lifts open values), `abstract1`, `lift`.
+- **Reduction.** Beta, zeta, zeta-fvar and delta (definitions only), under fuel and a depth limit.
+- **Conversion.** Reflexivity, sorts (level equivalence), binders, constants, application congruence, lazy delta by height, and eta.
+- **Inference.** T-SORT, T-CONST (level arity and scoping), T-VAR, T-PI (imax), T-LAM, T-APP, T-LET, all written with `DEFRULE`. There is no infer-only mode.
+- **Declarations.** Axiom, definition and theorem (type must be a Prop). Checks: fresh name, distinct universe parameters, closed terms. Transitive axiom tracking.
+- **Verdicts.** ACCEPTED, REJECTED or UNKNOWN with a category; axiom policy; dependency tracking; storage-condition taint; exit codes 0–4.
+- **CLI.** `lean4lisp check FILE` (S-expression syntax) and `lean4lisp rules`.
+- **Tests.** Unit, property (SplitMix64 replay), metamorphic and TCB-static tests, in `make test`.
+- **Mutation testing.** `make mutants`: 23 curated mutants of kernel and verdict code. The suite must kill each one.
+
+Exit criteria (all pass):
+
+- `test-typing.lisp`: valid judgments are accepted. Invalid ones are rejected with the expected category (Type : Type, argument mismatch, non-function application, undeclared level, wrong imax).
+- `test-properties.lisp`: generated well-typed terms are accepted, and mutants are rejected.
+- `test-verdict.lisp`: fuel, depth and storage conditions give UNKNOWN.
+- `make mutants`: 0 surviving mutants.
+
+## M2 Lean-compatible logical core
+
+Deliverables:
+
+1. **Proof irrelevance.** Conversion rule C-PI-IRREL, with type inference in `defeq-p` on checked terms only. This flips the test `decl-theorems-do-not-unfold`, which records the M1 behaviour.
+2. **Opaque declarations.** A type with no equation. Decide whether theorems unfold (Q-3), with reference-kernel evidence.
+3. **mdata** stripping (in the reader) and `letE.nondep` ignored.
+4. **Nat literal extension**, enabled only after shape validation of `Nat`, `Nat.zero`, `Nat.succ`, `Bool` and the operations (`add sub mul div mod gcd beq ble land lor xor shiftLeft shiftRight pow log2`). Size guards.
+5. **String literal extension**, using the v4.36.0 representation. Verify it against the prelude source.
+6. **Dependent term generator** for property tests: Pi types, universe-polymorphic constants.
+7. **Defeq and infer caches**, only if profiling shows they are needed, each with a cache-transparency property test (ADR-007).
+8. **Generated traceability.** `TRACEABILITY.md` generated from the rule registry; a CI check that it is current.
+
+Exit criteria:
+
+- New unit tests for each rule, accept and reject, with spec tags.
+- A property test: cached and uncached verdicts agree on 10^4 generated cases.
+- A property test: a literal and its unary expansion are convertible for random n < 1000.
+- An adversarial test: a forged `Nat.add` (wrong type or body) disables the extension, and literal terms give UNKNOWN, not ACCEPTED.
+
+Risks:
+
+- Proof irrelevance under binders interacting with eta. Mitigation: metamorphic tests.
+- The Nat extension's trust surface. Mitigation: validate the shape. Never trust by name alone.
+
+## M3 Inductive machinery
+
+Deliverables:
+
+1. Checks on inductive blocks: telescopes, parameters, result levels, constructor field universe bounds, constructor results.
+2. Strict positivity, as a registered rule.
+3. Nested inductives through the auxiliary mutual translation.
+4. Elimination level computation (large vs Prop-only); K computed.
+5. **Recursor generation** (type and rules), compared with the export. A mismatch is REJECTED. Exported data is never installed.
+6. Iota, K-iota (with the index check), structure eta, unit-like eta, projections (including the Prop restrictions).
+7. Quotients: shape checks after `Eq`, and the Quot.lift/Quot.ind reduction.
+
+Exit criteria:
+
+- Unit tests for `Nat`, `List`, `Eq`, `And`, `Or`, `Exists`, `Acc`, a nested inductive (rose tree) and a mutual pair.
+- Hand-made reject tests that mirror arena bugs: orphan ctor and rec, forged `all`, `k` lie, wrong rule, missing ih, wrong nfields, large elimination from Prop.
+
+Risks:
+
+- Nested inductives have no published soundness proof (Lean4Lean). Mitigation: a written argument in SOUNDNESS.md, plus differential tests.
+- Recursor generation is the largest TCB addition. Mitigation: template notation (ARCHITECTURE §5.3).
+
+## M4 Interoperability
+
+Deliverables:
+
+1. **NDJSON reader for format 3.1.0.** It uses an in-house JSON parser, hash-table index tables, version checks, and REJECTED [malformed] for duplicate or undefined indices.
+2. **Toolchain.** Install Lean `v4.36.0` (matches arena tests), with `leanexport` and `leanchecker`.
+3. **Arena runner script.** It runs the downloaded `lean-arena-tests.tar.gz` (140 good, 98 bad) and compares against the expected outcomes.
+4. **Differential testing** against `leanchecker --from-export`, nanoda and lean4lean on the arena corpus and on our own exports.
+5. **Arena checker YAML** (`checkers/lean4lisp.yaml`). Common Lisp is **not** in the arena `language` enum, so this needs an upstream PR: schema enum, `LANGUAGES` in `lka.py`, and a logo.
+6. A default axiom policy for arena runs (`propext`, `Classical.choice`, `Quot.sound`), and how to treat `sorryAx` and `_native` axioms.
+
+Order of arena test categories (incremental):
+
+1. `other/` synthetic single checks: indices, levels, `loose-bvar-value`, `const-level-arity`.
+2. `tutorial/`, in file order (`good_def`, `bad_def`, `bad_decl`).
+3. `init-prelude`.
+4. `bugs/` and the reject tests listed in `doc/research/export-and-arena.md`.
+5. `corner-cases/`, outcome `either`, for information only.
+6. `perf/`.
+7. `init`, then `std`, then larger corpora (cslib, cedar, …), then `mathlib`.
+
+Exit criteria:
+
+- Zero wrong accepts on the arena corpus. This is the hard gate.
+- The tutorial and `init-prelude` are fully accepted.
+- Every arena reject test is rejected or UNKNOWN.
+- Every disagreement with `leanchecker` has a written explanation in `doc/divergences.md`.
+
+Risks:
+
+- Format drift (3.0.0 vs 3.1.0 key names). Mitigation: strict version checks.
+- D-1 (the complete level procedure) may accept a level test that Lean rejects. Mitigation: check `level-imax-*` tests early.
+
+## M5 Hardening
+
+Deliverables:
+
+1. **Mutation testing.** M1 already has a curated harness (`scripts/mutants.py`, `make mutants`): 23 hand-written mutants, each removing or weakening one rule, all killed. M5 extends it to systematic mutation (every comparison, premise and branch) and keeps a mutation score per kernel file. Surviving mutants either produce new tests or are justified as equivalent.
+2. **An adversarial corpus.** Every soundness defect found becomes a permanent regression test in `test/regressions/`.
+3. **Profiling** on `init`, `std` and `mathlib`, then [PERF] work (hash-consing, caches) under transparency tests.
+4. **Large-scale verification of Mathlib.**
+5. **An external soundness audit** of the TCB, with a checklist derived from SPECIFICATION.md.
+
+Exit criteria:
+
+- The mutation score is above a stated threshold for kernel files.
+- Mathlib is checked within the arena timeout.
+- No open soundness defects.
+
+Risks:
+
+- Performance work that grows the TCB. Mitigation: every optimisation needs an equivalence argument and a test.
+
+## Next three tasks
+
+1. **Proof irrelevance (M2.1).** Add C-PI-IRREL with spec text, a `DEFRULE-DOC` entry, unit tests, and an update to `decl-theorems-do-not-unfold`.
+2. **NDJSON 3.1.0 reader (M4.1)**, brought forward so that the `other/` and `tutorial/` arena tests can drive M2 and M3. Install Lean v4.36.0, and add a script that runs the arena corpus and reports wrong accepts first.
+3. **Dependent term generator (M2.6)**, to extend the generative soundness tests beyond the simply typed fragment.

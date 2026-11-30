@@ -1,0 +1,117 @@
+;;;; verdict.lisp -- the verification contract.
+;;;;
+;;;; This file is part of the TCB (SOUNDNESS.md §2).  Its obligations:
+;;;;   V-1  ACCEPTED is constructed at exactly one place: the normal return of
+;;;;        ADD-DECLARATION inside CHECK-ONE, followed by a passed axiom policy.
+;;;;   V-2  Every SERIOUS-CONDITION (errors, stack and heap exhaustion) maps
+;;;;        to REJECTED or UNKNOWN, never to ACCEPTED.
+;;;;   V-3  After a STORAGE-CONDITION the image may be damaged.  Every later
+;;;;        declaration in the run gets UNKNOWN.
+;;;;   V-4  A declaration that refers to a constant that failed (or was never
+;;;;        added) is not accepted.
+;;;;
+;;;; Status / category table:
+;;;;   kernel-rejection        REJECTED  :kernel-rule
+;;;;   malformed-input         REJECTED  :malformed
+;;;;   axiom policy failure    REJECTED  :axiom-policy
+;;;;   unsupported-construct   UNKNOWN   :unsupported
+;;;;   resource-exhausted      UNKNOWN   :resource
+;;;;   depends on a failure    UNKNOWN   :dependency
+;;;;   any other condition     UNKNOWN   :internal
+
+(in-package #:lean4lisp)
+
+(defvar *image-tainted* nil
+  "Set after a STORAGE-CONDITION.  When true, nothing is accepted.")
+
+(defstruct (verdict (:constructor %make-verdict (status category name message axioms)))
+  (status nil :type (member :accepted :rejected :unknown) :read-only t)
+  (category nil :type keyword :read-only t)
+  (name nil :read-only t)
+  (message "" :read-only t)
+  (axioms nil :read-only t))
+
+(defstruct (axiom-policy (:constructor make-axiom-policy (&key (allowed :any))))
+  "ALLOWED is :ANY, or a list of axiom NAMEs that a declaration may use."
+  (allowed :any :read-only t))
+
+(defun %policy-violations (policy axioms)
+  (let ((allowed (axiom-policy-allowed policy)))
+    (if (eq allowed :any)
+        '()
+        (remove-if (lambda (a) (member a allowed :test #'eq)) axioms))))
+
+(defun %fail (status category decl fmt &rest args)
+  (%make-verdict status category (and decl (decl-name decl))
+                 (apply #'format nil fmt args) nil))
+
+(defun check-one (env decl &key (policy (make-axiom-policy)) (failed (make-hash-table :test 'eq))
+                                (fuel +default-fuel+))
+  "Check DECL and, on success, add it to ENV.  Return a VERDICT.
+FAILED is a table of the names that did not enter ENV earlier in this run."
+  (when *image-tainted*
+    (return-from check-one
+      (%fail :unknown :internal decl "image is unreliable after resource exhaustion")))
+  (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed))
+                                 (append (expr-constants (decl-type decl))
+                                         (and (decl-value decl)
+                                              (expr-constants (decl-value decl)))))))
+    (when bad-deps
+      (setf (gethash (decl-name decl) failed) t)
+      (return-from check-one
+        (%fail :unknown :dependency decl "depends on a declaration that was not accepted: ~{~A~^, ~}"
+               (mapcar #'name-to-string bad-deps)))))
+  (let ((result
+          (handler-case
+              (let* ((info (add-declaration env decl :fuel fuel))
+                     (axioms (constant-axioms info))
+                     (violations (%policy-violations policy axioms)))
+                (if violations
+                    (%make-verdict :rejected :axiom-policy (decl-name decl)
+                                   (format nil "uses axioms outside the policy: ~{~A~^, ~}"
+                                           (mapcar #'name-to-string violations))
+                                   axioms)
+                    ;; V-1: the only construction of an ACCEPTED verdict.
+                    (%make-verdict :accepted :ok (decl-name decl) "" axioms)))
+            (kernel-rejection (c) (%fail :rejected :kernel-rule decl "~A" c))
+            (malformed-input (c) (%fail :rejected :malformed decl "~A" c))
+            (unsupported-construct (c) (%fail :unknown :unsupported decl "~A" c))
+            (resource-exhausted (c) (%fail :unknown :resource decl "~A" c))
+            (storage-condition (c)
+              (setf *image-tainted* t)
+              (%fail :unknown :resource decl "storage exhausted: ~A" (type-of c)))
+            (serious-condition (c)
+              (%fail :unknown :internal decl "internal error: ~A" c)))))
+    (unless (eq (verdict-status result) :accepted)
+      ;; A policy rejection leaves the constant in ENV, but dependents must
+      ;; not be accepted either; their own axiom sets carry the violation.
+      (unless (eq (verdict-category result) :axiom-policy)
+        (setf (gethash (decl-name decl) failed) t)))
+    result))
+
+(defun check-all (decls &key (env (make-empty-environment)) (policy (make-axiom-policy))
+                             (fuel +default-fuel+))
+  "Check DECLS in order.  Return the list of verdicts and the environment."
+  (let ((failed (make-hash-table :test 'eq)))
+    (values (mapcar (lambda (d) (check-one env d :policy policy :failed failed :fuel fuel))
+                    decls)
+            env)))
+
+(defun aggregate-status (verdicts)
+  "One status for a whole input: REJECTED if any declaration is rejected,
+else UNKNOWN if any is unknown, else ACCEPTED.  An empty input is UNKNOWN."
+  (cond ((null verdicts) :unknown)
+        ((some (lambda (v) (eq (verdict-status v) :rejected)) verdicts) :rejected)
+        ((some (lambda (v) (eq (verdict-status v) :unknown)) verdicts) :unknown)
+        (t :accepted)))
+
+(defun status-exit-code (status &optional category)
+  "Process exit codes, compatible with the Lean Kernel Arena (0/1/2).
+3 = internal error, 4 = the input file could not be read or parsed."
+  (ecase status
+    (:accepted 0)
+    (:rejected 1)
+    (:unknown (case category
+                (:internal 3)
+                (:input 4)
+                (t 2)))))

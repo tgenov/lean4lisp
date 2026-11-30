@@ -1,0 +1,408 @@
+# Lean4Lisp Architecture
+
+Lean4Lisp is an independent Lean 4 kernel. It is designed to minimise the intellectual burden of trusting a machine-verified proof.
+
+This document records the structure of the checker and the reasons for it. Read it with these documents:
+
+- `SPECIFICATION.md`: the rules.
+- `SOUNDNESS.md`: the trusted computing base and the risks.
+- `ROADMAP.md`: the delivery plan.
+
+## 0. Priorities
+
+1. **Soundness is a hard constraint.** A false ACCEPTED is never acceptable.
+2. **Auditability is the primary optimisation goal.** Every design choice must make the trusted code smaller or easier to compare with the rules, or it must have a stated reason.
+3. **Performance is secondary.** We optimise only after measurement, and only outside the logical meaning of the rules.
+
+Tags used in this document:
+
+| Tag | Meaning |
+|---|---|
+| [MATH] | A mathematical requirement of the type theory. |
+| [LEAN] | A requirement for compatibility with the Lean reference kernel or the export format. |
+| [ARCH] | An architectural decision. Other choices are possible. |
+| [PERF] | A performance measure. It must not change any verdict. |
+| [ASSUMPTION] | A statement that we do not prove. SOUNDNESS.md lists each one. |
+
+## 1. Overview
+
+The checker is a **small pure logical core** inside an **imperative shell**.
+
+- The core (`src/kernel/`, package `LEAN4LISP.KERNEL`) holds the type theory: levels, expressions, substitution, reduction, conversion, inference and declaration checking. It signals conditions. It never catches them, does no I/O and keeps no global caches.
+- The shell (`src/shell/`, package `LEAN4LISP`) reads input, runs the core, maps conditions to verdicts, applies the axiom policy and reports.
+
+```
+ +--------------------------------------------------------------+
+ |  Shell (untrusted except verdict.lisp)                       |
+ |                                                              |
+ |   cli.lisp ---- surface.lisp (test syntax)                   |
+ |      |          [M4: ndjson.lisp, export format 3.1.0]       |
+ |      v                                                       |
+ |   verdict.lisp  (TCB: maps conditions to verdicts,           |
+ |      |           axiom policy, ACCEPTED built once)          |
+ +------|-------------------------------------------------------+
+        | DECL (unvalidated)        ^ CONSTANT-INFO / condition
+        v                           |
+ +--------------------------------------------------------------+
+ |  Kernel  LEAN4LISP.KERNEL  (TCB)                             |
+ |                                                              |
+ |   decl.lisp     D-rules: fresh name, distinct uparams,       |
+ |      |          closed terms, T : Sort u, v : T              |
+ |   infer.lisp    T-rules (DEFRULE)                            |
+ |   defeq.lisp    C-rules (conversion)                         |
+ |   reduce.lisp   R-rules (beta, zeta, delta), fuel, depth     |
+ |   rules.lisp    DEFRULE macro + rule registry                |
+ |   env.lisp      environment of CONSTANT-INFO (add-only)      |
+ |   expr.lisp     expressions, substitution, lbr cache         |
+ |   level.lisp    universe levels + decision procedure         |
+ |   name.lisp     interned hierarchical names                  |
+ |   conditions.lisp  failure vocabulary                        |
+ +--------------------------------------------------------------+
+```
+
+### 1.1 Data flow
+
+```
+input text
+   |  (shell: surface.lisp now, ndjson reader in M4)
+   v
+DECL            unvalidated input object: kind, name, uparams, type, value
+   |  CHECK-DECLARATION  (kernel; signals on any failure)
+   v
+CONSTANT-INFO   validated object; only decl.lisp constructs it
+   |  %ENV-ADD  (only through ADD-DECLARATION)
+   v
+ENVIRONMENT     add-only table of CONSTANT-INFO, keyed by interned NAME
+   |
+   v
+VERDICT         ACCEPTED / REJECTED / UNKNOWN + category + axioms  (shell)
+```
+
+`DECL` and `CONSTANT-INFO` are different struct types [ARCH]. The environment's add function accepts only `CONSTANT-INFO`, so an unchecked declaration cannot enter the environment through a type confusion (invariant ENV-1). CL does not enforce module privacy. A convention and a test enforce that only `decl.lisp` calls `%make-constant-info`.
+
+## 2. Module map
+
+The table lists roles only. `make tcb-size` reports current code-line counts.
+
+| File | TCB | Purpose |
+|---|:---:|---|
+| `src/kernel/package.lisp` | yes | Package definition. Shadows `open`, `sort`, `pi`. |
+| `src/kernel/conditions.lisp` | yes | Condition classes: rejection, malformed, unsupported, resource, invariant. |
+| `src/kernel/name.lisp` | yes | Interned hierarchical names; `EQ` equality. |
+| `src/kernel/level.lisp` | yes | Level syntax, semantics (`level-eval`), complete `level<=` / `level-equiv`. |
+| `src/kernel/expr.lisp` | yes | Expression structs, cached `lbr`/`has-fvar`, `instantiate`, `abstract1`, `lift`, level instantiation. |
+| `src/kernel/env.lisp` | yes | `CONSTANT-INFO`, add-only environment. |
+| `src/kernel/rules.lisp` | yes | `DEFRULE` macro, `DEFRULE-DOC`, rule registry. |
+| `src/kernel/reduce.lisp` | yes | `whnf-core` (beta, zeta), `whnf` (+ delta), fuel and depth limits. |
+| `src/kernel/defeq.lisp` | yes | `defeq-p`: conversion with lazy delta, eta, congruence. |
+| `src/kernel/infer.lisp` | yes | Typing rules as `DEFRULE` forms; `infer-type`, `ensure-sort`, `ensure-pi`. |
+| `src/kernel/decl.lisp` | yes | `DECL`, `check-declaration`, `add-declaration`, axiom tracking. |
+| `src/shell/package.lisp` | no | Shell package. |
+| `src/shell/surface.lisp` | no | S-expression test syntax. It resolves names to de Bruijn indices and does nothing else. |
+| `src/shell/verdict.lisp` | yes | Verification contract V-1..V-4; axiom policy; aggregation; exit codes. |
+| `src/shell/cli.lisp` | no | Command line; large-stack thread. |
+| `test/*.lisp` | no | Test framework, PRNG, generators, unit, property and TCB tests. |
+
+`make tcb-size` reports the trusted code-line count (1135 code lines on 2026-12-01, comments and blank lines excluded). SBCL itself is a trusted dependency (SOUNDNESS.md).
+
+## 3. Architectural Decision Records
+
+### ADR-001 Common Lisp on SBCL, ASDF, no third-party dependencies, safety floor
+
+- **Status:** Accepted.
+- **Context:** The project brief requires Common Lisp and SBCL. Every dependency enters the TCB or the build path.
+- **Decision:**
+  - Use SBCL with ASDF.
+  - Use no third-party libraries in the kernel, the shell or the tests. The test framework and the PRNG are our own.
+  - Compile all project systems with a policy floor of `SAFETY 1` (`sb-ext:restrict-compiler-policy`, applied in `lean4lisp.asd`).
+  - Run every script with `--script`, which disables user and system init files.
+- **Alternatives:**
+  - FiveAM or Parachute for tests. Rejected: they add dependencies, and our framework is 70 lines.
+  - Quicklisp. Rejected: it is a hidden dependency risk.
+- **Consequences:**
+  - `(safety 0)` cannot silently turn a violated type declaration into undefined behaviour (R-CL-1). `test-tcb.lisp` greps for it.
+  - Some convenience is lost.
+  - SBCL and its compiler stay trusted [ASSUMPTION].
+
+### ADR-002 Binding representation: locally nameless
+
+- **Status:** Accepted.
+- **Context:** Binding and substitution are a classic source of soundness bugs (capture, wrong shifting, stale contexts). Lean's export format uses de Bruijn indices for bound variables.
+- **Decision:**
+  - Bound variables are de Bruijn indices (`BVAR`). Index 0 is the innermost binder [LEAN: same as the export].
+  - To go under a binder, the kernel replaces index 0 with a fresh free variable (`FVAR`) that carries its type, and its value for a let.
+  - Results are re-closed with `abstract1`.
+  - FVARs are created only by the kernel. FVARs in input are malformed (D-CLOSED).
+  - Each node caches `lbr`, which is 1 + the largest loose index (0 means closed), and `has-fvar`. `lbr` is an exact integer with no bit width (R-K-1: Lean4Lean found a 20-bit overflow bug in the reference kernel).
+- **Alternatives:**
+  - **Pure de Bruijn with shifting.** The context is a list of types, and every lookup lifts the type. This adds many `lift` calls, each one a chance to be off by one. Locally nameless confines shifting to `instantiate` and `abstract1`.
+  - **Named variables with capture-avoiding substitution.** Alpha-equivalence becomes a judgment rather than syntactic identity. This is harder to audit.
+  - **Explicit substitution calculi (λσ and others).** Delayed substitution adds rewrite rules whose confluence is itself a proof obligation. That is a larger trust burden.
+  - **Closure-based evaluation (environment machines).** This is fast, but values are no longer terms, so a read-back step is needed to compare with Lean's term-level rules.
+  - **Normalisation by evaluation.** NbE decides equality by full normal forms, but Lean's definitional equality is not "equal normal forms". The rules include proof irrelevance (needs type inference during comparison), eta for structures and unit-like types (typed), lazy delta with reducibility hints (an incomplete strategy that real proofs rely on for performance), and Nat/String literal extensions. Full normalisation can also diverge or explode where Lean's weak-head comparison terminates. NbE would be a different, though sound, algorithm, with different completeness and performance.
+  - **Weak-head reduction with conversion checking (selected).** It matches the shape of Lean's algorithm. Memoisation of conversion is deferred (ADR-007).
+- **Consequences:**
+  - Alpha-equivalence is syntactic equality (`expr-equal` ignores binder names and binder info).
+  - There is no context object to keep consistent, because each FVAR carries its own type. The kernel sets that type only after it checks the binder type is a sort.
+  - FVAR identity is a global counter. Caches added later must key on FVAR id, not position (R-K-12 in research notes).
+  - Properties tested: lbr exactness on generated terms (E-1), capture avoidance for open values, and the abstract/instantiate roundtrip.
+
+### ADR-003 Names: interned structs compared with EQ
+
+- **Status:** Accepted.
+- **Context:** Lean names are hierarchical (`str` and `num` components) and case-sensitive. CL symbols fold case under the default reader and belong to packages.
+- **Decision:** A name is a struct `(prefix component)`, interned in an `EQUAL` hash table keyed on `(prefix . component)`. Two names are equal iff they are `EQ`. Input strings are copied before interning.
+- **Alternatives:**
+  - CL symbols. Rejected: case folding and package problems.
+  - Uninterned names with structural comparison. Rejected: slower, and gives more places to get equality wrong.
+- **Consequences:**
+  - `EQUALP` is banned in the TCB, because it compares strings case-insensitively and would merge `Foo` and `foo` (R-CL-2). There is a regression test.
+  - `name-num 1` and `name-str "1"` are distinct.
+
+### ADR-004 Complete decision procedure for universe levels
+
+- **Status:** Accepted.
+- **Context:** Levels are `zero | succ | max | imax | param`. The meaning is: under every valuation of params to naturals, `imax a b = 0` if `b = 0`, else `max a b` [MATH]. The reference kernel normalises levels and compares them structurally, which is sound but may be incomplete [LEAN, SRC-K].
+- **Decision:** `level<=` decides `[a] <= [b]` for all valuations, exactly:
+  1. **Case split.** Each param p that occurs under the right argument of an `imax`, in either side, splits into p = 0 and p = succ p'. The split applies to both sides together. This is a bijection on valuations.
+  2. **Normal form.** After the splits every `imax` right argument is syntactically "definitely zero" or "definitely positive", so `imax` disappears. An imax-free level denotes `max(c, p1+k1, …, pn+kn)`.
+  3. **Comparison.** `max(c, pi+ki) <= max(d, qj+mj)` iff (a) `c <= max(d, m1, …)` and (b) every `pi+ki` has a `qj = pi` with `mj >= ki`.
+
+  `level-equiv` is `<=` in both directions. More than `*level-split-limit*` (16) splits signals RESOURCE-EXHAUSTED.
+- **Alternatives:**
+  - Copy Lean's normaliser. Rejected: it is incomplete, hard to state as a theorem, and copying it correlates defects.
+  - The book's balance-based `leq`. It is complete, but its proof is spread over many cases.
+- **Consequences:**
+  - The correctness argument is three short lemmas (SPECIFICATION.md §3.2). A property test checks the procedure against a brute-force oracle that evaluates `level-eval` over bounded valuations.
+  - **Divergence D-1:** we may accept a level equation that Lean rejects. That is sound, because each accepted equation is valid in the semantics, but a Lean "must reject" arena test could depend on Lean's incompleteness. SOUNDNESS.md records this.
+  - The worst case is exponential in the number of split params (2^n). It is bounded by the split limit.
+
+### ADR-005 The rule DSL (`DEFRULE`)
+
+- **Status:** Accepted (research question answered in part).
+- **Context:** The brief asks whether the logical core can be a declarative DSL. The DSL must not add more trust burden than it removes.
+- **Decision:** `DEFRULE` (in `rules.lisp`, about 120 lines with comments) defines one typing rule. Each form contains:
+  - `:form`: a pattern over one expression head, for example `(pi x dom body)`. It expands to slot accessors.
+  - `:judgment`: the rule in paper notation, as a string for the auditor.
+  - `:spec`: a tag in SPECIFICATION.md, for example `SPEC §4.4 T-PI`.
+  - `:premises`: an ordered list of algorithmic judgments. The forms are:
+
+    | Premise | Meaning |
+    |---|---|
+    | `(infer E => V)` | V is the type of E |
+    | `(sort-of E => U)` | the type of E reduces to `Sort U` |
+    | `(pi-of E => (N D B))` | the type of E reduces to `Π N:D. B` |
+    | `(conv E1 E2)` | E1 and E2 are definitionally equal |
+    | `(fresh (V T [X]) named N)` | V is a new local of type T, with value X for a let |
+    | `(where V E)` | a computed term, no judgment |
+    | `(side-condition F fmt …)` | F must hold |
+
+  - `:conclusion`: the term the rule returns.
+
+  The macro expands to a named function `RULE/<name>`: destructuring, then `LET*` over the premises in the written order, then the conclusion. It also registers the rule in `*rule-registry*`. Reduction and conversion rules are algorithms, not syntax-directed inference rules, so they stay ordinary code. `DEFRULE-DOC` registers their judgment text and spec tag, and `WITH-RULE` attributes failures to them.
+- **Why not a general inference engine:**
+  - An engine with unification, rule selection and backtracking puts the engine itself in the TCB. It also hides premise order, which matters for termination and for "infer only on checked terms".
+  - Lean's typing is syntax-directed, with one rule per head, so a pattern dispatch is enough.
+- **How it lowers the audit burden:**
+  - The paper rule and its executable form sit next to each other, about 10 lines per rule.
+  - The registry generates the traceability table (`lean4lisp rules`; `TRACEABILITY` doc).
+  - Every premise failure carries the active rule name for diagnostics.
+  - Tests check that every rule has a spec tag that exists in SPECIFICATION.md, and that the macro expansion contains `LET*` and no hidden control flow (no `handler-case`, `catch`, `throw` or `loop`).
+- **Costs:**
+  - The macro is in the TCB. An auditor must read it once.
+  - The premise vocabulary is fixed. A new kind of premise needs a macro change.
+- **Lesson learned:** the CL reader folds case, so rule variables `a` and `A` were the same symbol. In `infer-app`, the domain silently rebound the argument variable, and every application was checked against the wrong term. The tests caught it at once. Rule variables must therefore differ by more than case: we use `dom`, `body`, `arg`, `arg-type` and `codomain`. Single-letter mathematical names are not safe.
+- **Research question status:**
+  - Rules compile to plain functions with zero runtime overhead beyond one special binding for diagnostics.
+  - Premise scheduling is the explicit written order.
+  - Conversion and reduction strategies stay explicit code. Encoding them as rules would hide strategy inside an engine.
+  - M3 will test whether inductive-type checks (positivity, recursor generation) also fit the notation. The current view is that they are definitions of generated terms, not inference rules.
+
+### ADR-006 Verdict contract through condition classes
+
+- **Status:** Accepted.
+- **Context:** Timeouts, unsupported constructs, malformed input and internal errors must never produce ACCEPTED.
+- **Decision:**
+  - The kernel signals one of `kernel-rejection`, `malformed-input`, `unsupported-construct`, `resource-exhausted` or `kernel-invariant-violation`. It never returns "false" for a failed check.
+  - The kernel contains no `handler-case` or `handler-bind`; a test enforces this.
+  - `verdict.lisp` maps conditions to statuses with `handler-case` on `SERIOUS-CONDITION`. That includes `STORAGE-CONDITION`, which is not an `ERROR`.
+  - `ACCEPTED` is constructed at exactly one source location, the normal return of `add-declaration` followed by a passed axiom policy. A test counts the construction sites.
+  - After a storage condition the image is marked tainted, and every later declaration is UNKNOWN (V-3).
+  - A declaration that depends on a failed one is UNKNOWN [dependency] (V-4).
+- **Alternatives:** Result values (`(values ok reason)`). Rejected: a forgotten check of the result is a silent false acceptance. A condition cannot be forgotten.
+- **Consequences:**
+  - The default outcome of any failure, including a bug, is a non-ACCEPTED verdict.
+  - Exit codes: 0 accepted, 1 rejected, 2 unknown, 3 internal error, 4 unreadable input. Codes 0, 1 and 2 match the arena [LEAN].
+
+### ADR-007 No infer-only mode and no caches in M1
+
+- **Status:** Accepted for M1. To be revisited in M2.
+- **Context:** The reference kernel has an `inferOnly` flag that skips checks, plus infer, whnf and defeq caches. Each is a soundness hazard if it meets unchecked input or is keyed wrongly (arena tests `open-term-cache-context`, `pi-closure-context`, `closure-level-subst`).
+- **Decision:**
+  - `infer-type` always checks every premise.
+  - There are no caches. Inference called from conversion (eta) only sees reducts of checked terms.
+- **Alternatives:** Port the caches now. Rejected: there is no measurement yet showing they are needed.
+- **Consequences:**
+  - Performance is quadratic in some cases.
+  - Any future cache must come with (a) a written key invariant, (b) a property test that compares cached and uncached verdicts on generated inputs (cache transparency), and (c) an entry in SOUNDNESS.md.
+
+### ADR-008 Resource control
+
+- **Status:** Accepted.
+- **Context:** Lean's conversion is undecidable (the Abel–Coquand counterexample) [MATH]. Deep terms can exhaust the Lisp stack. In SBCL, control stack exhaustion is sometimes fatal rather than a catchable condition. We observed this in development.
+- **Decision:**
+  - **Fuel.** Every `whnf-core`, `defeq-p`, `infer-type` and unfold step decrements `*fuel*` (default 10^7 per declaration). Exhaustion signals RESOURCE-EXHAUSTED, which gives UNKNOWN. Fuel never produces "not equal".
+  - **Depth limit.** `*max-depth*` (20000) bounds the nesting of `infer-type`, `whnf-core` and `defeq-p`.
+  - **Level split limit.** `*level-split-limit*` (16).
+  - **Large stack.** The shell runs checking in a thread with a 1 GiB control stack. It sets SBCL's `thread_control_stack_size` runtime variable, an internal interface; if that fails it falls back to the current thread.
+  - **Iteration.** Traversals that do not need recursion, such as `%fold-expr`, are iterative.
+- **Consequences:**
+  - Resource limits can only move a verdict to UNKNOWN.
+  - A process crash prints no ACCEPTED line and exits non-zero, so even a fatal SBCL error is not an acceptance [ASSUMPTION: SBCL exits non-zero on fatal error; true for `--script`].
+  - The limits are a completeness trade-off. M5 tunes them against Mathlib.
+
+### ADR-009 Coalton: declined for now
+
+- **Status:** Declined. Revisit on demand.
+- **Decision:** We do not use Coalton.
+  - It would add a large typed-language implementation (type checker, code generator, standard library) to the TCB.
+  - The invariants that matter most here are about binding, scoping, closedness and validated-versus-unvalidated objects. Hindley–Milner types do not capture binding and scoping without indexed types.
+  - CL `defstruct` with read-only, typed slots under the safety floor, together with distinct struct types for `DECL` and `CONSTANT-INFO`, gives most of the practical value at no TCB cost.
+- **Revisit when:** a concrete invariant appears that Coalton would enforce statically and that our structs and tests cannot.
+
+### ADR-010 Hash-consing and structural sharing
+
+- **Status:** Deferred until measurement.
+- **Context:** Real exports share subterms heavily. The export format already expresses sharing through expression indices [LEAN].
+- **Decision:**
+  - M1 builds fresh nodes and compares structurally (`expr-equal`, with an `EQ` fast path).
+  - The M4 reader will map each export index to one Lisp object, so sharing from the file is kept for free.
+  - Full hash-consing (a global table, `EQ` = structural equality) is a [PERF] option for M5.
+- **Consequences:**
+  - Hash-consing makes `EQ` a semantic statement, so the hash table and its equality become trusted. It must come with a property test: `expr-equal` iff `EQ` for interned nodes.
+  - Caches keyed by `EQ` become possible after that.
+  - **Known limit [PERF]:** `expr-equal`, `instantiate`, `lift`, `abstract1` and `%fold-expr` walk the tree, not the DAG, and they do not consume fuel. On an export with heavy sharing (arena `perf/shared-subterm`) they can take exponential time. Keeping the file's sharing does not protect them. Before M4 they need memoisation by node identity (a visited table per call), with a transparency test. The time cost cannot cause a false ACCEPTED; the arena timeout makes it a timeout.
+
+### ADR-011 Environment: mutable, add-only table
+
+- **Status:** Accepted.
+- **Context:** Checking adds declarations in order. Lean's environment is persistent.
+- **Decision:**
+  - The environment is a hash table (`EQ` on interned names) plus an insertion-order list.
+  - It is monotone: entries are added and never removed or replaced (ENV-2), and `%env-add` signals an invariant violation on a duplicate.
+  - `check-declaration` does not modify the environment; only `add-declaration` does.
+- **Alternatives:** A persistent map. It is useful for parallel checking of independent declarations, which we may want later. It is not needed for soundness now.
+- **Consequences:** Judgments made in environment E stay valid in every extension, because only the freshness check depends on absence. There is a property test for this (`decl-environment-monotone`).
+
+### ADR-012 Axiom provenance
+
+- **Status:** Accepted.
+- **Decision:**
+  - Each `CONSTANT-INFO` stores its transitive axiom set: the union of the axiom sets of every constant in its type and value, plus itself if it is an axiom.
+  - The shell's `axiom-policy` lists the allowed axioms (`--allow-axioms`, `--no-axioms`). A violation gives REJECTED [axiom-policy].
+  - The constant stays in the environment, and its dependents inherit the violation through their own axiom sets.
+- **Consequences:**
+  - ACCEPTED means "valid relative to the reported axioms", not "the axioms are consistent" [MATH].
+  - `sorryAx` and `_native` axioms (ValidatingProofs) will be caught by a policy that does not allow them. A default policy for arena runs is an M4 decision.
+
+### ADR-013 Testing architecture
+
+- **Status:** Accepted.
+- **Decision:**
+  - We use our own framework (`deftest`, `check`, `check-signals`).
+  - Properties use `for-all` with a SplitMix64 PRNG, which is platform-independent, unlike `cl:random`.
+  - `L4L_SEED`, `L4L_TEST` and `L4L_CASES` replay a failing case exactly. Each failure prints its replay line.
+  - Well-typed terms are generated **by construction** over a simply typed fixture environment, so the oracle does not depend on the kernel.
+  - Ill-typed mutants come from three defect classes whose ill-typedness follows from the fixture's precondition (distinct base axioms, no definitions).
+  - Levels are checked against a brute-force evaluator.
+  - TCB tests read the source and enforce the package rules.
+- **Consequences:**
+  - Tests give evidence, not proof (SOUNDNESS.md separates tested, invariant and proven).
+  - The simply typed fragment does not exercise dependent types well. M2 adds a dependent generator.
+
+### ADR-014 Reproducible environment
+
+- **Status:** Accepted. The Nix part is **unverified locally**.
+- **Decision:**
+  - A Nix flake provides SBCL and the tools.
+  - The Makefile has the targets `build`, `test`, `exe`, `rules` and `tcb-size`.
+  - All runs use `sbcl --script`, so `~/.sbclrc` and Quicklisp cannot leak in.
+  - CI runs the test suite on every push.
+- **Consequences:**
+  - Nix is not installed on the development machine, so the flake has not been run there. CI must build through Nix for the flake to be verified.
+  - Until then, the reproducibility claim covers the `--script` discipline and the pinned SBCL version (2.6.11 in development).
+
+## 4. Mathematical semantics versus evaluation strategy
+
+The checker separates **what is true** from **how we search for it**.
+
+**Meaning (trusted, must match SPECIFICATION.md):**
+
+- Level semantics (`level-eval`) and the judgments `<=` and `==` on levels.
+- The typing rules T-* (`DEFRULE` forms in `infer.lisp`).
+- The reduction rules R-* (beta, zeta, zeta-fvar, delta) as relations.
+- The conversion rules C-* (refl, sort, const, binder, app, reduce, eta).
+- The declaration rules D-*.
+
+**Strategy (affects completeness and speed, never soundness):**
+
+- The order in which `defeq-p` tries rules: quick checks, then `whnf-core`, then lazy delta, then structural comparison, then eta.
+- Lazy delta order: unfold the side with greater definitional height first. Heights are computed by us; export hints will only change the order.
+- Fuel, depth and split limits.
+- The choice not to unfold theorems (open question Q-3).
+- Future caches and hash-consing.
+
+**Why strategy cannot affect soundness.** Every branch of `defeq-p` that returns T applies one conversion rule to sub-results that are themselves derivations. Strategy only chooses which derivation to try and when to give up. Giving up returns NIL, which leads to REJECTED (kernel-rule) or UNKNOWN (resource), never ACCEPTED. A wrong strategy can therefore cause false rejection or timeout, not false acceptance.
+
+The obligation that remains is local: each T-returning branch must be an instance of a listed rule. The auditor checks this branch by branch. `WITH-RULE` names the rule in each branch.
+
+Note on REJECTED: like the reference kernel, we report REJECTED when the conversion algorithm finds no derivation. That is "the algorithmic system cannot derive it", which is the meaning Lean uses. SOUNDNESS.md states this.
+
+## 5. Future architecture (M2–M4)
+
+### 5.1 Proof irrelevance and typed conversion (M2)
+
+Proof irrelevance (`h ≡ h'` when both have the same type `p : Prop`) needs type inference inside conversion. Eta already does this.
+
+- `defeq-p` will call `infer-type` only on terms that are checked or are reducts of checked terms (precondition of `defeq-p`).
+- If an infer cache is introduced, it must be keyed by `EQ` term identity, and FVAR ids are already unique.
+- Opaque declarations add a type without a definitional equation.
+- Theorem unfolding (Q-3) will be decided with the reference kernel's behaviour as evidence.
+
+### 5.2 Literals (M2)
+
+`nat-lit` and `str-lit` exist as structs today and signal UNSUPPORTED in inference and conversion.
+
+The Nat extension (`lit n ≡ Nat.succ^n Nat.zero`, the binary operations computed on bignums) is trusted by name in the reference kernel (research hazard 2). Our design:
+
+1. A module `extensions.lisp` declares the expected **shape** of `Nat`, `Nat.zero`, `Nat.succ`, `Bool` and each accelerated operation, as terms.
+2. When the environment receives those constants, the kernel checks their types and, for definitions, checks the defining equations by conversion on small cases where that is decidable.
+3. The extension is enabled only after validation. Otherwise literals give UNKNOWN.
+4. Size guards on `pow` and `shiftLeft` give RESOURCE-EXHAUSTED.
+
+The string extension follows the same pattern for the target Lean version's representation.
+
+### 5.3 Inductive types (M3)
+
+Export data that is redundant is untrusted: recursors, rules, `k`, `isRec`, `all`, counts (arena reject tests). Design:
+
+- `inductive.lisp` checks a mutual block:
+  - Types, parameters and result level.
+  - Constructor types, field universe bounds and strict positivity.
+  - Constructor results.
+  - Nested occurrences, by the auxiliary-block translation.
+- `recursor.lisp` **generates** the recursor type and rules from the checked block. It then compares them with the exported recursor by `expr-equal`, modulo binder names. A mismatch is a REJECTED. We never install exported recursor data.
+- The elimination level (large vs Prop-only) and the K flag are computed, never read.
+- Iota, K-iota (with the index conversion check), structure eta, unit-like eta and projections join `reduce.lisp` and `defeq.lisp` as registered rules.
+- Quotients: fixed types for `Quot`, `Quot.mk`, `Quot.lift` and `Quot.ind`, checked against their expected shape after `Eq` is validated. Reduction rule Q-LIFT/Q-IND.
+- Open research question: can the generation of recursors be written as a declarative template that an auditor compares with the paper definition? M3 will try a template notation before writing imperative code.
+
+### 5.4 Export ingestion (M4)
+
+- The reader for format 3.1.0 (NDJSON) goes in `src/shell/ndjson.lisp`, untrusted except for faithfulness.
+- Three index tables (names `in`, levels `il`, exprs `ie`) are hash tables. Sparse and out-of-order indices are allowed. Duplicate definitions, uses before definition and undefined indices give REJECTED [malformed].
+- The reader checks the header format version and gives UNKNOWN for unknown versions.
+- `unsafe` and `partial` declarations give UNKNOWN [unsupported] unless a policy rejects them.
+- mdata is stripped at ingestion. It is logically transparent [LEAN].
+- A small JSON parser is written in the project (no dependency). It is fuzzed with property tests.
+- A whole file gets one exit code. This matches the arena contract.

@@ -1,0 +1,68 @@
+;;;; lean4lisp.asd -- An independent Lean 4 kernel in Common Lisp.
+;;;;
+;;;; Systems:
+;;;;   lean4lisp/kernel  -- the trusted logical core (TCB).
+;;;;   lean4lisp         -- kernel + imperative shell (surface reader, verdicts, CLI).
+;;;;   lean4lisp/test    -- test suite (not trusted; it is the feedback loop).
+;;;;
+;;;; No third-party dependencies.  See SOUNDNESS.md, "Trusted computing base".
+
+(defun lean4lisp-safe-compile (thunk)
+  "Compile THUNK with a policy floor of SAFETY 1.
+A violated type declaration under (SAFETY 0) is undefined behaviour in SBCL,
+which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
+  (sb-ext:restrict-compiler-policy 'safety 1)
+  (funcall thunk))
+
+(defsystem "lean4lisp/kernel"
+  :description "Trusted logical core of the lean4lisp checker."
+  :license "Apache-2.0"
+  :version "0.1.0"
+  :around-compile lean4lisp-safe-compile
+  :serial t
+  :pathname "src/kernel/"
+  :components ((:file "package")
+               (:file "conditions")
+               (:file "name")
+               (:file "level")
+               (:file "expr")
+               (:file "env")
+               (:file "rules")
+               (:file "reduce")
+               (:file "defeq")
+               (:file "infer")
+               (:file "decl")))
+
+(defsystem "lean4lisp"
+  :description "Independent Lean 4 proof checker: kernel and shell."
+  :license "Apache-2.0"
+  :version "0.1.0"
+  :around-compile lean4lisp-safe-compile
+  :depends-on ("lean4lisp/kernel")
+  :serial t
+  :pathname "src/shell/"
+  :components ((:file "package")
+               (:file "surface")
+               (:file "verdict")
+               (:file "cli"))
+  :in-order-to ((test-op (test-op "lean4lisp/test"))))
+
+(defsystem "lean4lisp/test"
+  :description "Test suite for lean4lisp."
+  :depends-on ("lean4lisp")
+  :serial t
+  :pathname "test/"
+  :components ((:file "framework")
+               (:file "prng")
+               (:file "gen")
+               (:file "test-name")
+               (:file "test-level")
+               (:file "test-expr")
+               (:file "test-typing")
+               (:file "test-decl")
+               (:file "test-verdict")
+               (:file "test-properties")
+               (:file "test-tcb"))
+  :perform (test-op (o c)
+             (unless (uiop:symbol-call :lean4lisp.test :run-all-tests)
+               (error "lean4lisp tests failed"))))

@@ -1,0 +1,14 @@
+; Valid judgments in the minimal dependent type theory.
+(axiom A () Type)
+(axiom a0 () A)
+(axiom P () (-> A Prop))
+(axiom pa () (pi ((x A)) (P x)))
+
+; Polymorphic identity: id.{u} : (X : Sort u) -> X -> X
+(def id (u) (pi ((X (Sort u)) (x X)) X) (fun ((X (Sort u)) (x X)) x))
+
+; Universe instantiation and beta conversion.
+(theorem t1 () (P ((const id 1) A a0)) (pa a0))
+
+; Impredicative Prop.
+(theorem t2 () (pi ((p Prop) (h p)) p) (fun ((p Prop) (h p)) h))
