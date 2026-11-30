@@ -49,7 +49,7 @@ The script:
 
 On a second run, it only verifies `corpus/arena/SHA256`. Use `FORCE=1` to download again.
 
-CAUTION: the live URLs are not stable. The arena rebuilds them on each push. When upstream changes, the sha256 check fails. Then examine the new files and update the pins in `scripts/fetch-arena.sh`. The closed round `https://arena.lean-lang.org/round/2026-09/lean-arena-tests.tar.gz` (also GitHub release `round-2026-09`) does not change, but it is an older and smaller set (219 tests, 3.3 MB). To use it, set `ARENA_TARBALL_URL`, `ARENA_TARBALL_SHA256`, `ARENA_RESULTS_URL` and `ARENA_RESULTS_SHA256`.
+CAUTION: the live URLs are not stable. The arena rebuilds them on each push. When upstream changes, the sha256 check fails. Then examine the new files and update the pins in `scripts/fetch-arena.sh`. The closed round `https://arena.lean-lang.org/round/2026-09/lean-arena-tests.tar.gz` (also GitHub release `round-2026-09`) does not change, but it is an older and smaller set (219 tests in that round; tarball 3.3 MB). To use it, set `ARENA_TARBALL_URL`, `ARENA_TARBALL_SHA256`, `ARENA_RESULTS_URL` and `ARENA_RESULTS_SHA256`.
 
 The downloaded files are untrusted data. The scripts only read them, with `python3 -I`. They never execute them.
 
@@ -135,7 +135,7 @@ The other tests are smaller than 1.3 MB. 141 tutorial tests are smaller than 650
 | lean4export | 3.1.0 | 4.34.1 | 4 |
 | handcrafted | 3.1.0 | 4.29.1 | 2 |
 
-All tests use format 3.1.0. The Lean version is mixed. Thus a reader must not require a specific `lean.version`. Note: `results.json` gives `lean_version: 4.35.0` for many tests, and the arena `checkers/official.yaml` pins `leanprover/lean4:v4.35.0`. The file headers do not agree with these values.
+All tests use format 3.1.0. The Lean version is mixed. Thus a reader must not require a specific `lean.version`. In `results.json` (all 278 tests), `lean_version` is 4.36.0 for 251 tests, 4.29.1 for 16, 4.35.0 for 5, 4.34.1 for 5 and 4.34.0-rc2 for 1. Note: the arena `checkers/official.yaml` pins `leanprover/lean4:v4.35.0`, but most tests come from v4.36.0.
 
 ## Record kinds
 
