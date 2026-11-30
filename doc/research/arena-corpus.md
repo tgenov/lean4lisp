@@ -236,7 +236,28 @@ Conclusions:
 - Run the `perf/` tests with `-j 1`, or skip them with `--skip perf/` during development. Use `--arena-timeouts` to get the arena limits.
 - Wall times on this machine are not comparable with the times in `results.json`.
 
-## Our checker today
+## Our checker: results per milestone stage
+
+Command (Apple M-series laptop, shared with other jobs):
+
+```sh
+make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 --jobs 4 --skip perf/magma --quiet
+```
+
+234 tests run; the 4 `perf/magma-*` tests are skipped (memory, see above).
+
+| Stage | WRONG ACCEPT | correct accept | correct reject | wrong reject | declined | error | timeout |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Before M3 (M2 kernel, NDJSON reader) | 0 | 31 | 15 | 0 | 188 | 0 | 0 |
+| M3 stage 1: inductive declarations, generated recursors, I-EXPORT | 0 | 73 | 81 | 44 | 36 | 0 | 0 |
+
+Notes on stage 1:
+
+- Every wrong reject needs a reduction that stage 1 does not have: iota (R-IOTA, for example `tutorial/078_boolRecEqns`, and the `brecOn` definitions that the equation compiler makes, which fail as `Nat.brecOn.go … type mismatch`), K-iota (`099_ruleK`) or unit eta (`108_unitEta1`). Before stage 1 these tests were declined, because their inductive records were pending. A wrong reject is not a soundness failure; stage 2 and stage 3 address them.
+- Some correct rejects of stage 1 come from a missing reduction, not from the intended check. The intended checks of the inductive `bad/` tests are pinned by `inductive-export-arena-forgeries` (the inductive declaration itself is rejected, by the named rule).
+- Declined: projections (`proj`, M3 stage 3), Nat and String literals (M2-LIT), `quot` (stage 4), `opaque` records (export reader) and nested inductives (I-NESTED).
+
+## Our checker before the NDJSON reader (historical)
 
 `./build/lean4lisp check --format ndjson -` does not yet read NDJSON. The current CLI does not know `--format ndjson`. It prints the usage text and gives exit 4 (UNKNOWN, input). Thus the harness gives:
 

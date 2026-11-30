@@ -6,8 +6,8 @@
 ;;;; the checks are in SPECIFICATION.md §8.
 ;;;;
 ;;;; READ-EXPORT returns the input items in file order.  An item is a kernel
-;;;; DECL (axiom, definition, theorem) or a PENDING-ITEM: a declaration that
-;;;; the kernel cannot check yet.  verdict.lisp gives each PENDING-ITEM the
+;;;; DECL (axiom, definition, theorem), a kernel INDUCTIVE-DECL, or a
+;;;; PENDING-ITEM: a declaration that the kernel cannot check yet.  verdict.lisp gives each PENDING-ITEM the
 ;;;; verdict UNKNOWN [unsupported] and marks its names as failed (V-4).
 ;;;;
 ;;;; Layers.  json.lisp maps text to JSON values and knows nothing about the
@@ -64,9 +64,18 @@
 ;;;;   M-4  axiom (isUnsafe false), def (safety safe) and thm become kernel
 ;;;;        declarations.  hints and all are dropped.
 ;;;;   M-5  axiom with isUnsafe true, def with safety unsafe or partial,
-;;;;        opaque, quot and inductive become a PENDING-ITEM.  It names every
-;;;;        constant that the record declares (for inductive: types, ctors,
-;;;;        recs, and the ctors and all lists of each type).
+;;;;        opaque and quot become a PENDING-ITEM.  So does an inductive
+;;;;        record with an unsafe type, ctor or rec, or with no types.  A
+;;;;        pending item names every constant that the record declares (for
+;;;;        inductive: types, ctors, recs, and the ctors and all lists of each
+;;;;        type).
+;;;;   M-6  Any other inductive record becomes a kernel INDUCTIVE-DECL.  The
+;;;;        input is the types in record order, and for each type the ctor
+;;;;        records whose induct field names it, in record order.  The level
+;;;;        parameters and numParams of the first type are the input values.
+;;;;        Every field of every type, ctor and rec record is passed to the
+;;;;        kernel as a claim, which the kernel compares with the derived data
+;;;;        (SPECIFICATION.md §7.7 I-EXPORT).
 
 (in-package #:lean4lisp)
 
@@ -311,18 +320,70 @@ other key and its value."
      (let ((r (%record v +quot-spec+ kind)))
        (%pending :quot (list (getf r :name)) "quotient declarations are not supported yet" r)))
     ((string= kind "inductive")
-     ;; Every name that the record mentions as declared is marked failed,
-     ;; including the untrusted CTORS and ALL lists.  More failed names can
-     ;; only give fewer ACCEPTED verdicts.
-     (let ((r (%record v +inductive-spec+ kind)))
-       (%pending :inductive
-                 (append (loop for ty in (getf r :types)
-                               append (list* (getf ty :name)
-                                             (append (getf ty :ctors) (getf ty :all))))
-                         (mapcar (lambda (c) (getf c :name)) (getf r :ctors))
-                         (mapcar (lambda (c) (getf c :name)) (getf r :recs)))
-                 "inductive declarations are not supported yet" r)))
+     (%inductive-item (%record v +inductive-spec+ kind)))
     (t (%bad "unknown record kind ~S" kind))))
+
+;;; ------------------------------------------------------------------
+;;; Inductive records (M-6)
+
+(defun %inductive-item (r)
+  "Map a validated inductive record R to a kernel INDUCTIVE-DECL, or to a
+PENDING-ITEM when the kernel must not check it."
+  (let* ((types (getf r :types)) (ctors (getf r :ctors)) (recs (getf r :recs))
+         (names (append (loop for ty in types
+                              append (list* (getf ty :name)
+                                            (append (getf ty :ctors) (getf ty :all))))
+                        (mapcar (lambda (c) (getf c :name)) ctors)
+                        (mapcar (lambda (c) (getf c :name)) recs))))
+    (cond
+      ((some (lambda (x) (getf x :unsafe)) (append types ctors recs))
+       (%pending :inductive names "unsafe/partial declarations are outside proof checking" r))
+      ((null types)
+       (%pending :inductive names "an inductive record without types is not supported" r))
+      (t
+       ;; The checked input: the types in record order, and for each type
+       ;; the constructor records whose induct field names it, in record
+       ;; order.  Everything else in the record is a claim that the kernel
+       ;; compares with the derived data (I-EXPORT).  A constructor record
+       ;; whose induct names no type of the record is not in the input, but
+       ;; it is in the claims, so the kernel rejects it (orphan-ctor).
+       (make-inductive-decl
+        (getf (first types) :level-params)
+        (getf (first types) :num-params)
+        (mapcar (lambda (ty)
+                  (list (getf ty :name) (getf ty :type)
+                        (loop for c in ctors
+                              when (eq (getf c :induct) (getf ty :name))
+                                collect (list (getf c :name) (getf c :type)))))
+                types)
+        :claims
+        (make-inductive-claims
+         :types (mapcar (lambda (ty)
+                          (make-type-claim
+                           :name (getf ty :name) :level-params (getf ty :level-params)
+                           :type (getf ty :type) :num-params (getf ty :num-params)
+                           :num-indices (getf ty :num-indices) :all (getf ty :all)
+                           :ctors (getf ty :ctors) :num-nested (getf ty :num-nested)
+                           :is-rec (getf ty :rec) :is-reflexive (getf ty :reflexive)))
+                        types)
+         :ctors (mapcar (lambda (c)
+                          (make-ctor-claim
+                           :name (getf c :name) :level-params (getf c :level-params)
+                           :type (getf c :type) :induct (getf c :induct) :cidx (getf c :cidx)
+                           :num-params (getf c :num-params) :num-fields (getf c :num-fields)))
+                        ctors)
+         :recs (mapcar (lambda (rc)
+                         (make-rec-claim
+                          :name (getf rc :name) :level-params (getf rc :level-params)
+                          :type (getf rc :type) :all (getf rc :all)
+                          :num-params (getf rc :num-params) :num-indices (getf rc :num-indices)
+                          :num-motives (getf rc :num-motives) :num-minors (getf rc :num-minors)
+                          :k (getf rc :k)
+                          :rules (mapcar (lambda (rule)
+                                           (list (getf rule :ctor) (getf rule :nfields)
+                                                 (getf rule :rhs)))
+                                         (getf rc :rules))))
+                       recs)))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Header

@@ -2,7 +2,8 @@
 ;;;;
 ;;;; This file is part of the TCB (SOUNDNESS.md §2).  Its obligations:
 ;;;;   V-1  ACCEPTED is constructed at exactly one place: the normal return of
-;;;;        ADD-DECLARATION inside CHECK-ONE, followed by a passed axiom policy.
+;;;;        ADD-INPUT inside CHECK-ONE, followed by a passed axiom policy.
+;;;;        An input item is a DECL or an INDUCTIVE-DECL (kernel input.lisp).
 ;;;;   V-2  Every SERIOUS-CONDITION (errors, stack and heap exhaustion) maps
 ;;;;        to REJECTED or UNKNOWN, never to ACCEPTED.
 ;;;;   V-3  After a STORAGE-CONDITION the image may be damaged.  Every later
@@ -47,13 +48,14 @@
         (remove-if (lambda (a) (member a allowed :test #'eq)) axioms))))
 
 (defun %fail (status category decl fmt &rest args)
-  (%make-verdict status category (and decl (decl-name decl))
+  (%make-verdict status category (and decl (input-name decl))
                  (apply #'format nil fmt args) nil))
 
 (defun check-one (env decl &key (policy (make-axiom-policy)) (failed (make-hash-table :test 'eq))
                                 (fuel +default-fuel+))
-  "Check DECL and, on success, add it to ENV.  Return a VERDICT.
-FAILED is a table of the names that did not enter ENV earlier in this run."
+  "Check DECL (an input item: a DECL or an INDUCTIVE-DECL) and, on success,
+add it to ENV.  Return a VERDICT.  FAILED is a table of the names that did
+not enter ENV earlier in this run."
   (when *image-tainted*
     (return-from check-one
       (%fail :unknown :internal decl "image is unreliable after resource exhaustion")))
@@ -61,31 +63,30 @@ FAILED is a table of the names that did not enter ENV earlier in this run."
   ;; (failed, pending or unsupported) cannot be declared again.  Lean rejects
   ;; such a file in every case: if the earlier item is valid, this is a
   ;; duplicate (D-FRESH); if it is invalid, the file is already invalid.
-  (when (gethash (decl-name decl) failed)
-    (return-from check-one
-      (%fail :rejected :kernel-rule decl "the name ~A is already used by an earlier declaration"
-             (name-to-string (decl-name decl)))))
-  (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed))
-                                 (append (expr-constants (decl-type decl))
-                                         (and (decl-value decl)
-                                              (expr-constants (decl-value decl)))))))
+  (let ((reused (find-if (lambda (n) (gethash n failed)) (input-names decl))))
+    (when reused
+      (mark-failed decl failed)
+      (return-from check-one
+        (%fail :rejected :kernel-rule decl "the name ~A is already used by an earlier declaration"
+               (name-to-string reused)))))
+  (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed)) (input-constants decl))))
     (when bad-deps
-      (setf (gethash (decl-name decl) failed) t)
+      (mark-failed decl failed)
       (return-from check-one
         (%fail :unknown :dependency decl "depends on a declaration that was not accepted: ~{~A~^, ~}"
                (mapcar #'name-to-string bad-deps)))))
   (let ((result
           (handler-case
-              (let* ((info (add-declaration env decl :fuel fuel))
+              (let* ((info (add-input env decl :fuel fuel))
                      (axioms (constant-axioms info))
                      (violations (%policy-violations policy axioms)))
                 (if violations
-                    (%make-verdict :rejected :axiom-policy (decl-name decl)
+                    (%make-verdict :rejected :axiom-policy (input-name decl)
                                    (format nil "uses axioms outside the policy: ~{~A~^, ~}"
                                            (mapcar #'name-to-string violations))
                                    axioms)
                     ;; V-1: the only construction of an ACCEPTED verdict.
-                    (%make-verdict :accepted :ok (decl-name decl) "" axioms)))
+                    (%make-verdict :accepted :ok (input-name decl) "" axioms)))
             (kernel-rejection (c) (%fail :rejected :kernel-rule decl "~A" c))
             (malformed-input (c) (%fail :rejected :malformed decl "~A" c))
             (unsupported-construct (c) (%fail :unknown :unsupported decl "~A" c))
@@ -99,8 +100,14 @@ FAILED is a table of the names that did not enter ENV earlier in this run."
       ;; A policy rejection leaves the constant in ENV, but dependents must
       ;; not be accepted either; their own axiom sets carry the violation.
       (unless (eq (verdict-category result) :axiom-policy)
-        (setf (gethash (decl-name decl) failed) t)))
+        (mark-failed decl failed)))
     result))
+
+(defun mark-failed (item failed)
+  "Record every name that ITEM declares or claims as not accepted (V-4, V-5).
+More failed names can only give fewer ACCEPTED verdicts."
+  (dolist (n (input-names item))
+    (setf (gethash n failed) t)))
 
 (defun check-all (decls &key (env (make-empty-environment)) (policy (make-axiom-policy))
                              (fuel +default-fuel+))

@@ -1,6 +1,6 @@
 # Lean4Lisp Specification
 
-Status: Milestone 2 (kernel part), 2026-12-01.
+Status: Milestone 3 (in progress), 2026-12-01.
 
 This document states the logical rules that the checker implements. It also states the rules that the checker does not implement yet. The code cites the section numbers and rule tags of this document. Do not renumber sections. Do not rename tags.
 
@@ -63,8 +63,10 @@ Unsafe and partial declarations are also excluded (§7.8).
 | Projections | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
 | axiom, definition, theorem, opaque | Implemented (opaque since M2) |
 | Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
-| quot, inductive | Not implemented |
-| Export format reader | Not implemented (Milestone 4) |
+| inductive (non-nested) with generated recursors | Implemented (M3, §7.7) |
+| nested inductive | UNSUPPORTED (I-NESTED). Verdict UNKNOWN. |
+| quot | Not implemented |
+| Export format reader | Implemented (§8) |
 
 An unsupported construct never yields ACCEPTED [ARCH].
 
@@ -475,24 +477,39 @@ Quot.ind.{u}  : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → 
 
 The checker compares each exported `quot` record with these types and rejects a mismatch (arena test `quot-bad-type`). `Quot.sound` is an ordinary axiom.
 
-### §7.7 Inductive types (future)
+### §7.7 Inductive types
 
-One record is one mutual group. These are checked [MATH; BOOK *Secret Life of Inductive Types*]:
+Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inductive.lisp`. Sources: [MATH; BOOK *Secret Life of Inductive Types*; L4L].
 
-1. **Type telescopes.** Each type is a telescope that ends in `Sort ℓ`. The first `numParams` binders are parameters. The rest are indices. All types in the group have definitionally equal parameters and the same result level ℓ.
-2. **Constructor parameters.** The first `numParams` binders of each constructor are definitionally equal to the parameters.
-3. **Universe constraint.** Each field type has sort s with `s ≤ ℓ`, unless ℓ is zero.
-4. **Strict positivity.** In each field type (after whnf), a type of the group does not occur, or it occurs only as the final codomain `Iⱼ ps idx` of a Π. The parameters ps must be exactly the parameter variables. The domains and indices contain no type of the group.
-5. **Constructor result.** It is `I ps idx`, with no type of the group in idx.
-6. **Nested inductives.** An occurrence `J As` with a group type inside the parameters As of an existing inductive J is translated to an auxiliary mutual group, checked, and translated back [LEAN translation, MATH semantics]. Occurrences in indices are rejected.
-7. **Elimination restriction.** If ℓ may be zero, elimination is restricted to Prop when any of these holds:
-   - the group has more than one type, or
-   - there is more than one constructor, or
-   - the single constructor has a non-Prop field that does not occur in the result indices.
+**Input.** An inductive declaration is one mutual block: level parameters `us`, a number of parameters p, and types `(I_j, T_j, ctors_j)`, where each constructor is `(c, C)`. The export reader builds it from one `inductive` record (§8.3, M-6). The other fields of the record are *claims* (I-EXPORT). Surface syntax: `(inductive (u…) p ((I T ((c C) …)) …))`.
 
-   Zero constructors allow large elimination. Arena tests: `large-elim-param`, `large-elim-prop-bool`.
-8. **Recursor regeneration.** The checker generates every recursor type, every rule (`nfields`, `rhs`) and the K flag. It does not trust the exported ones. It compares them with the export, or replaces them. K holds iff the type is in Prop, the group has one type, and there is one constructor with zero fields.
-9. **Derived fields.** The fields `all`, `isRec`, `isReflexive`, `cidx`, `numNested`, `numFields`, `numMotives` and `numMinors` are derived and checked, never trusted (§8.4).
+**Checks.** All are [MATH] unless marked. A failure gives REJECTED, except I-NESTED (UNKNOWN).
+
+| Tag | Check |
+|---|---|
+| I-FRESH | The type names, the constructor names and the generated names `I_j.rec` are not in E and are pairwise distinct. D-UPARAMS also applies. |
+| I-CLOSED | Each `T_j` and each `C` has no loose bound variable and no free variable (MALFORMED). |
+| I-TYPE | `us; · ⊢ T_j : Sort s`. The telescope of `T_j`, opened with whnf at each step, is `Π (ps : P) (is : X_j), Sort ℓ_j` with at least p binders. |
+| I-MUTUAL | For j > 1, the first p binder types of `T_j` are definitionally equal to those of `T_1`, and the binders are opened with the *same* parameter fvars. `ℓ_j == ℓ_1` (equivalence, §3.2). Call it ℓ. |
+| I-CTOR | In E extended with the types: `us; · ⊢ C : Sort s`. The binders of C are manifest Πs (no whnf on C: arena `056_reduceCtorType`). The first p binder types are definitionally equal to the parameter types, and are opened with the parameter fvars. The other binders are the fields `b_1 … b_n`. |
+| I-UNIV | Each field type has `F_i : Sort s_i` with `s_i ≤ ℓ`, unless `ℓ == 0`. |
+| I-POS | Strict positivity of each field type F. Let w = whnf(F). If no block type occurs in w: OK. If w = `Π y:D. E`: no block type occurs in D, and E (opened) is positive. If w = `I_j.{us} ps idx`: the levels are exactly the parameters `us`, the argument count is p + the index count of `I_j`, the ps are exactly the parameter fvars, and no block type occurs in idx. A field is *recursive* when this last case is reached; the Π binders on the way are its telescope `ys`. Otherwise REJECT. |
+| I-RESULT | The body of the constructor telescope is *syntactically* `I_k.{us} ps idx`, with the conditions of the last case of I-POS. |
+| I-NESTED | If an occurrence fails I-POS and its head is an existing inductive type, it is a nested occurrence (design §9). The kernel signals UNSUPPORTED [ARCH]. |
+| I-ELIM | The recursors eliminate into every universe (`Sort u`, u a new level parameter) iff `1 ≤ ℓ` for all valuations, or the block has one type and that type has zero constructors, or one constructor whose every field is a proof (its sort is `== 0`) or occurs directly as an argument of the constructor's result type. Otherwise they eliminate only into Prop. [MATH] Large elimination from `Or` would contradict proof irrelevance. |
+| I-K | The recursor is K-like iff `ℓ == 0`, the block has one type, and that type has one constructor with zero fields. |
+| I-REC | For each `I_j`, the kernel generates `I_j.rec.{[u,] us} : Π ps (motive_1 … motive_m) (minor_c …) (is : X_j) (t : I_j ps is), motive_j is t`. `motive_i : Π (is : X_i) (t : I_i ps is), Sort u` (or Prop). The minors are for every constructor of the block, in block order. `minor_c : Π (bs : F) (ih_i : Π ys, motive_{m_i} idx'_i (b_i ys))…, motive_k idx_c (c ps bs)`, with one ih for each recursive field i, in order. The rule for c is `rhs = λ ps motives minors bs, minor_c bs (λ ys, I_{m_i}.rec ps motives minors idx'_i (b_i ys))…`. Each `I_j.rec` has the rules for the constructors of `I_j` only. |
+| I-EXPORT | When the input has claims, each one must equal the derived value (design §6). Types and rhs: the claim must be syntactically equal to the generated object, or it must type-check (rhs: with the required rule type) and then be definitionally equal. The type check comes first, so that proof irrelevance cannot equate an ill-typed claim (arena `rec-rule-proof-irrel`, `rec-type-proof-irrel`). The elimination level name is read from the claimed recursors. |
+
+**What enters E.** On success, E receives the types (`:inductive`), the constructors (`:constructor`) and the generated recursors (`:recursor`), with derived data. Never the claimed objects. Soundness does not depend on the claims.
+
+**Staging [ARCH].** During the check, the block's constants are in an extension of E (`env.lisp`). The extension sees its parent, so it cannot hide or replace a constant. A new conversion cache starts each time the extension grows (R-CACHE-1). E itself changes only after every check passed (ENV-1).
+
+**Self-check [ARCH].** After generation, the kernel type-checks each recursor type and checks that each rhs has the rule type `Π ps motives minors bs, motive_k idx_c (c ps bs)`. The checks above imply both. A failure is a kernel bug: INVARIANT (UNKNOWN), never ACCEPTED.
+
+**Divergences.** I-UNIV, I-ELIM and I-K use level equivalence, not syntax (as D-1). The type telescope uses whnf; the constructor telescope does not. Axiom tracking: every constant of the block has the axioms of the constants used in the types and the constructor types.
+
+Tests: `test/test-inductive.lisp`.
 
 ### §7.8 Unsafe and partial
 
@@ -564,9 +581,11 @@ Declarations:
 | `def`, `safety` = `safe` | kernel definition. `hints` and `all` are ignored. |
 | `thm` | kernel theorem. `all` is ignored. |
 | `axiom` with `isUnsafe` true, `def` with `safety` `unsafe` or `partial` | pending item: UNKNOWN [unsupported], "unsafe/partial declarations are outside proof checking" (§7.8) |
-| `opaque`, `quot`, `inductive` | pending item: UNKNOWN [unsupported] |
+| `inductive`, no `isUnsafe` true, at least one type | kernel inductive declaration (§7.7). Input: the types in record order; for each type, the `ctor` records whose `induct` names it, in record order; `levelParams` and `numParams` of the first type. Every other field is a claim (I-EXPORT). |
+| `inductive` with an unsafe type, ctor or rec, or with no types | pending item: UNKNOWN [unsupported] |
+| `opaque`, `quot` | pending item: UNKNOWN [unsupported] |
 
-A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The pending item keeps the validated record for a later milestone.
+A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The same set of names is marked failed when a kernel inductive declaration is not accepted (V-5).
 
 ### §8.4 Redundant data is untrusted
 
@@ -582,6 +601,8 @@ A pending item carries every name that the record declares. For `inductive`, the
 - `hints`
 
 Arena tests that check this include `orphan-ctor`, `orphan-rec`, `extra-rec`, `inductive-forged-all`, `inductive-split-all`, `rec-k-lie`, `nat-rec-k-lie`, `rec-rule-wrong-arg`, `rec-missing-ih`, `unit-rec-rule`, `nested-rec-hijack`, `nested-rec-rule-nfields` and `ctor-num-fields`.
+
+Implementation (M3): for an `inductive` record, §7.7 I-EXPORT compares every field of every type, ctor and rec record with the derived value. `hints` of definitions stay ignored (§7.3).
 
 ### §8.5 Declaration order
 
@@ -682,7 +703,7 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 
 **Q-5. String literal representation in v4.36.** The export emits `Char.ofNat` and `String.ofList` before a `strVal`. Older descriptions use `String.mk` with `List Char`. The expansion target must match the v4.36 prelude.
 
-**Q-6. Mutual and nested inductives.** The exact auxiliary translation, the order and naming of the generated motives, minors and `rec_i`, and how nested occurrences under binders are handled need a precise statement before Milestone 3.
+**Q-6. Mutual and nested inductives.** Mutual blocks: RESOLVED in M3 (§7.7 I-REC). The order of motives (block order), minors (all constructors in block order), the motive names and the elimination level name agree with Lean v4.36.0 (test `inductive-export-matches-lean-syntactically`). Nested blocks: OPEN. The exact auxiliary translation, the naming of `rec_i`, and nested occurrences under binders need a precise statement; until then I-NESTED gives UNKNOWN.
 
 **Q-7. Declaration order.** The format does not state the order. Do arena files always declare dependencies first? The exporter does, and §8.5 assumes it.
 

@@ -52,4 +52,17 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `decl-opaque` | SPEC §7 D-OPAQUE | us; · ⊢ T : Sort u,  us; · ⊢ v : T   ⟹   E ⊢ (opaque c.{us} : T := v) ok   (no equation) | `src/kernel/decl.lisp` |
 | `decl-theorem` | SPEC §7 D-THM | us; · ⊢ T : Prop,  us; · ⊢ v : T   ⟹   E ⊢ (theorem c.{us} : T := v) ok | `src/kernel/decl.lisp` |
 | `decl-uparams` | SPEC §7 D-UPARAMS | the universe parameters us are pairwise distinct | `src/kernel/decl.lisp` |
+| `ind-closed` | SPEC §7.7 I-CLOSED | T_j and C have no loose bound variables and no free variables | `src/kernel/inductive.lisp` |
+| `ind-ctor` | SPEC §7.7 I-CTOR | E,I ⊢ C : Sort s,  C = Π (ps' : P') (bs : F), R  (manifest Π),  P'ᵢ ≡ Pᵢ | `src/kernel/inductive.lisp` |
+| `ind-elim` | SPEC §7.7 I-ELIM | large ⟺ 1 ≤ ℓ, or (one type, and zero ctors or one ctor whose fields are proofs or index arguments) | `src/kernel/inductive.lisp` |
+| `ind-export` | SPEC §7.7 I-EXPORT | each claimed datum = the derived datum (types and rhs: claim well typed, then ≡) | `src/kernel/inductive.lisp` |
+| `ind-fresh` | SPEC §7.7 I-FRESH | names(I_j), names(c), I_j.rec ∉ dom(E), pairwise distinct | `src/kernel/inductive.lisp` |
+| `ind-k` | SPEC §7.7 I-K | k ⟺ ℓ == 0, one type, one ctor, zero fields | `src/kernel/inductive.lisp` |
+| `ind-mutual` | SPEC §7.7 I-MUTUAL | P_j ≡ P_1 (same parameter fvars),  ℓ_j == ℓ_1 | `src/kernel/inductive.lisp` |
+| `ind-nested` | SPEC §7.7 I-NESTED | a field J As (J an existing inductive, some I_j in As) is a nested occurrence: UNSUPPORTED | `src/kernel/inductive.lisp` |
+| `ind-pos` | SPEC §7.7 I-POS | pos(F): whnf F has no occurrence, or is Π y:D. E with no occurrence in D and pos(E), or is I_j.{us} ps idx with no occurrence in idx | `src/kernel/inductive.lisp` |
+| `ind-rec` | SPEC §7.7 I-REC | I_j.rec.{[u,] us} : Π ps motives minors (is : X_j) (t : I_j ps is), motive_j is t;  rules: c ↦ λ ps motives minors bs, minor_c bs ihs | `src/kernel/inductive.lisp` |
+| `ind-result` | SPEC §7.7 I-RESULT | R = I_k.{us} ps idx  (syntactic),  no I_j occurs in idx | `src/kernel/inductive.lisp` |
+| `ind-type` | SPEC §7.7 I-TYPE | us; · ⊢ T_j : Sort s,  T_j ~>* Π (ps : P) (is : X_j), Sort ℓ_j,  \|ps\| = p | `src/kernel/inductive.lisp` |
+| `ind-univ` | SPEC §7.7 I-UNIV | Fᵢ : Sort sᵢ  ⟹  sᵢ ≤ ℓ  or  ℓ == 0 | `src/kernel/inductive.lisp` |
 
