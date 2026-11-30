@@ -1,0 +1,237 @@
+# KC: the Kernel Calculus
+
+Status: normative design, 2026-12-01. It supersedes the "kernel in Common Lisp" approach for the *trusted* path (ARCHITECTURE.md ADR-015).
+
+## 0. Purpose
+
+The canonical Lean4Lisp kernel is a KC program. KC is the smallest calculus we found that keeps the kernel readable.
+
+A reader who wants to trust an ACCEPTED verdict must understand three things:
+
+1. the KC semantics in this document (about two pages of rules);
+2. the kernel written in KC;
+3. one reference interpreter that implements these rules.
+
+No Common Lisp knowledge is needed for this. The SBCL compiler for KC is an accelerator. Trust never depends on it (§8).
+
+Design criteria, in this order: logical transparency, human auditability, foundational minimality. We do not minimise the primitive count at the cost of readability. For example, we keep closures because they shorten the kernel more than they lengthen the semantics.
+
+## 1. Values
+
+```
+v ::= n                      integer (unbounded, mathematical ℤ)
+    | ⟨C v₁ … vₖ⟩            constructed value: constructor C applied to k values
+    | ⟨λ x₁…xₖ. e, ρ⟩        closure
+ρ ::= finite map from variables to values
+```
+
+There is no mutation. Every value is immutable, and there is no identity distinct from structure.
+
+## 2. Syntax
+
+```
+program  ::= decl*
+decl     ::= (data T (C f₁ … fₖ) …)        a datatype; every constructor name is global and unique
+           | (define (g x₁ … xₖ) e)         a global function; may be recursive
+           | (define-memo (g x₁ … xₖ) e)    the same meaning as define; see §8 and ADR-016
+e ::= x                                    variable
+    | n                                    integer literal
+    | (C e₁ … eₖ)                          construction (arity k checked statically)
+    | (g e₁ … eₖ)                          call of a global function or primitive
+    | (lambda (x₁ … xₖ) e)                 closure
+    | (call e e₁ … eₖ)                     application of a closure
+    | (let x e₁ e₂)                        local binding
+    | (match e clause₁ … clauseₘ)          case analysis
+    | (abort e₁ e₂)                        abnormal end: tag e₁, payload e₂
+clause ::= ((C x₁ … xₖ) e)                 pattern: a constructor with distinct variables
+         | (_ e)                           default
+```
+
+**Built-in data.** These are ordinary `data` declarations that every program includes:
+
+```
+(data Bool (False) (True))
+(data List (Nil) (Cons head tail))
+```
+
+**Derived forms (sugar).** Each is expanded before evaluation, by these rules and nothing else:
+
+```
+(if c a b)                 ≡ (match c ((True) a) ((False) b))
+(let* ((x e) rest…) b)     ≡ (let x e (let* (rest…) b));  (let* () b) ≡ b
+(and a b)                  ≡ (if a b (False))
+(or a b)                   ≡ (if a (True) b)
+(cond (c₁ e₁) … (else eₙ)) ≡ (if c₁ e₁ (cond …));  (cond (else e)) ≡ e
+(list e₁ … eₖ)             ≡ (Cons e₁ (… (Cons eₖ (Nil))))
+"text"                     ≡ (list c₁ … cₖ), the Unicode code points of text
+```
+
+**Static well-formedness** (checked once, before evaluation):
+
+- every variable is bound;
+- a global function name or primitive occurs only in call position `(g …)`. It is never a value. Write `(lambda (x) (g x))` to pass it.
+- every constructor and global function exists and is used with its declared arity;
+- the pattern variables of a clause are distinct;
+- no name is declared twice.
+
+A program that fails these checks does not run.
+
+## 3. Primitives
+
+All primitives are total functions on integers, except where marked. A primitive applied to a non-integer argument *aborts* with tag `(TypeError)`.
+
+| Primitive | Meaning |
+|---|---|
+| `(+ a b)`, `(- a b)`, `(* a b)` | integer arithmetic in ℤ |
+| `(div a b)`, `(mod a b)` | floor division and remainder; b = 0 aborts with `(TypeError)` |
+| `(< a b)`, `(= a b)` | comparison; result `(True)` or `(False)` |
+| `(equal a b)` | structural equality of two values with no closures inside; a closure aborts with `(TypeError)` |
+| `(int? v)` | `(True)` iff v is an integer |
+
+Integers cannot be matched by patterns. Test them with `=` and `<`.
+
+**Kernel obligation (primitive cost).** Fuel counts calls, not primitive work. The cost of `*` on large integers is not bounded by fuel. So the kernel must guard the size of every operand that can grow without limit, before it calls the operation:
+
+- Nat-literal multiplication, power and shift;
+- the arena tests `nat-shift-huge` and `pow` exhaustion.
+
+Above the guard the kernel aborts with `(Unsupported)`.
+
+Bitwise and other Nat-literal operations (land, lor, xor, shifts, gcd, log2, pow) are not primitives. The kernel defines them in KC from the primitives above. The accelerator may implement them natively under §8.
+
+## 4. Big-step semantics
+
+Judgment: `ρ ⊢ e ⇓ r`, where the result `r ::= v | abort(t, p)`.
+
+Evaluation is strict and left to right. Every rule below has an implicit companion: if a premise yields `abort(t,p)`, the conclusion yields the same `abort(t,p)` and no later premise is evaluated.
+
+```
+                                   (VAR)  ρ(x) = v  ⟹  ρ ⊢ x ⇓ v
+                                   (INT)  ρ ⊢ n ⇓ n
+(CON)   ρ ⊢ eᵢ ⇓ vᵢ (i = 1…k)            ⟹  ρ ⊢ (C e₁…eₖ) ⇓ ⟨C v₁…vₖ⟩
+(LAM)                                       ρ ⊢ (lambda (x̄) e) ⇓ ⟨λx̄. e, ρ⟩
+(CALL)  ρ ⊢ e ⇓ ⟨λx₁…xₖ. b, ρ'⟩,  ρ ⊢ eᵢ ⇓ vᵢ,  ρ'[xᵢ ↦ vᵢ] ⊢ b ⇓ r
+                                         ⟹  ρ ⊢ (call e e₁…eₖ) ⇓ r
+(CALLERR) ρ ⊢ e ⇓ v, v is not a closure with exactly k parameters,  ρ ⊢ eᵢ ⇓ vᵢ
+                                         ⟹  ρ ⊢ (call e e₁…eₖ) ⇓ abort((TypeError), v)
+(GLOBAL) (define (g x₁…xₖ) b) ∈ program,  ρ ⊢ eᵢ ⇓ vᵢ,  [xᵢ ↦ vᵢ] ⊢ b ⇓ r
+                                         ⟹  ρ ⊢ (g e₁…eₖ) ⇓ r
+(PRIM)  ρ ⊢ eᵢ ⇓ vᵢ,  prim(v₁…vₖ) = r    ⟹  ρ ⊢ (prim e₁…eₖ) ⇓ r
+(LET)   ρ ⊢ e₁ ⇓ v,  ρ[x ↦ v] ⊢ e₂ ⇓ r   ⟹  ρ ⊢ (let x e₁ e₂) ⇓ r
+(MATCH) ρ ⊢ e ⇓ v,  the first clause that matches v is chosen, and
+        ρ[bindings] ⊢ body ⇓ r            ⟹  ρ ⊢ (match e …) ⇓ r
+        A clause ((C x₁…xₖ) b) matches ⟨C v₁…vₖ⟩ with bindings xᵢ ↦ vᵢ.
+        A clause (_ b) matches every value, with no bindings.
+(NOMATCH) no clause matches v              ⟹  ρ ⊢ (match e …) ⇓ abort((MatchFailure), v)
+(ABORT) ρ ⊢ e₁ ⇓ t,  ρ ⊢ e₂ ⇓ p           ⟹  ρ ⊢ (abort e₁ e₂) ⇓ abort(t, p)
+```
+
+**Properties** (by inspection of the rules):
+
+- **Determinism.** Each expression form has exactly one applicable rule. Clause choice is "first match".
+- **No side effects.** No rule changes any state.
+
+**Resource bound.** A run has a fuel n. Each GLOBAL and CALL step consumes one unit. When fuel reaches 0, the result is `abort((OutOfFuel), 0)`. The fuel is the only part of the semantics that does not appear in the rules above.
+
+Justification of "fuel only changes a result into OutOfFuel":
+
+- The fuelled judgment uses the same rules, plus a side condition that the remaining fuel is positive at each GLOBAL or CALL step.
+- So a fuelled derivation that does not hit 0 is a derivation of the unfuelled rules, with the same result.
+- A derivation that hits 0 has the result `OutOfFuel` by definition.
+- Fuel never selects a different rule, because no rule inspects it.
+
+The amount of fuel that a strategy consumes can differ between interpreters (for example, a memo hit costs one unit). So OutOfFuel can occur on one path and not on the other. A *value* result can never differ.
+
+## 5. Kernel interface
+
+The kernel is a KC program with one entry point:
+
+```
+(check-declaration env decl)  ⇓  ⟨Ok env'⟩ | abort(tag, payload)
+```
+
+- `env` and `decl` are KC values. Their encoding is defined in `kernel/encoding.md` (names, levels, expressions, declarations as constructed values).
+- `tag` is one of `(Reject)`, `(Malformed)`, `(Unsupported)`, `(OutOfFuel)`, `(MatchFailure)`, `(TypeError)`.
+
+The driver (the verdict layer) calls the entry point once per declaration and threads env. The verdict mapping:
+
+| Result | Verdict |
+|---|---|
+| `⟨Ok env'⟩` | ACCEPTED (subject to the axiom policy) |
+| `Reject` | REJECTED, category kernel-rule |
+| `Malformed` | REJECTED, category malformed |
+| `Unsupported` | UNKNOWN, category unsupported |
+| `OutOfFuel` | UNKNOWN, category resource |
+| `MatchFailure`, `TypeError` | UNKNOWN, category internal (a kernel bug) |
+
+## 6. Encoding obligations of the kernel
+
+The kernel must not rely on host facts that the semantics does not give:
+
+- Fresh local variables are de Bruijn **levels** (the context depth), not counters. This makes the kernel deterministic and pure.
+- The environment is a KC data structure: a balanced search tree keyed by name order.
+- Names are values `(Anon)`, `(Str prefix codepoints)`, `(Num prefix n)`. Name equality is `equal`.
+
+## 7. Reference interpreter
+
+The reference interpreter is a direct transcription of §2–§4:
+
+- an explicit-stack machine (CEK style: Control, Environment, Kontinuation), so that host recursion depth never limits the kernel;
+- environments are association lists;
+- one static-check pass that implements the well-formedness conditions.
+
+**Correspondence argument (machine to rules).** Each rule of §4 with premises p₁…pₙ becomes a sequence of machine transitions:
+
+- push a continuation frame "evaluate p₂…pₙ, then conclude";
+- evaluate p₁;
+- on return, pop the frame and continue.
+
+An abort result discards every frame. That matches the implicit abort companion of each rule. The header of each reference interpreter lists, for each rule, its transition. This is the standard equivalence of big-step semantics and a CEK machine (each derivation tree is a machine trace read in post-order).
+
+**Allowed strategies.** A reference interpreter may also hash-cons values and memoise `define-memo` functions, because both are semantically invisible. Each such strategy must be ≤ 50 lines and documented in its header.
+
+Two independent reference interpreters are planned:
+
+| Interpreter | Purpose |
+|---|---|
+| `kc/ref/interp.lisp` | in a small subset of Common Lisp (no macros, no CLOS, no conditions except at the top) |
+| `kc/ref/interp.py` | in Python 3 with the standard library only; shows that the kernel does not depend on Lisp |
+
+Each must stay small enough to read in one sitting: target ≤ 400 lines including comments.
+
+## 8. Accelerated path and equivalence
+
+`kc/compile.lisp` translates a KC program into Common Lisp. The translation is compositional: one translation rule per syntax form, listed in its header.
+
+Then SBCL compiles the result. The translator may:
+
+- represent constructed values as CL structs or vectors, and hash-cons them;
+- implement the bitwise and Nat helper functions natively, if the KC definition is kept next to the native version and a property test checks their agreement;
+- memoise a function declared with `define-memo`. This is transparent because KC functions are pure.
+
+**Memo rule (ADR-016).** The memo key is the *complete* argument tuple, compared with structural equality (`equal`), never with host object identity. Context information (for example, the de Bruijn depth) is an argument, so it is always part of the key. This rule excludes, by construction, the arena bug class `open-term-cache-context`.
+
+How we establish equivalence between strategies:
+
+1. **Correspondence by construction.** The translation rules match §4 one to one. The rule table is part of the audit.
+2. **Differential testing.** Every test input, generated term and corpus file runs through the reference interpreter and the accelerated path. Results must be identical: the same value, or the same abort tag. A run that ends in `OutOfFuel` on one side is excluded from the comparison and counted.
+3. **Certification.** `lean4lisp check --certify` re-runs every ACCEPTED declaration on the reference interpreter. A proof is trusted on the basis of the reference run alone. The accelerated path only finds the answer quickly.
+
+## 9. Transitive trusted computing base
+
+For the certified path, the trust chain is:
+
+1. the mathematical rules (SPECIFICATION.md);
+2. the KC kernel source (`kernel/*.kc`);
+3. the KC semantics (this document, §1–§4);
+4. one reference interpreter;
+5. its host: the language runtime's integer arithmetic, recursion and memory, the operating system and the hardware;
+6. the input translation:
+   - (a) JSON text → KC value: a fixed, trivial mapping that each interpreter implements (objects → association lists of string keys, arrays → lists, strings → code-point lists, integers → integers);
+   - (b) index resolution and record validation, written in KC (`kernel/export.kc`).
+
+   Until (b) exists, the Common Lisp reader in `src/shell/export.lisp` is a CL dependency of the trust chain. SOUNDNESS.md must say so.
+
+Not trusted: the KC compiler, SBCL's optimiser, the Common Lisp prototype kernel (`src/kernel`, now a differential oracle), and the tests.
+
+`make tcb-size` reports items 2, 4 and 6 in lines.
