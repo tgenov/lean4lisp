@@ -1,6 +1,6 @@
 # Lean4Lisp Soundness
 
-Status: Milestone 1, 2026-11-30.
+Status: Milestone 2 (kernel part), 2026-12-01.
 
 This document states what an ACCEPTED verdict means, what you must trust to rely on it, and the known risks. The primary objective of the project is to minimise this trust.
 
@@ -109,7 +109,10 @@ Each reduction, conversion and declaration rule has a `DEFRULE-DOC` entry. These
 
 Each branch of `defeq-p`, `lazy-delta-p` and `structural-p` that returns T must correspond to one rule of SPECIFICATION.md §6.1, applied to subresults that are T. **Inspected.**
 
-- C-ETA additionally requires that the non-λ side has a Π type. The code checks this with `infer-type` on an already checked subterm.
+- C-ETA also requires that the non-λ side has a Π type. The code checks this with `infer-type`, then compares the domains by binder congruence.
+- C-PROOF-IRREL derives both typing premises with `infer-type` (full check). It tests "is a proposition" by level equivalence (R-PI-1).
+- The conversion cache returns only results that `defeq-p` computed earlier in the same declaration (R-CACHE-1).
+- Record for §6 rule 3: in M2, `decl-theorems-do-not-unfold` changed from "rejects" to "accepts through proof irrelevance". A white-box check was added that theorems still do not unfold (SPEC Q-3).
 - Unfolding order and the same-head shortcut affect only which derivation is found, not its validity.
 
 ### §3.4 Evidence summary
@@ -122,7 +125,7 @@ Each branch of `defeq-p`, `lazy-delta-p` and `structural-p` that returns T must 
 | Subject reduction (beta, zeta, delta) | [L4L] for the paper's judgment | — | `prop-type-preservation-under-whnf` |
 | Conversion branches match §6 | — | yes | symmetry property, unit tests |
 | Verdict contract | — | yes | §3.2 tests |
-| The tests detect removal or weakening of each kernel rule | — | — | `make mutants`: 23 curated mutants (`scripts/mutants.py`), all killed on 2026-12-01 |
+| The tests detect removal or weakening of each kernel rule | — | — | `make mutants`: 37 curated mutants (`scripts/mutants.py`), all killed on 2026-12-01 |
 
 ---
 
@@ -150,7 +153,7 @@ The tests scan source text with comments removed. A rule broken through macro in
 | R-K-1 | Loose-bvar range overflow. Lean4Lean found that the reference kernel cached it in 20 bits; on overflow `hasLooseBVars` was false [L4L §4.1]. | Mitigated | LBR is an unbounded integer `(integer 0)`. | `expr-lbr-basic` (index 2⁴⁰), `expr-lbr-invariant` |
 | R-K-2 | Level parameter count or scope. Too few or too many levels on a constant, or an undeclared parameter, leaks parameters. | Mitigated | T-CONST arity and scope checks. T-SORT scope check. D-UPARAMS. | `decl-constant-level-arity`, `typing-universe-scoping`, `decl-duplicate-universe-params` |
 | R-K-3 | A free variable in input carries a type the kernel never checked. | Mitigated | D-CLOSED rejects any fvar in input (MALFORMED). The export format cannot express fvars. | `typing-malformed` |
-| R-K-4 | Infer-only mode applied to unchecked input skips premises. | Mitigated | There is no infer-only mode. Inference used inside conversion (C-ETA) sees only checked subterms. | (inspection) |
+| R-K-4 | Infer-only mode applied to unchecked input skips premises. | Mitigated | There is no infer-only mode. Inference used inside conversion (C-ETA, C-PROOF-IRREL) always does the full check (R-PI-1). | (inspection) |
 | R-K-5 | K-like iota without the index check turns `h : Eq a b` into `refl a`. | Future | SPEC §5.2 R-IOTA-K requires the check. | — |
 | R-T-1 | Non-termination of reduction (Abel–Coquand). | Mitigated | Every step uses fuel. Exhaustion gives UNKNOWN, never "not equal". | `verdict-fuel-exhaustion-is-unknown` |
 | R-RES-1 | Control stack exhaustion. In SBCL it can be a fatal runtime error, not a catchable condition. | Mitigated | (1) Kernel depth limit `*max-depth*` (20000) signals RESOURCE-EXHAUSTED first. (2) Checking runs in a thread with a 1 GiB control stack. (3) A `storage-condition` gives UNKNOWN and taints the image (V-3). (4) `expr-constants` is iterative. (5) The executable disables the debugger and LDB first (`sb-ext:disable-debugger` in `toplevel`), so a fatal runtime error terminates the process with a nonzero status instead of waiting on stdin. The aggregate RESULT line prints only after all declarations finish, so a crash prints no ACCEPTED result. | `verdict-deep-term-is-unknown`, `verdict-storage-condition-taints-image` |
@@ -162,6 +165,9 @@ The tests scan source text with comments removed. A rule broken through macro in
 | D-1 | The level procedure is more complete than Lean's. It is semantically sound but may accept what Lean rejects. | Accepted divergence | Proof sketch SPEC §3.3. Oracle test. Arena `level-imax-*` behaviour checked: we reject `u ≤ imax u v`. | `level-oracle-agreement`, `level-leq` |
 | R-SURF-1 | A surface reader bug makes a test check a different term than intended. | Open (tests only) | Tests compare parsed terms with hand-built terms. The reader is outside the TCB. | `expr-alpha-equivalence`, `expr-instantiate` |
 | R-GEN-1 | The generator's typing discipline is wrong, so a "well-typed" term is ill-typed or a "mutant" is well-typed. | Open (tests only) | The generator is small and documented (`test/gen.lisp`). A failure points to the generator or the kernel; it is investigated, not ignored. | `prop-generated-terms-are-accepted`, `prop-ill-typed-terms-are-rejected` |
+| R-PI-1 | Proof irrelevance or eta infers the type of a term inside conversion. With an infer-only mode, an unchecked term could get a type that it does not have. | Mitigated | There is no infer-only mode. `infer-type` checks every premise, so the premises of C-PROOF-IRREL are derived. If the precondition is false (the inputs must be checked terms or their reducts), the result is a signalled REJECTED, never ACCEPTED. The Prop test uses level equivalence. | `typing-proof-irrelevance`, `typing-proof-irrelevance-needs-same-proposition`; mutants `proof-irrel-*` |
+| R-CACHE-1 | A conversion cache with a wrong key, or a cache that stores an unfinished computation, could answer a different query. | Mitigated | One table for each declaration. Key = EQ identity of both terms: nodes are immutable, unique fvar ids carry the local context, and E and Δ do not change during one declaration. A T entry is a derivation that was already found. No branch of `defeq-p` returns T because a sub-call returned NIL, so a NIL entry can only cause a rejection. Fuel and depth exhaustion unwind before the store, so exhaustion is never cached as NIL. [PERF] | `defeq-cache-key-uses-both-terms`, `defeq-cache-hit-and-exhaustion`, `prop-defeq-cache-transparency`; mutants `cache-*` |
+| R-DAG-1 | DAG memoisation in a substitution walker with a key that does not include the binder offset gives a wrong substitution. | Mitigated | Memo key = (node, offset). One table for each call. [PERF] | `expr-dag-memo-respects-offset`, `prop-dag-walkers-are-transparent`; mutants `*-memo-ignores-*` |
 | R-LVL-1 | Level case splits grow as 2^n. | Mitigated | `*level-split-limit*` gives UNKNOWN. | `level-split-limit` |
 
 ---

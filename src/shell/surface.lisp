@@ -20,6 +20,8 @@
 ;;;; Levels:  N | u | (succ L) | (max L L ...) | (imax L L) | (+ L N)
 ;;;; Declarations:
 ;;;;   (axiom c (u ...) T)   (def c (u ...) T v)   (theorem c (u ...) T v)
+;;;;   (opaque c (u ...) T v)
+;;;;   (def c (u ...) T v (hint H))   H is opaque | abbrev | (regular N)
 ;;;;
 ;;;; The reader preserves case and never evaluates (*READ-EVAL* is NIL).
 
@@ -132,6 +134,15 @@
       (t (reduce #'mk-app (mapcar (lambda (a) (parse-expr a scope)) (rest x))
                  :initial-value (parse-expr (first x) scope))))))
 
+(defun parse-hint (x)
+  "(hint opaque) | (hint abbrev) | (hint regular N).  Other forms are passed
+through unchanged as a list, so tests can give the kernel a malformed hint."
+  (unless (and (consp x) (%sym= (first x) "hint")) (serr "expected (hint ...), got ~S" x))
+  (cond ((and (= (length x) 2) (%sym= (second x) "opaque")) :opaque)
+        ((and (= (length x) 2) (%sym= (second x) "abbrev")) :abbrev)
+        ((and (= (length x) 3) (%sym= (second x) "regular")) (list :regular (third x)))
+        (t (rest x))))
+
 (defun parse-decl (x)
   "Parse one declaration form into a kernel DECL."
   (unless (and (consp x) (symbolp (first x))) (serr "bad declaration ~S" x))
@@ -142,9 +153,15 @@
       (cond ((string= kind "axiom")
              (unless (= (length x) 4) (serr "axiom takes c (u...) T: ~S" x))
              (make-axiom-decl (%name (second x)) (uparams (third x)) (parse-expr (fourth x))))
-            ((or (string= kind "def") (string= kind "theorem"))
+            ((and (string= kind "def") (= (length x) 6))
+             (make-definition-decl (%name (second x)) (uparams (third x))
+                                   (parse-expr (fourth x)) (parse-expr (fifth x))
+                                   :hint (parse-hint (sixth x))))
+            ((member kind '("def" "theorem" "opaque") :test #'string=)
              (unless (= (length x) 5) (serr "~A takes c (u...) T v: ~S" kind x))
-             (funcall (if (string= kind "def") #'make-definition-decl #'make-theorem-decl)
+             (funcall (cond ((string= kind "def") #'make-definition-decl)
+                            ((string= kind "theorem") #'make-theorem-decl)
+                            (t #'make-opaque-decl))
                       (%name (second x)) (uparams (third x))
                       (parse-expr (fourth x)) (parse-expr (fifth x))))
             (t (serr "unknown declaration kind ~A" kind))))))

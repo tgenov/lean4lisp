@@ -36,6 +36,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `conv-binder` | SPEC §6 C-PI, C-LAM | A ≡ A',  Γ,x:A ⊢ b[x] ≡ b'[x]  ⟹  (Πx:A.b) ≡ (Πx:A'.b'), same for λ | `src/kernel/defeq.lisp` |
 | `conv-const` | SPEC §6 C-CONST | \|ls\|=\|ls'\|, lsᵢ == ls'ᵢ  ⟹  c.{ls} ≡ c.{ls'} | `src/kernel/defeq.lisp` |
 | `conv-eta` | SPEC §6 C-ETA | Γ ⊢ f : Πx:A.B,  Γ,x:A ⊢ b[x] ≡ f x  ⟹  (λx:A.b) ≡ f | `src/kernel/defeq.lisp` |
+| `conv-proof-irrel` | SPEC §6 C-PROOF-IRREL | Γ ⊢ a : T,  Γ ⊢ T : Prop,  Γ ⊢ b : T',  T ≡ T'  ⟹  a ≡ b | `src/kernel/defeq.lisp` |
 | `conv-reduce` | SPEC §6 C-RED | a ~>* a',  b ~>* b',  a' ≡ b'  ⟹  a ≡ b | `src/kernel/defeq.lisp` |
 | `conv-refl` | SPEC §6 C-REFL | e ≡ e   (alpha-equivalent terms) | `src/kernel/defeq.lisp` |
 | `conv-sort` | SPEC §6 C-SORT | u == v  ⟹  Sort u ≡ Sort v | `src/kernel/defeq.lisp` |
@@ -48,6 +49,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `decl-closed` | SPEC §7 D-CLOSED | T and v have no loose bound variables and no free variables | `src/kernel/decl.lisp` |
 | `decl-definition` | SPEC §7 D-DEF | us; · ⊢ T : Sort u,  us; · ⊢ v : T   ⟹   E ⊢ (def c.{us} : T := v) ok | `src/kernel/decl.lisp` |
 | `decl-fresh` | SPEC §7 D-FRESH | c ∉ dom(E) | `src/kernel/decl.lisp` |
+| `decl-opaque` | SPEC §7 D-OPAQUE | us; · ⊢ T : Sort u,  us; · ⊢ v : T   ⟹   E ⊢ (opaque c.{us} : T := v) ok   (no equation) | `src/kernel/decl.lisp` |
 | `decl-theorem` | SPEC §7 D-THM | us; · ⊢ T : Prop,  us; · ⊢ v : T   ⟹   E ⊢ (theorem c.{us} : T := v) ok | `src/kernel/decl.lisp` |
 | `decl-uparams` | SPEC §7 D-UPARAMS | the universe parameters us are pairwise distinct | `src/kernel/decl.lisp` |
 

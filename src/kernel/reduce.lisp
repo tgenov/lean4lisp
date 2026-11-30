@@ -27,8 +27,13 @@
 (defmacro with-fuel ((n) &body body)
   `(let ((*fuel* ,n)) ,@body))
 
+(defvar *defeq-cache* nil
+  "NIL, or the conversion cache of the current declaration (defeq.lisp).
+WITH-CHECKING-CONTEXT binds a new, empty cache for each check.")
+
 (defmacro with-checking-context ((env level-params &key (fuel '+default-fuel+)) &body body)
-  `(let ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel))
+  `(let ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
+         (*defeq-cache* (make-hash-table :test 'eq)))
      ,@body))
 
 (defvar *max-depth* 20000
@@ -80,8 +85,10 @@ can overflow (SOUNDNESS.md R-RES-1).")
 
 (defun delta-info (e)
   "If the head of E is a constant that delta may unfold, return its
-CONSTANT-INFO.  Only :DEFINITION constants unfold.  Theorems and opaque
-constants do not (SPECIFICATION.md §5.1, open question Q-3)."
+CONSTANT-INFO.  Only :DEFINITION constants unfold.  Axioms, theorems and
+opaque constants do not (SPECIFICATION.md §5.1, D-OPAQUE, Q-3).  The
+reducibility hint of a definition is not read here: a hint changes only the
+unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
   (let ((h (get-app-fn e)))
     (when (const-p h)
       (let ((info (env-lookup *env* (const-name h))))

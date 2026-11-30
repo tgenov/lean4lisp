@@ -121,6 +121,80 @@
             (axiom f2 () (-> A B))
             (theorem bad () (Q (fun ((x A)) (f2 x))) qf)" :kernel-rule))
 
+;;; --- Proof irrelevance (SPEC §6.1 C-PROOF-IRREL) -------------------
+
+(deftest typing-proof-irrelevance ()
+  ;; Two different proofs of P a0 are definitionally equal.
+  (accepts "(axiom p1 () (P a0)) (axiom p2 () (P a0))
+            (axiom Q () (-> (P a0) Prop)) (axiom q () (Q p1))
+            (theorem t () (Q p2) q)")
+  ;; The proposition test is level equivalence, not syntax: the type of
+  ;; (x : A) -> P x is Sort (imax 1 0), which is Prop.
+  (accepts "(theorem t () (pi ((x A)) (P x)) pa)
+            (axiom pa2 () (pi ((x A)) (P x)))
+            (axiom Q () (-> (pi ((x A)) (P x)) Prop)) (axiom q () (Q pa2))
+            (theorem t2 () (Q t) q)")
+  ;; Proofs under a binder: (fun x => p1) and (fun x => p2) as proofs of
+  ;; A -> P a0.  Binder congruence opens both, then proof irrelevance.
+  (accepts "(axiom p1 () (P a0)) (axiom p2 () (P a0))
+            (axiom Q () (-> (-> A (P a0)) Prop)) (axiom q () (Q (fun ((x A)) p1)))
+            (theorem t () (Q (fun ((x A)) p2)) q)")
+  ;; Not a proposition: a0 and (h a0 a0) have type A, and A is not a Prop.
+  (rejects "(axiom Q2 () (-> A Prop)) (axiom q () (Q2 a0))
+            (theorem bad () (Q2 (h a0 a0)) q)" :kernel-rule)
+  ;; Not a proposition: two different types (elements of Prop, not proofs).
+  (rejects "(axiom Q3 () (-> Prop Prop)) (axiom q () (Q3 (P a0)))
+            (theorem bad () (Q3 (P (h a0 a0))) q)" :kernel-rule))
+
+(deftest typing-proof-irrelevance-needs-same-proposition ()
+  ;; pa a0 : P a0 and pa (h a0 a0) : P (h a0 a0).  Both are proofs, but of
+  ;; different propositions, so they are not equal.
+  (let ((env (fixture-env)))
+    (with-checking-context (env '())
+      (check (defeq-p (ex "(pa a0)") (ex "(pa a0)")))
+      (check (not (defeq-p (ex "(pa a0)") (ex "(pa (h a0 a0))")))))))
+
+;;; --- Conversion cache (SOUNDNESS.md R-CACHE-1) [PERF] --------------
+
+(deftest defeq-cache-key-uses-both-terms ()
+  ;; In one context: (a0, a0) is T, then (a0, h a0 a0) must still be NIL.
+  (let ((env (fixture-env)) (a (ex "a0")) (b (ex "(h a0 a0)")))
+    (with-checking-context (env '())
+      (check (defeq-p a a))
+      (check (not (defeq-p a b)))
+      (check (not (defeq-p b a)))
+      (check (defeq-p b b))
+      ;; Repeated queries are answered from the cache and must not change.
+      (check (not (defeq-p a b)))
+      (check (defeq-p a a)))))
+
+(defun church-env ()
+  (let ((env (fixture-env)))
+    (check-all (decls "(def NatC () (Sort 2) (pi ((X Type)) (-> (-> X X) X X)))
+                       (def two () NatC (fun ((X Type) (s (-> X X)) (z X)) (s (s z))))
+                       (def add () (-> NatC NatC NatC)
+                         (fun ((m NatC) (n NatC) (X Type) (s (-> X X)) (z X)) (m X s (n X s z))))")
+               :env env)
+    env))
+
+(deftest defeq-cache-hit-and-exhaustion ()
+  (let ((env (church-env))
+        (lhs (ex "(add two two)"))
+        (rhs (ex "(fun ((X Type) (s (-> X X)) (z X)) (s (s (s (s z)))))")))
+    (with-checking-context (env '())
+      ;; With too little fuel the check signals RESOURCE-EXHAUSTED ...
+      (check (eq :exhausted (handler-case (let ((*fuel* 20)) (defeq-p lhs rhs))
+                              (resource-exhausted () :exhausted))))
+      ;; ... and the cache did not record a NIL: with enough fuel it is T.
+      (check (eq t (defeq-p lhs rhs)))
+      ;; A repeated query is answered by the cache: it needs no fuel.
+      (check (eq t (let ((*fuel* 2)) (defeq-p lhs rhs)))))
+    ;; Without the cache the same query needs fuel.
+    (with-checking-context (env '())
+      (let ((*defeq-cache* nil))
+        (check (eq :exhausted (handler-case (let ((*fuel* 2)) (defeq-p lhs rhs))
+                                (resource-exhausted () :exhausted))))))))
+
 (deftest typing-conversion-sort-levels ()
   ;; Sort (max u v) ≡ Sort (max v u)
   (accepts "(def t (u v) (Sort (succ (max u v))) (Sort (max v u)))"))

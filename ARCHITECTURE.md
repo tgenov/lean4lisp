@@ -236,7 +236,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 
 ### ADR-007 No infer-only mode and no caches in M1
 
-- **Status:** Accepted for M1. To be revisited in M2.
+- **Status:** Accepted for M1. Revised in M2: one conversion cache was added (see the M2 update below). There is still no infer-only mode, and there is no infer or whnf cache.
 - **Context:** The reference kernel has an `inferOnly` flag that skips checks, plus infer, whnf and defeq caches. Each is a soundness hazard if it meets unchecked input or is keyed wrongly (arena tests `open-term-cache-context`, `pi-closure-context`, `closure-level-subst`).
 - **Decision:**
   - `infer-type` always checks every premise.
@@ -245,6 +245,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Consequences:**
   - Performance is quadratic in some cases.
   - Any future cache must come with (a) a written key invariant, (b) a property test that compares cached and uncached verdicts on generated inputs (cache transparency), and (c) an entry in SOUNDNESS.md.
+- **M2 update [PERF]:** `defeq-p` has a cache for each declaration (`*defeq-cache*`, bound by `with-checking-context`). The key is the EQ identity of both terms. It stores T and NIL. (a) The key invariant and the soundness argument are in the header of `src/kernel/defeq.lisp`. (b) Transparency tests: `prop-defeq-cache-transparency`, `defeq-cache-hit-and-exhaustion`. (c) SOUNDNESS.md R-CACHE-1.
 
 ### ADR-008 Resource control
 
@@ -281,7 +282,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Consequences:**
   - Hash-consing makes `EQ` a semantic statement, so the hash table and its equality become trusted. It must come with a property test: `expr-equal` iff `EQ` for interned nodes.
   - Caches keyed by `EQ` become possible after that.
-  - **Known limit [PERF]:** `expr-equal`, `instantiate`, `lift`, `abstract1` and `%fold-expr` walk the tree, not the DAG, and they do not consume fuel. On an export with heavy sharing (arena `perf/shared-subterm`) they can take exponential time. Keeping the file's sharing does not protect them. Before M4 they need memoisation by node identity (a visited table per call), with a transparency test. The time cost cannot cause a false ACCEPTED; the arena timeout makes it a timeout.
+  - **Known limit, fixed in M2 [PERF]:** `expr-equal`, `instantiate`, `lift`, `abstract1`, `expr-instantiate-levels` and `%fold-expr` walked the tree, not the DAG, so heavy sharing (arena `perf/shared-subterm`) took exponential time. They now memoise by node identity, with one table for each call. The key is (node, binder offset) for the substitution walkers and the node pair for `expr-equal` (true results only). `%fold-expr` uses a visited set, so `expr-size` now gives the DAG size. Tests: `expr-dag-walkers-are-linear` (a tower of height 60), `expr-dag-memo-respects-offset`, `prop-dag-walkers-are-transparent`. Reduction (whnf, defeq) is still not DAG-aware.
 
 ### ADR-011 Environment: mutable, add-only table
 

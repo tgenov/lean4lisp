@@ -10,6 +10,28 @@
 ;;;; correspond to one of the conversion rules listed in SPECIFICATION.md §6.
 ;;;; Precondition: both arguments are well-typed in the current context
 ;;;; (they were checked, or they are reducts of checked terms).
+;;;;
+;;;; Two rules call INFER-TYPE inside conversion: C-ETA and C-PROOF-IRREL.
+;;;; The precondition is needed only for completeness.  INFER-TYPE always
+;;;; checks every premise (there is no infer-only mode, SOUNDNESS.md R-K-4).
+;;;; So the premises "Γ ⊢ a : T" of these rules are established, not assumed.
+;;;; If the precondition is false, INFER-TYPE signals a rejection: the result
+;;;; is a false REJECTED, never a false ACCEPTED (SOUNDNESS.md R-PI-1).
+;;;;
+;;;; Conversion cache [PERF] (ARCHITECTURE.md ADR-007, SOUNDNESS.md R-CACHE-1).
+;;;; DEFEQ-P stores each result in *DEFEQ-CACHE* under the key (a, b), by EQ
+;;;; identity of the two nodes.  The cache lives for one declaration.
+;;;;   * Key.  Nodes are immutable, so EQ nodes are the same term.  Each FVAR
+;;;;     has a unique id and carries its own type, so the local context is part
+;;;;     of the term.  *ENV* and *LEVEL-PARAMS* do not change during one
+;;;;     declaration.  So the result is a function of the key.
+;;;;   * T results.  A T result was derived once; the derivation stays valid.
+;;;;   * NIL results.  No branch below returns T because a sub-call returned
+;;;;     NIL (a NIL only makes the algorithm try the next rule or give up).  So
+;;;;     a cached NIL can never cause a T, and so never an ACCEPTED.
+;;;;   * Resource exhaustion.  Fuel and depth exhaustion signal a condition,
+;;;;     which unwinds through DEFEQ-P before the store.  So the cache never
+;;;;     records a NIL for a computation that did not finish.
 
 (in-package #:lean4lisp.kernel)
 
@@ -28,6 +50,9 @@
   :judgment "a ~>* a',  b ~>* b',  a' ≡ b'  ⟹  a ≡ b" :spec "SPEC §6 C-RED")
 (defrule-doc conv-eta :kind :conversion
   :judgment "Γ ⊢ f : Πx:A.B,  Γ,x:A ⊢ b[x] ≡ f x  ⟹  (λx:A.b) ≡ f" :spec "SPEC §6 C-ETA")
+(defrule-doc conv-proof-irrel :kind :conversion
+  :judgment "Γ ⊢ a : T,  Γ ⊢ T : Prop,  Γ ⊢ b : T',  T ≡ T'  ⟹  a ≡ b"
+  :spec "SPEC §6 C-PROOF-IRREL")
 
 (defun binder-defeq-p (a b)
   "A and B are both lambdas or both Pis."
@@ -50,21 +75,55 @@
            (every #'defeq-p args-a args-b)))))
 
 (defun eta-p (lam other)
-  "Eta: (λx:A. b) ≡ f when f has a Pi type.  OTHER is not a lambda."
+  "Eta: (λx:A. b) ≡ f when f : Πx:A.B.  OTHER is not a lambda.
+OTHER is expanded to λx:A'. f x with the domain A' of its own Pi type.  Binder
+congruence then checks A ≡ A' before it compares b[x] with f x, so f x is
+well typed when it reaches conversion."
   (with-rule (conv-eta)
-    ;; OTHER is a reduct of a checked term, so INFER-TYPE on it is safe.
-    (and (pi-p (whnf (infer-type other)))
-         (let ((x (fresh-local (binder-name lam) (binder-type lam))))
-           (defeq-p (open-binder (binder-body lam) x) (mk-app other x))))))
+    (let ((ty (whnf (infer-type other))))
+      (and (pi-p ty)
+           (binder-defeq-p lam (mk-lam (binder-name ty) (binder-type ty)
+                                       (mk-app (lift other 1) (mk-bvar 0))))))))
+
+(defun proposition-p (type)
+  "TYPE is a proposition: the whnf of its type is Sort u with u == 0.
+The level test is equivalence, not syntax: Sort (imax 1 0) is Prop too."
+  (let ((s (whnf (infer-type type))))
+    (and (sort-p s) (level-equiv (sort-level s) (level-zero)))))
+
+(defun proof-irrel-p (a b)
+  "C-PROOF-IRREL: two proofs of the same proposition are equal.
+INFER-TYPE checks A and B fully, so the premises Γ ⊢ a : T and Γ ⊢ b : T'
+are derived here (see the file header)."
+  (with-rule (conv-proof-irrel)
+    (let ((ta (infer-type a)))
+      (and (proposition-p ta)
+           (defeq-p ta (infer-type b))))))
 
 (defun same-head-const-p (a b)
   (let ((ha (get-app-fn a)) (hb (get-app-fn b)))
     (and (const-p ha) (const-p hb) (eq (const-name ha) (const-name hb)))))
 
+(defun %cache-get (a b)
+  "The cached result for (A, B): :EQUAL, :UNEQUAL or NIL (no entry)."
+  (and *defeq-cache*
+       (cdr (assoc b (gethash a *defeq-cache*) :test #'eq))))
+
+(defun %cache-put (a b result)
+  (when *defeq-cache*
+    (push (cons b result) (gethash a *defeq-cache*))))
+
 (defun defeq-p (a b)
   "T if A and B are definitionally equal (see the file header)."
-  (tick)
-  (with-depth (%defeq-p a b)))
+  (let ((cached (%cache-get a b)))
+    (if cached
+        (eq cached :equal)
+        (progn
+          (tick)
+          (let ((result (with-depth (%defeq-p a b))))
+            ;; Reached only on a normal return (see the file header).
+            (%cache-put a b (if result :equal :unequal))
+            (and result t))))))
 
 (defun %defeq-p (a b)
   (cond
@@ -76,9 +135,20 @@
      (binder-defeq-p a b))
     (t
      (let ((a1 (whnf-core a)) (b1 (whnf-core b)))
-       (if (or (not (eq a1 a)) (not (eq b1 b)))
-           (with-rule (conv-reduce) (defeq-p a1 b1))
-           (lazy-delta-p a1 b1))))))
+       (cond
+         ((or (not (eq a1 a)) (not (eq b1 b)))
+          (with-rule (conv-reduce) (defeq-p a1 b1)))
+         ;; C-PROOF-IRREL comes after whnf-core and before lazy delta.
+         ;; After whnf-core: beta and zeta are cheap and can make the terms
+         ;; syntactically equal, which is cheaper than two inferences.
+         ;; Before lazy delta: unfolding is the expensive step and can
+         ;; diverge.  Theorem and opaque constants never unfold, so this rule
+         ;; is the only way to equate two different proofs.  This order is
+         ;; also the reference kernel's order [SRC-K].  The order changes
+         ;; only cost and completeness: each branch returns T only through
+         ;; its own rule.
+         ((proof-irrel-p a1 b1) t)
+         (t (lazy-delta-p a1 b1)))))))
 
 (defun lazy-delta-p (a b)
   "A and B are in whnf-core.  Unfold definitions lazily, largest height first.

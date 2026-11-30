@@ -13,23 +13,46 @@
 ;;;;   axiom       none
 ;;;;   definition  Δ; · ⊢ v : T
 ;;;;   theorem     Δ; · ⊢ T : Prop  and  Δ; · ⊢ v : T
+;;;;   opaque      Δ; · ⊢ v : T   (as a definition, but it adds no equation)
+;;;;
+;;;; Unsafe and partial declarations (SPECIFICATION.md §7.8): a DECL has no
+;;;; unsafe or partial flag, and this file has no relaxed check for them.
+;;;; The shell must never pass an unsafe or partial declaration to the
+;;;; kernel.  It must give such a declaration UNKNOWN (declined) itself.
+;;;;
+;;;; Reducibility hints (SPECIFICATION.md §7.3) [PERF]: a definition can carry
+;;;; a hint, :OPAQUE, :ABBREV or (:REGULAR n).  The kernel validates its shape
+;;;; and records it in the CONSTANT-INFO.  No rule reads it: the definitional
+;;;; height that the kernel computes itself sets the unfolding order, and a
+;;;; definition with hint :OPAQUE still unfolds.  A hint can never add or
+;;;; remove a definitional equation.
 
 (in-package #:lean4lisp.kernel)
 
-(defstruct (decl (:constructor %make-declaration (kind name level-params type value))
+(defstruct (decl (:constructor %make-declaration (kind name level-params type value
+                                                   &optional hint))
                         (:conc-name decl-) (:copier nil))
-  (kind nil :type (member :axiom :definition :theorem) :read-only t)
+  (kind nil :type (member :axiom :definition :theorem :opaque) :read-only t)
   (name nil :type name :read-only t)
   (level-params nil :type list :read-only t)
   (type nil :type expr :read-only t)
-  (value nil :type (or null expr) :read-only t))
+  (value nil :type (or null expr) :read-only t)
+  (hint nil :read-only t))          ; definitions only; unvalidated input
 
 (defun make-axiom-decl (name level-params type)
   (%make-declaration :axiom name level-params type nil))
-(defun make-definition-decl (name level-params type value)
-  (%make-declaration :definition name level-params type value))
+(defun make-definition-decl (name level-params type value &key hint)
+  "HINT is NIL (no hint), :OPAQUE, :ABBREV or (:REGULAR n)."
+  (%make-declaration :definition name level-params type value hint))
 (defun make-theorem-decl (name level-params type value)
   (%make-declaration :theorem name level-params type value))
+(defun make-opaque-decl (name level-params type value)
+  (%make-declaration :opaque name level-params type value))
+
+(defun %valid-hint-p (hint)
+  (or (member hint '(nil :opaque :abbrev))
+      (and (consp hint) (eq (first hint) :regular) (consp (rest hint))
+           (typep (second hint) '(integer 0)) (null (cddr hint)))))
 
 (defrule-doc decl-fresh :kind :declaration
   :judgment "c ∉ dom(E)" :spec "SPEC §7 D-FRESH")
@@ -46,6 +69,9 @@
 (defrule-doc decl-theorem :kind :declaration
   :judgment "us; · ⊢ T : Prop,  us; · ⊢ v : T   ⟹   E ⊢ (theorem c.{us} : T := v) ok"
   :spec "SPEC §7 D-THM")
+(defrule-doc decl-opaque :kind :declaration
+  :judgment "us; · ⊢ T : Sort u,  us; · ⊢ v : T   ⟹   E ⊢ (opaque c.{us} : T := v) ok   (no equation)"
+  :spec "SPEC §7 D-OPAQUE")
 
 (defun %check-closed (what e)
   (with-rule (decl-closed)
@@ -93,6 +119,10 @@ ENV is not modified."
         (reject "duplicate universe parameter in ~A" (name-to-string name))))
     (%check-closed "the type" type)
     (when value (%check-closed "the value" value))
+    (unless (%valid-hint-p (decl-hint decl))
+      (malformed "bad reducibility hint ~S" (decl-hint decl)))
+    (when (and (decl-hint decl) (not (eq kind :definition)))
+      (malformed "only a definition can carry a reducibility hint"))
     (with-checking-context (env us :fuel fuel)
       (ecase kind
         (:axiom
@@ -106,9 +136,14 @@ ENV is not modified."
            (let ((u (ensure-sort (infer-type type))))
              (unless (level-equiv u (level-zero))
                (reject "the type of theorem ~A is not a proposition" (name-to-string name))))
+           (check-expr value type)))
+        (:opaque
+         (with-rule (decl-opaque)
+           (ensure-sort (infer-type type))
            (check-expr value type)))))
     (%make-constant-info name kind us type value
                          (if (eq kind :definition) (%height-of env value) 0)
+                         (decl-hint decl)
                          (%axioms-of env (if value (list type value) (list type))
                                      (and (eq kind :axiom) name)))))
 
