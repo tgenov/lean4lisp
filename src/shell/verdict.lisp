@@ -57,6 +57,14 @@ FAILED is a table of the names that did not enter ENV earlier in this run."
   (when *image-tainted*
     (return-from check-one
       (%fail :unknown :internal decl "image is unreliable after resource exhaustion")))
+  ;; V-5: a name used by an earlier item of this input that did not enter ENV
+  ;; (failed, pending or unsupported) cannot be declared again.  Lean rejects
+  ;; such a file in every case: if the earlier item is valid, this is a
+  ;; duplicate (D-FRESH); if it is invalid, the file is already invalid.
+  (when (gethash (decl-name decl) failed)
+    (return-from check-one
+      (%fail :rejected :kernel-rule decl "the name ~A is already used by an earlier declaration"
+             (name-to-string (decl-name decl)))))
   (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed))
                                  (append (expr-constants (decl-type decl))
                                          (and (decl-value decl)

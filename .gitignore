@@ -2,3 +2,5 @@ build/
 *.fasl
 result
 result-*
+.claude/
+.DS_Store

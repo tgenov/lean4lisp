@@ -80,3 +80,10 @@
                       for pos = (search "(%make-verdict :accepted" text :start2 start)
                       while pos do (setf start (1+ pos)) count t)))
     (check (= count 1) "found ~D construction sites of ACCEPTED" count)))
+
+(deftest verdict-name-reuse-after-failure ()
+  ;; V-5: redeclaring the name of a failed declaration is REJECTED.
+  (let ((vs (run-src "(def bad () A b0) (axiom bad () Type)")))
+    (check (eq (verdict-status (first vs)) :rejected))
+    (check (eq (verdict-status (second vs)) :rejected))
+    (check (search "already used" (verdict-message (second vs))))))

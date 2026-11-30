@@ -51,7 +51,7 @@ Each claim has one of three evidence levels:
 | `src/kernel/defeq.lisp` | Definitional equality (SPECIFICATION.md §6). |
 | `src/kernel/infer.lisp` | Type inference rules (SPECIFICATION.md §4). |
 | `src/kernel/decl.lisp` | Declaration checks and axiom tracking (SPECIFICATION.md §7). |
-| `src/shell/verdict.lisp` | Maps kernel outcomes to verdicts (V-1 to V-4). |
+| `src/shell/verdict.lisp` | Maps kernel outcomes to verdicts (V-1 to V-5). |
 | `src/shell/json.lisp` | Strict JSON parser (RFC 8259) for export files. Trusted for "what was checked" (R-READ-1). |
 | `src/shell/export.lisp` | Reader for export format 3.1.0 (SPECIFICATION.md §8). Trusted for "what was checked" (R-READ-1). |
 
@@ -108,6 +108,7 @@ Each reduction, conversion and declaration rule has a `DEFRULE-DOC` entry. These
 | V-2 | Every `serious-condition` maps to REJECTED or UNKNOWN. | Inspected. Tested: `verdict-internal-error-is-unknown`, `verdict-storage-condition-taints-image`. |
 | V-3 | After a `storage-condition`, every later declaration in the run is UNKNOWN. | Tested: `verdict-storage-condition-taints-image`. |
 | V-4 | A declaration that uses a constant that was not accepted is not accepted. The names of a pending item from the export reader count as not accepted. | Tested: `verdict-dependency`, `export-unsupported-declarations`, `export-unsafe-and-partial-are-unknown`. |
+| V-5 | A name used by an earlier item of the input that did not enter the environment (failed, pending, unsupported) cannot be declared again: REJECTED. | Tested: `verdict-name-reuse-after-failure`; mutant `verdict-allow-name-reuse`. |
 
 ### §3.3 Conversion soundness obligation
 

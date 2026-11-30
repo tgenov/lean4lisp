@@ -71,6 +71,8 @@ MUTANTS = [
      "(= (ascii-digits-to-integer (first parts)) 3)", "t"),
     ("json-allow-duplicate-keys", "src/shell/json.lisp",
      "(when (assoc k pairs :test #'string=)", "(when nil"),
+    ("verdict-allow-name-reuse", "src/shell/verdict.lisp",
+     "(when (gethash (decl-name decl) failed)\n    (return-from check-one\n      (%fail :rejected", "(when nil\n    (return-from check-one\n      (%fail :rejected"),
     ("verdict-resource-rejects", "src/shell/verdict.lisp",
      "(resource-exhausted (c) (%fail :unknown :resource decl \"~A\" c))",
      "(resource-exhausted (c) (%fail :rejected :resource decl \"~A\" c))"),
