@@ -46,7 +46,7 @@
    #:environment #:make-empty-environment #:env-lookup #:env-constants
    #:constant-info #:constant-info-p #:constant-name #:constant-kind
    #:constant-level-params #:constant-type #:constant-value #:constant-height
-   #:constant-axioms #:env-size
+   #:constant-axioms #:constant-hint #:env-size
    ;; rules
    #:defrule #:*rule-registry* #:rule-info #:rule-info-name #:rule-info-kind
    #:rule-info-judgment #:rule-info-premises #:rule-info-spec
@@ -55,8 +55,9 @@
    #:*fuel* #:with-fuel #:+default-fuel+
    #:whnf-core #:whnf #:defeq-p #:infer-type #:check-expr #:ensure-sort
    #:with-checking-context #:*level-params* #:*env* #:ensure-defeq #:ensure-pi
-   #:*level-split-limit* #:*fvar-counter* #:*max-depth*
+   #:*level-split-limit* #:*fvar-counter* #:*max-depth* #:*defeq-cache*
    ;; declarations
    #:decl #:decl-p #:make-axiom-decl #:make-definition-decl #:make-theorem-decl
-   #:decl-name #:decl-kind #:decl-level-params #:decl-type #:decl-value
+   #:make-opaque-decl
+   #:decl-name #:decl-kind #:decl-level-params #:decl-type #:decl-value #:decl-hint
    #:check-declaration #:add-declaration))

@@ -121,52 +121,90 @@
 (defun expr-closed-p (e) (zerop (expr-lbr e)))
 
 ;;; ------------------------------------------------------------------
+;;; DAG memoisation [PERF] (ARCHITECTURE.md ADR-010)
+;;;
+;;; Terms are DAGs: one node object can occur at many positions (the export
+;;; reader keeps the sharing of the file, and substitution shares the
+;;; substituted value).  A plain tree walk visits a shared node once per
+;;; occurrence, which can take exponential time.  The walkers below store the
+;;; result for each visited node, so each node is processed once per offset.
+;;;
+;;; Why this does not change any result: during one call, the result of a
+;;; walker at a node is a pure function of the node and the binder offset.
+;;; Nodes are immutable (all slots are read-only), so EQ nodes are equal
+;;; terms.  The memo key is (node, offset); a node at two different binder
+;;; depths has two entries.  The table lives for one call only.
+;;; Test: expr-dag-walkers-are-transparent, expr-dag-memo-respects-offset.
+
+(defmacro %memo ((table node key) form)
+  "Return the value stored for (NODE, KEY) in TABLE.  If there is none,
+evaluate FORM, store its value and return it.  TABLE is a variable that holds
+NIL until the first store; then it holds an EQ hash table from a node to an
+alist ((key . value) ...).  Use only where FORM is a pure function of NODE
+and KEY during one walk."
+  (let ((hit (gensym "HIT")) (val (gensym "VAL")))
+    `(let ((,hit (and ,table (assoc ,key (gethash ,node ,table) :test #'eql))))
+       (if ,hit
+           (cdr ,hit)
+           (let ((,val ,form))
+             (unless ,table (setf ,table (make-hash-table :test 'eq)))
+             (push (cons ,key ,val) (gethash ,node ,table))
+             ,val)))))
+
+;;; ------------------------------------------------------------------
 ;;; Substitution
 
 (defun lift (e k &optional (cutoff 0))
   "Add K to every loose bound index >= CUTOFF."
   (if (or (zerop k) (<= (expr-lbr e) cutoff))
       e
-      (labels ((walk (e c)
-                 (if (<= (expr-lbr e) c)
-                     e
-                     (etypecase e
-                       (bvar (mk-bvar (+ (bvar-index e) k)))
-                       (app (mk-app (walk (app-fn e) c) (walk (app-arg e) c)))
-                       (lam (%mk-lam (binder-name e) (binder-info e)
-                                     (walk (binder-type e) c) (walk (binder-body e) (1+ c))))
-                       (pi (%mk-pi (binder-name e) (binder-info e)
+      (let ((memo nil))
+        (labels ((walk (e c)
+                   (cond
+                     ((<= (expr-lbr e) c) e)
+                     ((bvar-p e) (mk-bvar (+ (bvar-index e) k)))
+                     (t (%memo (memo e c) (walk-node e c)))))
+                 (walk-node (e c)
+                   (etypecase e
+                     (app (mk-app (walk (app-fn e) c) (walk (app-arg e) c)))
+                     (lam (%mk-lam (binder-name e) (binder-info e)
                                    (walk (binder-type e) c) (walk (binder-body e) (1+ c))))
-                       (let-expr (mk-let (let-name e) (walk (let-type e) c)
-                                         (walk (let-value e) c) (walk (let-body e) (1+ c))))
-                       (proj (mk-proj (proj-struct-name e) (proj-index e) (walk (proj-struct e) c)))))))
-        (walk e cutoff))))
+                     (pi (%mk-pi (binder-name e) (binder-info e)
+                                 (walk (binder-type e) c) (walk (binder-body e) (1+ c))))
+                     (let-expr (mk-let (let-name e) (walk (let-type e) c)
+                                       (walk (let-value e) c) (walk (let-body e) (1+ c))))
+                     (proj (mk-proj (proj-struct-name e) (proj-index e) (walk (proj-struct e) c))))))
+          (walk e cutoff)))))
 
 (defun instantiate (e vals)
   "Substitute VALS for the loose bound variables 0..n-1 of E: index i gets
 (nth i VALS).  Loose indices >= n are lowered by n.  Values are lifted under
 binders, so the operation is capture-avoiding for open values too."
   (let* ((vec (coerce vals 'simple-vector))
-         (n (length vec)))
+         (n (length vec))
+         (memo nil))
     (if (or (zerop n) (expr-closed-p e))
         e
         (labels ((walk (e off)
-                   (if (<= (expr-lbr e) off)
-                       e
-                       (etypecase e
-                         (bvar (let ((i (bvar-index e)))
-                                 (cond ((< i off) e)
-                                       ((< (- i off) n) (lift (svref vec (- i off)) off))
-                                       (t (mk-bvar (- i n))))))
-                         (app (mk-app (walk (app-fn e) off) (walk (app-arg e) off)))
-                         (lam (%mk-lam (binder-name e) (binder-info e)
-                                       (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
-                         (pi (%mk-pi (binder-name e) (binder-info e)
-                                     (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
-                         (let-expr (mk-let (let-name e) (walk (let-type e) off)
-                                           (walk (let-value e) off) (walk (let-body e) (1+ off))))
-                         (proj (mk-proj (proj-struct-name e) (proj-index e)
-                                        (walk (proj-struct e) off)))))))
+                   (cond
+                     ((<= (expr-lbr e) off) e)
+                     ((bvar-p e)
+                      (let ((i (bvar-index e)))
+                        (cond ((< i off) e)
+                              ((< (- i off) n) (lift (svref vec (- i off)) off))
+                              (t (mk-bvar (- i n))))))
+                     (t (%memo (memo e off) (walk-node e off)))))
+                 (walk-node (e off)
+                   (etypecase e
+                     (app (mk-app (walk (app-fn e) off) (walk (app-arg e) off)))
+                     (lam (%mk-lam (binder-name e) (binder-info e)
+                                   (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
+                     (pi (%mk-pi (binder-name e) (binder-info e)
+                                 (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
+                     (let-expr (mk-let (let-name e) (walk (let-type e) off)
+                                       (walk (let-value e) off) (walk (let-body e) (1+ off))))
+                     (proj (mk-proj (proj-struct-name e) (proj-index e)
+                                    (walk (proj-struct e) off))))))
           (walk e 0)))))
 
 (defun instantiate1 (e v) (instantiate e (list v)))
@@ -181,44 +219,51 @@ binders, so the operation is capture-avoiding for open values too."
   "Replace the free variable FV by bound index 0 (relative to the top of E)."
   (if (not (expr-has-fvar e))
       e
-      (let ((id (fvar-id fv)))
+      (let ((id (fvar-id fv))
+            (memo nil))
         (labels ((walk (e off)
-                   (if (not (expr-has-fvar e))
-                       e
-                       (etypecase e
-                         (fvar (if (= (fvar-id e) id) (mk-bvar off) e))
-                         (app (mk-app (walk (app-fn e) off) (walk (app-arg e) off)))
-                         (lam (%mk-lam (binder-name e) (binder-info e)
-                                       (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
-                         (pi (%mk-pi (binder-name e) (binder-info e)
-                                     (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
-                         (let-expr (mk-let (let-name e) (walk (let-type e) off)
-                                           (walk (let-value e) off) (walk (let-body e) (1+ off))))
-                         (proj (mk-proj (proj-struct-name e) (proj-index e)
-                                        (walk (proj-struct e) off)))))))
+                   (cond
+                     ((not (expr-has-fvar e)) e)
+                     ((fvar-p e) (if (= (fvar-id e) id) (mk-bvar off) e))
+                     (t (%memo (memo e off) (walk-node e off)))))
+                 (walk-node (e off)
+                   (etypecase e
+                     (app (mk-app (walk (app-fn e) off) (walk (app-arg e) off)))
+                     (lam (%mk-lam (binder-name e) (binder-info e)
+                                   (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
+                     (pi (%mk-pi (binder-name e) (binder-info e)
+                                 (walk (binder-type e) off) (walk (binder-body e) (1+ off))))
+                     (let-expr (mk-let (let-name e) (walk (let-type e) off)
+                                       (walk (let-value e) off) (walk (let-body e) (1+ off))))
+                     (proj (mk-proj (proj-struct-name e) (proj-index e)
+                                    (walk (proj-struct e) off))))))
           (walk e 0)))))
 
 (defun expr-instantiate-levels (e subst)
   "Replace universe parameters in E.  SUBST is an alist (NAME . LEVEL)."
   (if (null subst)
       e
-      (labels ((walk (e)
-                 (etypecase e
-                   ((or bvar nat-lit str-lit) e)
-                   (fvar (invariant "level instantiation reached a free variable"))
-                   (sort (mk-sort (level-instantiate (sort-level e) subst)))
-                   (const (mk-const (const-name e)
-                                    (mapcar (lambda (l) (level-instantiate l subst))
-                                            (const-levels e))))
-                   (app (mk-app (walk (app-fn e)) (walk (app-arg e))))
-                   (lam (%mk-lam (binder-name e) (binder-info e)
+      (let ((memo nil))
+        (labels ((walk (e)
+                   (typecase e
+                     ((or bvar nat-lit str-lit) e)
+                     (t (%memo (memo e 0) (walk-node e)))))
+                 (walk-node (e)
+                   (etypecase e
+                     (fvar (invariant "level instantiation reached a free variable"))
+                     (sort (mk-sort (level-instantiate (sort-level e) subst)))
+                     (const (mk-const (const-name e)
+                                      (mapcar (lambda (l) (level-instantiate l subst))
+                                              (const-levels e))))
+                     (app (mk-app (walk (app-fn e)) (walk (app-arg e))))
+                     (lam (%mk-lam (binder-name e) (binder-info e)
+                                   (walk (binder-type e)) (walk (binder-body e))))
+                     (pi (%mk-pi (binder-name e) (binder-info e)
                                  (walk (binder-type e)) (walk (binder-body e))))
-                   (pi (%mk-pi (binder-name e) (binder-info e)
-                               (walk (binder-type e)) (walk (binder-body e))))
-                   (let-expr (mk-let (let-name e) (walk (let-type e))
-                                     (walk (let-value e)) (walk (let-body e))))
-                   (proj (mk-proj (proj-struct-name e) (proj-index e) (walk (proj-struct e)))))))
-        (walk e))))
+                     (let-expr (mk-let (let-name e) (walk (let-type e))
+                                       (walk (let-value e)) (walk (let-body e))))
+                     (proj (mk-proj (proj-struct-name e) (proj-index e) (walk (proj-struct e)))))))
+          (walk e)))))
 
 ;;; ------------------------------------------------------------------
 ;;; Inspection
@@ -234,44 +279,64 @@ binders, so the operation is capture-avoiding for open values too."
 
 (defun expr-equal (a b)
   "Syntactic equality modulo binder names and binder info (alpha-equivalence).
-Levels are compared syntactically.  Free variables are compared by identity."
-  (or (eq a b)
-      (and (= (expr-lbr a) (expr-lbr b))
-           (etypecase a
-             (bvar (and (bvar-p b) (= (bvar-index a) (bvar-index b))))
-             (fvar (and (fvar-p b) (= (fvar-id a) (fvar-id b))))
-             (sort (and (sort-p b) (level-equal (sort-level a) (sort-level b))))
-             (const (and (const-p b) (eq (const-name a) (const-name b))
-                         (= (length (const-levels a)) (length (const-levels b)))
-                         (every #'level-equal (const-levels a) (const-levels b))))
-             (app (and (app-p b) (expr-equal (app-fn a) (app-fn b))
-                       (expr-equal (app-arg a) (app-arg b))))
-             (lam (and (lam-p b) (expr-equal (binder-type a) (binder-type b))
-                       (expr-equal (binder-body a) (binder-body b))))
-             (pi (and (pi-p b) (expr-equal (binder-type a) (binder-type b))
-                      (expr-equal (binder-body a) (binder-body b))))
-             (let-expr (and (let-expr-p b) (expr-equal (let-type a) (let-type b))
-                            (expr-equal (let-value a) (let-value b))
-                            (expr-equal (let-body a) (let-body b))))
-             (nat-lit (and (nat-lit-p b) (= (nat-lit-value a) (nat-lit-value b))))
-             (str-lit (and (str-lit-p b) (string= (str-lit-value a) (str-lit-value b))))
-             (proj (and (proj-p b) (eq (proj-struct-name a) (proj-struct-name b))
-                        (= (proj-index a) (proj-index b))
-                        (expr-equal (proj-struct a) (proj-struct b))))))))
+Levels are compared syntactically.  Free variables are compared by identity.
+[PERF] The walk stores each pair of compound nodes that it found equal, so a
+shared pair is compared once.  It stores only true results; a false result
+ends the whole comparison."
+  (let ((memo nil))                     ; NIL, or EQ table: node a -> list of nodes b
+    (labels ((eqv (a b)
+               (or (eq a b)
+                   (and (= (expr-lbr a) (expr-lbr b))
+                        (typecase a
+                          ((or app binder let-expr proj)
+                           (or (and memo (member b (gethash a memo) :test #'eq))
+                               (when (node-eqv a b)
+                                 (unless memo (setf memo (make-hash-table :test 'eq)))
+                                 (push b (gethash a memo))
+                                 t)))
+                          (t (node-eqv a b))))))
+             (node-eqv (a b)
+               (etypecase a
+                 (bvar (and (bvar-p b) (= (bvar-index a) (bvar-index b))))
+                 (fvar (and (fvar-p b) (= (fvar-id a) (fvar-id b))))
+                 (sort (and (sort-p b) (level-equal (sort-level a) (sort-level b))))
+                 (const (and (const-p b) (eq (const-name a) (const-name b))
+                             (= (length (const-levels a)) (length (const-levels b)))
+                             (every #'level-equal (const-levels a) (const-levels b))))
+                 (app (and (app-p b) (eqv (app-fn a) (app-fn b))
+                           (eqv (app-arg a) (app-arg b))))
+                 (lam (and (lam-p b) (eqv (binder-type a) (binder-type b))
+                           (eqv (binder-body a) (binder-body b))))
+                 (pi (and (pi-p b) (eqv (binder-type a) (binder-type b))
+                          (eqv (binder-body a) (binder-body b))))
+                 (let-expr (and (let-expr-p b) (eqv (let-type a) (let-type b))
+                                (eqv (let-value a) (let-value b))
+                                (eqv (let-body a) (let-body b))))
+                 (nat-lit (and (nat-lit-p b) (= (nat-lit-value a) (nat-lit-value b))))
+                 (str-lit (and (str-lit-p b) (string= (str-lit-value a) (str-lit-value b))))
+                 (proj (and (proj-p b) (eq (proj-struct-name a) (proj-struct-name b))
+                            (= (proj-index a) (proj-index b))
+                            (eqv (proj-struct a) (proj-struct b)))))))
+      (eqv a b))))
 
 (defun %fold-expr (fn e acc)
-  "Call FN on every subterm of E, threading ACC.  Iterative (explicit stack),
-so a deeply nested input cannot overflow the control stack here."
-  (let ((stack (list e)))
+  "Call FN once on every distinct subterm (DAG node, by EQ identity) of E,
+threading ACC.  Iterative (explicit stack), so a deeply nested input cannot
+overflow the control stack here.  [PERF] A node that occurs at many
+positions is visited once, so FN must not count occurrences."
+  (let ((stack (list e))
+        (seen (make-hash-table :test 'eq)))
     (loop while stack
           do (let ((x (pop stack)))
-               (setf acc (funcall fn x acc))
-               (typecase x
-                 (app (push (app-arg x) stack) (push (app-fn x) stack))
-                 (binder (push (binder-body x) stack) (push (binder-type x) stack))
-                 (let-expr (push (let-body x) stack) (push (let-value x) stack)
-                           (push (let-type x) stack))
-                 (proj (push (proj-struct x) stack)))))
+               (unless (gethash x seen)
+                 (setf (gethash x seen) t)
+                 (setf acc (funcall fn x acc))
+                 (typecase x
+                   (app (push (app-arg x) stack) (push (app-fn x) stack))
+                   (binder (push (binder-body x) stack) (push (binder-type x) stack))
+                   (let-expr (push (let-body x) stack) (push (let-value x) stack)
+                             (push (let-type x) stack))
+                   (proj (push (proj-struct x) stack))))))
     acc))
 
 (defun expr-constants (e)
@@ -290,6 +355,7 @@ so a deeply nested input cannot overflow the control stack here."
               e '()))
 
 (defun expr-size (e)
+  "The number of distinct nodes of E (its DAG size, not its tree size)."
   (%fold-expr (lambda (s acc) (declare (ignore s)) (1+ acc)) e 0))
 
 (defun expr-to-string (e)

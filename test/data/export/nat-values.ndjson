@@ -1,9 +1,13 @@
 {"meta":{"exporter":{"name":"handcrafted","version":"0"},"format":{"version":"3.1.0"},"lean":{"githash":"x","version":"4.36.0"}}}
 {"ie":0,"natVal":"0"}
-{"axiom":{"name":0,"levelParams":[],"type":0,"isUnsafe":false}}
+{"in":1,"str":{"pre":0,"str":"n1"}}
+{"axiom":{"name":1,"levelParams":[],"type":0,"isUnsafe":false}}
 {"ie":1,"natVal":"7"}
-{"axiom":{"name":0,"levelParams":[],"type":1,"isUnsafe":false}}
+{"in":2,"str":{"pre":0,"str":"n2"}}
+{"axiom":{"name":2,"levelParams":[],"type":1,"isUnsafe":false}}
 {"ie":2,"natVal":"18446744073709551617"}
-{"axiom":{"name":0,"levelParams":[],"type":2,"isUnsafe":false}}
+{"in":3,"str":{"pre":0,"str":"n3"}}
+{"axiom":{"name":3,"levelParams":[],"type":2,"isUnsafe":false}}
 {"ie":3,"natVal":"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}
-{"axiom":{"name":0,"levelParams":[],"type":3,"isUnsafe":false}}
+{"in":4,"str":{"pre":0,"str":"n4"}}
+{"axiom":{"name":4,"levelParams":[],"type":3,"isUnsafe":false}}

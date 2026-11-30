@@ -69,8 +69,73 @@
       (check (every (lambda (v) (eq (verdict-status v) :rejected)) vs)))))
 
 (deftest decl-theorems-do-not-unfold ()
-  ;; Open question Q-3: theorem values are not unfolded by delta.  This test
-  ;; records current behaviour; it is a completeness limit, not a soundness one.
-  (rejects "(theorem t () (P a0) (pa a0))
+  ;; Q-3 (SPECIFICATION.md §10).  Milestone 1 rejected this input, because
+  ;; the theorem t does not unfold.  Since Milestone 2 it is accepted through
+  ;; proof irrelevance: t and (pa a0) are proofs of the same proposition P a0.
+  (accepts "(theorem t () (P a0) (pa a0))
             (axiom Q () (-> (P a0) Prop)) (axiom q () (Q (pa a0)))
-            (theorem t2 () (Q t) q)" :kernel-rule))
+            (theorem t2 () (Q t) q)")
+  ;; The theorem value still does not unfold: whnf leaves t unchanged.  This
+  ;; is a white-box check, because proof irrelevance hides the behaviour at
+  ;; the verdict level (a theorem has a Prop type, so it is always a proof).
+  (let ((env (fixture-env)))
+    (check-all (decls "(theorem t () (P a0) (pa a0))") :env env)
+    (let ((tc (ex "t")))
+      (check (eq tc (with-checking-context (env '()) (whnf tc)))))))
+
+;;; --- Opaque declarations (SPEC §7.5 D-OPAQUE) ----------------------
+
+(deftest decl-opaque ()
+  (accepts "(opaque c () A a0)")
+  (accepts "(opaque idc (u) (pi ((X (Sort u)) (x X)) X) (fun ((X (Sort u)) (x X)) x))
+            (def useid () A ((const idc 1) A a0))")
+  ;; The value is checked against the type.
+  (rejects "(opaque c () A b0)" :kernel-rule)
+  ;; The type must be a type.
+  (rejects "(opaque c () a0 a0)" :kernel-rule)
+  ;; The type must be well typed, even when it reduces to the value's type:
+  ;; ((fun (x : A) => B) b0) beta-reduces to B, but b0 is not an A.
+  (rejects "(opaque c () ((fun ((x A)) B) b0) b0)" :kernel-rule)
+  ;; The value is closed.
+  (let ((v (check-one (fixture-env) (make-opaque-decl (nm "c") '() (ex "A") (mk-bvar 0)))))
+    (check (eq (verdict-category v) :malformed)))
+  ;; An opaque constant adds no equation.  The type A is not a Prop, so
+  ;; proof irrelevance cannot equate c and a0.
+  (rejects "(opaque c () A a0) (theorem bad () (P c) (pa a0))" :kernel-rule)
+  (let ((env (fixture-env)))
+    (check-all (decls "(opaque c () A a0)") :env env)
+    (let ((cc (ex "c")))
+      (check (eq cc (with-checking-context (env '()) (whnf cc)))))
+    (check (eq (constant-kind (env-lookup env (nm "c"))) :opaque))
+    (check (= 0 (constant-height (env-lookup env (nm "c")))))))
+
+(deftest decl-opaque-axiom-tracking ()
+  ;; The axioms of the value count, as for a definition.
+  (let ((v (last-verdict "(axiom ax () A) (opaque c () A ax)")))
+    (check (eq (verdict-status v) :accepted))
+    (check (member (nm "ax") (verdict-axioms v)))))
+
+;;; --- Reducibility hints (SPEC §7.3) [PERF] ------------------------
+
+(deftest decl-definition-hints ()
+  ;; A hint changes only the unfolding order.  A definition with hint
+  ;; opaque still unfolds.
+  (accepts "(def a1 () A (h a0 a0) (hint opaque))
+            (theorem t () (P a1) (pa (h a0 a0)))")
+  (accepts "(def a1 () A (h a0 a0) (hint abbrev))
+            (def a2 () A a1 (hint regular 7))
+            (theorem t () (P a2) (pa (h a0 a0)))")
+  ;; A hint does not add an equation either.
+  (rejects "(def a1 () A (h a0 a0) (hint abbrev))
+            (theorem bad () (P a1) (pa a0))" :kernel-rule)
+  ;; The hint is recorded; the height is computed by the kernel.
+  (let ((env (fixture-env)))
+    (check-all (decls "(def a1 () A (h a0 a0) (hint regular 99))") :env env)
+    (check (equal (constant-hint (env-lookup env (nm "a1"))) '(:regular 99)))
+    (check (= 1 (constant-height (env-lookup env (nm "a1"))))))
+  ;; A malformed hint is malformed input.
+  (rejects "(def a1 () A a0 (hint sometimes))" :malformed)
+  (rejects "(def a1 () A a0 (hint regular -1))" :malformed)
+  (let ((d (lean4lisp.kernel::%make-declaration :theorem (nm "t") '() (ex "(P a0)")
+                                                (ex "(pa a0)") :abbrev)))
+    (check (eq (verdict-category (check-one (fixture-env) d)) :malformed))))

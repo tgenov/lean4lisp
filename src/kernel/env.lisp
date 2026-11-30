@@ -16,7 +16,7 @@
 (in-package #:lean4lisp.kernel)
 
 (defstruct (constant-info (:constructor %make-constant-info
-                              (name kind level-params type value height axioms))
+                              (name kind level-params type value height hint axioms))
                           (:conc-name constant-) (:copier nil))
   (name nil :type name :read-only t)
   (kind nil :type (member :axiom :definition :theorem :opaque) :read-only t)
@@ -24,6 +24,7 @@
   (type nil :type expr :read-only t)
   (value nil :type (or null expr) :read-only t)  ; NIL for axioms
   (height 0 :type (integer 0) :read-only t)      ; definitional height (delta order)
+  (hint nil :read-only t)                        ; recorded reducibility hint; no rule reads it
   (axioms nil :type list :read-only t))          ; transitive axiom dependencies
 
 (defmethod print-object ((c constant-info) stream)

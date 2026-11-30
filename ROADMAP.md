@@ -10,7 +10,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 |---|---|
 | M0 Specification and architecture | Done (2026-11-30). Documents are kept up to date as work proceeds. |
 | M1 Minimal dependent type theory | Done (2026-11-30). |
-| M2 Lean-compatible logical core | Partial: universe polymorphism and global axioms/definitions/theorems exist. |
+| M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (recorded only), conversion cache, DAG-aware walkers. To do: literals, mdata, dependent generator. |
 | M3 Inductive machinery | Not started. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
@@ -54,13 +54,13 @@ Exit criteria (all pass):
 
 Deliverables:
 
-1. **Proof irrelevance.** Conversion rule C-PI-IRREL, with type inference in `defeq-p` on checked terms only. This flips the test `decl-theorems-do-not-unfold`, which records the M1 behaviour.
-2. **Opaque declarations.** A type with no equation. Decide whether theorems unfold (Q-3), with reference-kernel evidence.
+1. **Proof irrelevance.** (Done.) Conversion rule C-PROOF-IRREL, with type inference in `defeq-p` on checked terms only. This flips the test `decl-theorems-do-not-unfold`, which records the M1 behaviour.
+2. **Opaque declarations.** (Done.) A type with no equation. Decide whether theorems unfold (Q-3), with reference-kernel evidence.
 3. **mdata** stripping (in the reader) and `letE.nondep` ignored.
 4. **Nat literal extension**, enabled only after shape validation of `Nat`, `Nat.zero`, `Nat.succ`, `Bool` and the operations (`add sub mul div mod gcd beq ble land lor xor shiftLeft shiftRight pow log2`). Size guards.
 5. **String literal extension**, using the v4.36.0 representation. Verify it against the prelude source.
 6. **Dependent term generator** for property tests: Pi types, universe-polymorphic constants.
-7. **Defeq and infer caches**, only if profiling shows they are needed, each with a cache-transparency property test (ADR-007).
+7. **Defeq and infer caches** (defeq cache done; no infer cache), only if profiling shows they are needed, each with a cache-transparency property test (ADR-007).
 8. **Generated traceability.** `TRACEABILITY.md` generated from the rule registry; a CI check that it is current.
 
 Exit criteria:
@@ -152,6 +152,6 @@ Risks:
 
 ## Next three tasks
 
-1. **Proof irrelevance (M2.1).** Add C-PI-IRREL with spec text, a `DEFRULE-DOC` entry, unit tests, and an update to `decl-theorems-do-not-unfold`.
-2. **Arena runner (M4.3)**. The NDJSON reader is done. Install Lean v4.36.0, and add a script that runs the arena corpus and reports wrong accepts first.
+1. **Proof irrelevance (M2.1).** Done 2026-12-01 (C-PROOF-IRREL, D-OPAQUE; Q-3 resolved for M2).
+2. **NDJSON 3.1.0 reader (M4.1).** Done 2026-12-01. Next: the arena runner (M4.3) with Lean v4.36.0.
 3. **Dependent term generator (M2.6)**, to extend the generative soundness tests beyond the simply typed fragment.

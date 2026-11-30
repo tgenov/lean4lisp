@@ -1,6 +1,6 @@
 # Lean4Lisp Specification
 
-Status: Milestone 1, 2026-11-30.
+Status: Milestone 2 (kernel part), 2026-12-01.
 
 This document states the logical rules that the checker implements. It also states the rules that the checker does not implement yet. The code cites the section numbers and rule tags of this document. Do not renumber sections. Do not rename tags.
 
@@ -61,8 +61,9 @@ Unsafe and partial declarations are also excluded (§7.8).
 | bvar, fvar, sort, const, app, λ, Π, let | Implemented |
 | Nat and String literals | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
 | Projections | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
-| axiom, definition, theorem | Implemented |
-| opaque, quot, inductive | Not implemented |
+| axiom, definition, theorem, opaque | Implemented (opaque since M2) |
+| Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
+| quot, inductive | Not implemented |
 | Export format reader | Not implemented (Milestone 4) |
 
 An unsupported construct never yields ACCEPTED [ARCH].
@@ -317,7 +318,8 @@ Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUP
 **Delta scope.** R-DELTA applies to definitions only.
 
 - [MATH] Opaque constants never unfold. They add `c : T` but no equation [L4L].
-- [ARCH] Theorems do not unfold in Milestone 1. Unfolding fewer constants is always sound; it can only cause false rejection. The reference kernel may unfold theorems [SRC-K]. This is open question Q-3. Test: `decl-theorems-do-not-unfold`.
+- [ARCH] Theorems do not unfold. Unfolding fewer constants is always sound; it can only cause false rejection. The reference kernel may unfold theorems [SRC-K]. See Q-3 (resolved for M2). Test: `decl-theorems-do-not-unfold`.
+- A reducibility hint never changes the delta scope (§7.3).
 
 **Termination.** [MATH] Reduction does not terminate in general in Lean's type theory (Abel–Coquand; [L4L §3.2]). Every step consumes one unit of fuel. When fuel runs out, the result is RESOURCE-EXHAUSTED (UNKNOWN), never "not equal" (SOUNDNESS.md R-T-1).
 
@@ -353,14 +355,20 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 | C-APP | `f ≡ f'`, `aᵢ ≡ a'ᵢ`  ⟹  `f a₁…aₙ ≡ f' a'₁…a'ₙ` |
 | C-RED | `a ~>* a'`, `b ~>* b'`, `a' ≡ b'`  ⟹  `a ≡ b` |
 | C-ETA | `Γ ⊢ f : Πx:A.B`, `Γ, x:A ⊢ b[x] ≡ f x`  ⟹  `(λx:A.b) ≡ f` |
+| C-PROOF-IRREL | `Γ ⊢ a : T`, `Γ ⊢ T : Prop`, `Γ ⊢ b : T'`, `T ≡ T'`  ⟹  `a ≡ b` [MATH] |
 
 **Algorithm.** `defeq-p` in `src/kernel/defeq.lisp`:
 
 1. Quick checks: C-REFL, C-SORT, binder congruence.
 2. whnf-core both sides. If either side changed, recurse (C-RED).
+2a. C-PROOF-IRREL: infer T for a. If whnf of the type of T is `Sort l` with `l == 0` (equivalence, not syntax: `imax 1 0 == 0`), infer T' for b and return `T ≡ T'`. If the result is NIL, continue with step 3. This order (after whnf-core, before lazy delta) is the reference order [SRC-K]. It affects only cost and completeness.
 3. Lazy delta. If both heads are the same definition, try C-APP with C-CONST first. Otherwise unfold the side with the greater definitional height, or both sides on equal heights [PERF]. The unfolding order affects only performance.
 4. Structural comparison of the weak-head normal forms: sorts, binders, fvars by identity, constants, application spines.
-5. C-ETA in both directions. Precondition: the non-λ side has a Π type. The checker verifies this precondition by inference on an already checked subterm.
+5. C-ETA in both directions. The non-λ side f must have a Π type `Πx:A'.B`. The checker expands f to `λx:A'. f x` and uses binder congruence, so it also checks `A ≡ A'`.
+
+**Inference inside conversion.** C-ETA and C-PROOF-IRREL call `infer-type`. It always checks every premise (there is no infer-only mode), so their typing premises are derived, not assumed. The precondition below is necessary only for completeness. If it is false, `infer-type` signals a rejection, never an acceptance (SOUNDNESS.md R-PI-1).
+
+**Conversion cache [PERF].** `defeq-p` stores T and NIL results for one declaration. The key is the EQ identity of both terms (SOUNDNESS.md R-CACHE-1).
 
 **Precondition [MATH].** Both arguments are well typed in the current context. They are checked terms, or reducts of checked terms.
 
@@ -374,7 +382,6 @@ Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-e
 
 | Rule | Statement | Class |
 |---|---|---|
-| C-PROOF-IRREL | `Γ ⊢ p : Prop`, `Γ ⊢ h : p`, `Γ ⊢ h' : p'`, `p ≡ p'`  ⟹  `h ≡ h'` | [MATH] |
 | C-STRUCT-ETA | `t = c ps fs` is a fully applied constructor of a structure-like S, and `type(s) ≡ type(t)`. Then `proj S i s ≡ fsᵢ` for all i gives `s ≡ t`. Both directions. | [MATH] (outside the published proof, R-META) |
 | C-UNIT-ETA | whnf type of s is an inductive with zero indices and one constructor with zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` | [MATH] |
 | C-NAT-LIT | `natLit 0 ≡ Nat.zero`. `natLit (n+1) ≡ Nat.succ (natLit n)`. | [LEAN] |
@@ -423,7 +430,7 @@ E ⊢ (def c.{us} : T := v) ok
 The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 
 - [ARCH] The checker computes the definitional height itself: 1 + the maximum height of the definitions in v.
-- [PERF] The exported `hints` field affects only unfolding order. The checker does not need it for soundness.
+- [PERF] Reducibility hint: `:opaque`, `:abbrev` or `(:regular n)` (`make-definition-decl … :hint`, surface `(hint …)`). The kernel validates the shape. A bad shape, or a hint on a declaration that is not a definition, is MALFORMED. The kernel records the hint in the constant. No rule reads it: the computed height sets the unfolding order. **Decision:** a definition with hint `:opaque` is still a definition, and it still unfolds. In Lean this hint only makes lazy delta unfold the definition last [BOOK *lazy delta*]. It is not an opaque declaration. Test: `decl-definition-hints`.
 
 ### §7.4 Theorem — D-THM
 
@@ -439,9 +446,15 @@ E ⊢ (theorem c.{us} : T := v) ok
 
 Test: `decl-theorem-must-be-prop`.
 
-### §7.5 Opaque (future)
+### §7.5 Opaque — D-OPAQUE
 
-As D-DEF, but no equation is added. An opaque constant never unfolds [MATH; L4L].
+```
+us; · ⊢ T : Sort u     us; · ⊢ v : T
+────────────────────────────────────
+E ⊢ (opaque c.{us} : T := v) ok
+```
+
+As D-DEF, but no equation is added. An opaque constant never unfolds [MATH; L4L]. Its axiom set includes the axioms of v. Surface syntax: `(opaque c (u…) T v)`. Test: `decl-opaque`.
 
 ### §7.6 Quotient (future)
 
@@ -487,6 +500,7 @@ One record is one mutual group. These are checked [MATH; BOOK *Secret Life of In
 
 - A declaration marked unsafe or partial gets UNKNOWN (declined), never ACCEPTED.
 - A safe declaration that references one gets UNKNOWN (dependency).
+- The kernel `DECL` has no unsafe or partial flag, and the kernel has no relaxed check. The shell must never pass an unsafe or partial declaration to the kernel. The shell gives such a declaration the verdict UNKNOWN itself.
 
 [L4L §5] lists the checks that the reference kernel disables for these declarations.
 
@@ -662,7 +676,7 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 
 **Q-2. Theorem type must be Prop.** CLOSED 2026-12-01. The Arena tutorial requires it (`bad_decl nonPropThm`). Test: `decl-theorem-must-be-prop`.
 
-**Q-3. Theorem unfolding.** Does the reference kernel delta-unfold theorem values? Milestone 1 does not, which is sound. Proof irrelevance (C-PROOF-IRREL) makes most cases moot, because theorem types are propositions.
+**Q-3. Theorem unfolding.** RESOLVED for M2, 2026-12-01. The reference kernel probably unfolds theorems with the lowest priority [SRC-K]. We do not unfold them. Reason: the type of a theorem is a proposition. So the theorem, applied to any arguments, is always a proof, and C-PROOF-IRREL makes it equal to every other proof of the same proposition. A theorem value is never a type, so `ensure-sort` and `ensure-pi` never need it. The M2 fragment has no iota and no projections, so no position needs a proof to reduce. Thus, not unfolding loses no derivation. **Revisit in M3:** iota on a recursor whose major premise is a proof (for example `Acc.rec`) needs that proof to reduce to a constructor. Test: `decl-theorems-do-not-unfold` (accepted through proof irrelevance, plus a white-box check that whnf leaves t unchanged).
 
 **Q-4. Nat extension operations.** The list of 15 operations, the `pow` guard (exponent ≤ 2²⁴?) and the exact `shiftLeft` guard are [SRC-K]. The book lists only add, sub, mul, pow, div, mod, beq and ble.
 
