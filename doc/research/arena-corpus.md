@@ -333,6 +333,48 @@ First failures (`Init.Data.Nat.Gcd`; all depth limit in conversion, INFER-APP): 
 
 This is the path to Mathlib: the next blocker is the conversion strategy on well-founded recursion and the depth of `defeq-p`, not a missing kernel feature.
 
+## Performance stage (2026-12-01, ARCHITECTURE.md ADR-017 to ADR-021)
+
+CAUTION: the laptop was shared with other heavy jobs during this stage (load average 12 to 28 on 8 cores). Wall times and arena timeouts are noisy. CPU times (user + sys of the supervised run) are better for comparison. Only the verdicts are firm.
+
+### Real modules
+
+| Module | Before (verdict, time) | After (verdict) | After, time |
+|---|---|---|---|
+| `Init.Prelude` | ACCEPTED, 6.2 s user | ACCEPTED (1840) | 1.9 s wall unloaded; 0.4 s user + 1.2 s sys loaded |
+| `Init.Core` | ACCEPTED, 9.8 s user (7.6 s wall) | ACCEPTED (3480) | 1.8 s wall unloaded (0.8 s user + 0.7 s sys) |
+| `Init.Data.Nat.Gcd` | UNKNOWN: 7 resource declines, 121 dependencies; 22.3 s user | **ACCEPTED (7630)** | 3.9 s wall unloaded (2.2 s user + 1.2 s sys) |
+| `Init`, `--nat-extension assume` | not finished after 80 min | UNKNOWN: 58526 ACCEPTED, 5 resource, 16 dependency, 0 REJECTED | 3701 s wall loaded (447 s user + 669 s sys), 2.46 GB RSS |
+| `Init`, mode `validated` (default) | not finished after 80 min | INIT_VALIDATED_VERDICT | INIT_VALIDATED_TIME |
+
+leanchecker: `Init` 118 s, 572 MB. Our `Init` CPU time is about 9.5 times leanchecker's (assume mode), most of it system time in the garbage collector (page zeroing).
+
+The 5 resource declines of `Init` (mode `assume`) are `Int16/32/64.instRxcHasSize_eq` and `Int32/64.instRxiHasSize_eq` (`Init.Data.Range.Polymorphic.SInt`): depth limit or fuel while they compute with signed 16-, 32- and 64-bit bounds. In mode `validated`, more declarations decline: `Nat.div`, `Nat.mod`, `Nat.land`, `Nat.shiftRight` and `Nat.gcd` are not validated (NATOP-VALID), so they unfold on numerals up to 2^64 (for example `ByteArray.utf8DecodeChar?` proofs, `UInt*`/`Int*` lemmas).
+
+Transparency on real input (verdict lines compared; resource messages ignored): `Init.Prelude`, `Init.Core` and `Init.Data.Nat.Gcd` give identical verdicts with `--no-infer-cache --no-whnf-cache --no-hints` and without them.
+
+### Arena
+
+Command: `python3 -I scripts/run-arena.py --corpus …/corpus/arena --timeout 120 --jobs 2 --skip perf/magma --quiet`, then `perf/magma` with `--jobs 1`.
+
+| Run | WRONG ACCEPT | correct accept | correct reject | declined | timeout | magma (4) |
+|---|---:|---:|---:|---:|---:|---|
+| Before (M3 stage 5) | 0 | 119 | 90 | 21 | 4 | skipped |
+| After, load about 8 to 15 | 0 | 122 | 92 | 11 | 9 | 1 accept, 3 timeout |
+| After, final binary, load about 25 | 0 | 121 | 93 | 5 | 15 | 4 timeout |
+
+The two "after" runs use the same kernel except the reduction-cache policy (a fixed cap, then memory pressure, ADR-020). The differences between them are load: tests near the 120 s limit move between correct, declined and timeout. New decisions compared with "before": `perf/church-numerals`, `perf/app-lam` (in one run), `perf/discarded-argument`, `perf/proj-lazy-struct`, `perf/let-fold` (in one run, before ADR-022 was reverted it passed in 0.04 s), `perf/refute-cheap-last` (correct reject), `perf/magma-list-pair-n7`. `bugs/open-term-cache-context`, `pi-closure-context` and `closure-level-subst` stay correct rejects with the new caches. `perf/gf3-matrix-product` and `perf/app-lam` stop with "heap limit reached" (UNKNOWN) instead of a fatal heap exhaustion.
+
+Remaining declines and timeouts (all resource limits): Omega preludes (`ite-taken-branch*`, `short-circuit-and*`, `loop-unfolded-once*`), `unfold-before-literal*` (the reference kernel also evaluates `slowA`; it needs 20 s and 1.4 GB), `proj-applied-struct*`, `discarded-argument-match`, `shared-subterm`, `fueled-chain`, `grind-*`, `gf3-matrix-product`, `bugs/nat-shift-huge` (mode `validated`: `Nat.shiftRight` on 2^64 unfolds), the `magma` tests (memory).
+
+### Profile (sb-sprof, `Init.Data.Nat.Gcd`)
+
+Before the stage, the top items were: garbage collection (`__bzero`, `__ulock_wait2`, about 40 %; 10 s of GC in 15 s of checking with SBCL's default nursery), `expr-instantiate-levels` in INFER-CONST (29 %), `instantiate` (22 %), `%fold-expr` (constant scans, 8 %), hash-table allocation for the memo tables. On `perf/discarded-argument`: `%assoc-eq` in the conversion cache (51 %), then `expr-equal` on long numerals (38 %). After the stage the checking time of `Init.Data.Nat.Gcd` in the development image went from 17.9 s to 2.3 s.
+
+### Std and Mathlib
+
+Not done in this stage. Plan: `leanexport Std > corpus/modules/Std.ndjson` with the v4.36.0 toolchain (Std is in the toolchain, 584 MB in the arena); run it the same way as `Init`. A Mathlib module needs a Lake project that pins Mathlib to a commit for Lean v4.36.0, `lake exe cache get`, then `lake env leanexport Mathlib.X.Y`. The current CPU time per declaration (about 19 ms on `Init`, dominated by GC system time) makes Mathlib-size inputs impractical before hash-consing (ADR-010) and GC work.
+
 ## Our checker before the NDJSON reader (historical)
 
 `./build/lean4lisp check --format ndjson -` does not yet read NDJSON. The current CLI does not know `--format ndjson`. It prints the usage text and gives exit 4 (UNKNOWN, input). Thus the harness gives:

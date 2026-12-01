@@ -133,6 +133,18 @@ ceiling."
             *heap-ceiling* (min cap (+ (or *heap-live* 0) growth))
             *heap-soft-ceiling* (min cap (+ (or *heap-live* 0) (floor growth 2)))))))
 
+(defun %confirm-heap-exceeded ()
+  "The after-GC hook found the heap above the ceiling, but a young
+collection leaves garbage in the older generations.  Collect everything; if
+the live heap is still above the ceiling, signal RESOURCE-EXHAUSTED.  The
+ceiling is well below the heap size, so the full collection has room."
+  (sb-ext:gc :full t)
+  (let ((used (sb-kernel:dynamic-usage)))
+    (setf *heap-live* used)
+    (when (and *heap-ceiling* (> used *heap-ceiling*))
+      (error 'resource-exhausted :rule (first *current-rules*)
+                                 :message "heap limit reached"))))
+
 (declaim (inline tick))
 (defun tick ()
   (let ((f (decf *fuel*)))
@@ -141,8 +153,7 @@ ceiling."
                                  :message "reduction fuel exhausted"))
     (when *heap-exceeded*
       (setf *heap-exceeded* nil)
-      (error 'resource-exhausted :rule (first *current-rules*)
-                                 :message "heap limit reached"))))
+      (%confirm-heap-exceeded))))
 
 (defrule-doc beta :kind :reduction
   :judgment "(λx:A. b) a  ~>  b[a/x]" :spec "SPEC §5.1 R-BETA")
@@ -351,6 +362,17 @@ application is first put in whnf-core (a nested call)."
     (fvar (and (fvar-value e) (with-rule (zeta-fvar) (fvar-value e))))
     (t nil)))
 
+(defun %empty-caches ()
+  "Empty the reduction, inference and conversion caches of the current
+declaration (memory pressure, ADR-021).  An empty cache gives the same
+results as a full one (R-CACHE-1..3)."
+  (setf *heap-pressure* nil)
+  (when *whnf-cache*
+    (clrhash (second *whnf-cache*))
+    (clrhash (third *whnf-cache*)))
+  (when *infer-cache* (clrhash (cdr *infer-cache*)))
+  (when *defeq-cache* (clrhash *defeq-cache*)))
+
 (defmacro %with-reduction-cache ((accessor e) &body body)
   "Return the stored result for E in the table (ACCESSOR *WHNF-CACHE*), or
 evaluate BODY and store its value.  [PERF] (ARCHITECTURE.md ADR-020,
@@ -370,13 +392,11 @@ not change during a check.  Only a normal return is stored."
                    ,val
                    (let ((,val (progn ,@body)))
                      ;; [PERF] Under memory pressure (half of the heap budget
-                     ;; of the declaration, ADR-021) both tables are emptied:
-                     ;; they hold every reduced term alive.  Forgetting
-                     ;; entries cannot change a result.
+                     ;; of the declaration, ADR-021) the caches of the
+                     ;; declaration are emptied: they hold every reduced term
+                     ;; alive.  Forgetting entries cannot change a result.
                      (when *heap-pressure*
-                       (setf *heap-pressure* nil)
-                       (clrhash (second ,cache))
-                       (clrhash (third ,cache)))
+                       (%empty-caches))
                      (setf (gethash ,e ,table) ,val)))))
            (progn ,@body)))))
 

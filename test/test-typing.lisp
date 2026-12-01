@@ -269,7 +269,8 @@
   ;; clears the flag.
   (let ((env (church-env)))
     (with-checking-context (env (quote ()))
-      (let ((*heap-limit* (list 1 1)) (*heap-ceiling* 1) (lean4lisp.kernel::*heap-exceeded* nil))
+      (let ((*heap-limit* (list 1 1)) (*heap-ceiling* 1) (lean4lisp.kernel::*heap-exceeded* nil)
+            (lean4lisp.kernel::*heap-live* nil))
         (note-heap-after-gc)
         (check lean4lisp.kernel::*heap-exceeded*)
         (check (eq :exhausted
@@ -290,3 +291,14 @@
           (check (<= (hash-table-count (third *whnf-cache*)) 2))
           (check (expr-equal r1 (whnf (ex "(add two two)"))))
           (check (expr-p r2)))))))
+
+(deftest heap-limit-confirmed-by-full-collection ()
+  ;; ADR-021: a flag from the after-GC hook is checked again after a full
+  ;; collection; with the live heap below the ceiling, the check continues.
+  (let ((env (church-env)))
+    (with-checking-context (env (quote ()))
+      (let ((*heap-ceiling* most-positive-fixnum) (lean4lisp.kernel::*heap-exceeded* t)
+            (lean4lisp.kernel::*heap-live* nil))
+        (check (defeq-p (ex "(add two two)") (ex "(add two two)")))
+        (check (eq t (defeq-p (ex "(add (add two two) two)") (ex "(add two (add two two))"))))
+        (check (null lean4lisp.kernel::*heap-exceeded*))))))
