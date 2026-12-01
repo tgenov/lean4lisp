@@ -30,6 +30,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `iota-eta` | SPEC §5.1 R-IOTA-ETA | I.rec … m …: m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)   if I is structure-like, whnf(type(m)) = I.{ls} ps, I.{ls} ps is not a proposition, m is not a constructor application | `src/kernel/reduce.lisp` |
 | `iota-k` | SPEC §5.1 R-IOTA-K | K-like I.rec: m ~> c.{ls'} ps'   if whnf(type(m)) = I.{ls'} ps' is  and  type(c.{ls'} ps') ≡ type(m) | `src/kernel/reduce.lisp` |
 | `proj-reduce` | SPEC §5.1 R-PROJ | proj S i e  ~>  bᵢ   if whnf(e) = c ps b₀ … bₙ₋₁ with c the constructor of S | `src/kernel/reduce.lisp` |
+| `quot-reduce` | SPEC §5.1 R-QUOT | Quot.lift α r β f h (Quot.mk α' r' a) extra ~> f a extra;   Quot.ind α r β h (Quot.mk α' r' a) extra ~> h a extra | `src/kernel/reduce.lisp` |
 | `zeta` | SPEC §5.1 R-ZETA | let x:A := v; b  ~>  b[v/x] | `src/kernel/reduce.lisp` |
 | `zeta-fvar` | SPEC §5.1 R-ZETA-FVAR | x  ~>  v   if (x : A := v) ∈ Γ | `src/kernel/reduce.lisp` |
 
@@ -73,4 +74,5 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `ind-result` | SPEC §7.7 I-RESULT | R = I_k.{us} ps idx  (syntactic),  no I_j occurs in idx | `src/kernel/inductive.lisp` |
 | `ind-type` | SPEC §7.7 I-TYPE | us; · ⊢ T_j : Sort s,  T_j ~>* Π (ps : P) (is : X_j), Sort ℓ_j,  \|ps\| = p | `src/kernel/inductive.lisp` |
 | `ind-univ` | SPEC §7.7 I-UNIV | Fᵢ : Sort sᵢ  ⟹  sᵢ ≤ ℓ  or  ℓ == 0 | `src/kernel/inductive.lisp` |
+| `quot-init` | SPEC §7.6 Q-INIT | Eq, Eq.refl have their fixed shape;  name and kind agree;  T = the fixed type of the kind;  us; · ⊢ T : Sort s | `src/kernel/quot.lisp` |
 

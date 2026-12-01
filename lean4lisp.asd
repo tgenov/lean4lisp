@@ -34,6 +34,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "infer")
                (:file "decl")
                (:file "inductive")
+               (:file "quot")
                (:file "input")))
 
 (defsystem "lean4lisp"
@@ -70,6 +71,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-export")
                (:file "test-inductive")
                (:file "test-structure")
+               (:file "test-quot")
                (:file "test-properties")
                (:file "test-tcb"))
   :perform (test-op (o c)

@@ -10,6 +10,7 @@
 ;;;;   iota-k      K-like I.rec on a major premise whose type fixes c ps
 ;;;;   iota-eta    structure eta on the major premise of a structure recursor
 ;;;;   proj        proj S i (c ps bs) ~> b_i                (SPEC §5.1 R-PROJ)
+;;;;   quot        Quot.lift/Quot.ind on Quot.mk            (SPEC §5.1 R-QUOT)
 ;;;; WHNF-CORE applies beta, zeta and iota at the head.  Iota reduces the major
 ;;;; premise with WHNF (so with delta), as the reference kernel does.  WHNF
 ;;;; adds delta at the head.
@@ -172,6 +173,29 @@ structure-like I.{ls} ps and not a proposition, return its eta expansion.
               (tick)
               (nth (+ p (proj-index e)) args))))))))
 
+(defrule-doc quot-reduce :kind :reduction
+  :judgment "Quot.lift α r β f h (Quot.mk α' r' a) extra ~> f a extra;   Quot.ind α r β h (Quot.mk α' r' a) extra ~> h a extra"
+  :spec "SPEC §5.1 R-QUOT")
+
+(defun quot-reduce (e)
+  "R-QUOT.  E is an application whose head is a constant.  Return the
+reduct, or NIL.  Only the quotient constants that quot.lisp added (kind
+:QUOT) take part."
+  (let* ((h (get-app-fn e))
+         (info (env-lookup *env* (const-name h))))
+    (when (and info (eq (constant-kind info) :quot) (member (constant-extra info) '(:lift :ind)))
+      (let ((args (get-app-args e))
+            (mk-pos (if (eq (constant-extra info) :lift) 5 4)))
+        (when (> (length args) mk-pos)
+          (with-rule (quot-reduce)
+            (let* ((mk (whnf (nth mk-pos args)))
+                   (mh (get-app-fn mk))
+                   (minfo (and (const-p mh) (env-lookup *env* (const-name mh)))))
+              (when (and minfo (eq (constant-kind minfo) :quot) (eq (constant-extra minfo) :ctor)
+                         (= (length (get-app-args mk)) 3))
+                (tick)
+                (apply #'mk-app* (mk-app (nth 3 args) (app-arg mk)) (nthcdr (1+ mk-pos) args))))))))))
+
 (defun iota-reduce (e)
   "R-IOTA.  E is an application whose head is a constant.  Return the
 reduct, or NIL if no iota step applies."
@@ -228,7 +252,7 @@ reduct, or NIL if no iota step applies."
                    ;; The head reduced (let, local, projection): continue
                    ;; with the new head.
                    (whnf-core (apply #'mk-app* f (get-app-args e)))
-                   (let ((r (and (const-p f) (iota-reduce e))))
+                   (let ((r (and (const-p f) (or (iota-reduce e) (quot-reduce e)))))
                      (if r (whnf-core r) e))))))
     (proj (let ((r (proj-reduce e)))
             (if r (whnf-core r) e)))

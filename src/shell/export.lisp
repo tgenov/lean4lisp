@@ -64,8 +64,8 @@
 ;;;;   M-4  axiom (isUnsafe false), def (safety safe), thm and opaque
 ;;;;        (isUnsafe false) become kernel declarations.  hints and all are
 ;;;;        dropped.
-;;;;   M-5  axiom or opaque with isUnsafe true, def with safety unsafe or
-;;;;        partial, and quot become a PENDING-ITEM.  So does an inductive
+;;;;   M-5  axiom or opaque with isUnsafe true, and def with safety unsafe or
+;;;;        partial, become a PENDING-ITEM.  So does an inductive
 ;;;;        record with an unsafe type, ctor or rec, or with no types.  A
 ;;;;        pending item names every constant that the record declares (for
 ;;;;        inductive: types, ctors, recs, and the ctors and all lists of each
@@ -77,6 +77,9 @@
 ;;;;        Every field of every type, ctor and rec record is passed to the
 ;;;;        kernel as a claim, which the kernel compares with the derived data
 ;;;;        (SPECIFICATION.md §7.7 I-EXPORT).
+;;;;   M-7  A quot record becomes a kernel QUOT-DECL (name, levelParams, type,
+;;;;        kind).  The kernel compares it with the fixed quotient types
+;;;;        (SPECIFICATION.md §7.6 Q-INIT).
 
 (in-package #:lean4lisp)
 
@@ -322,8 +325,9 @@ other key and its value."
            (%pending :opaque (list (getf r :name))
                      "unsafe/partial declarations are outside proof checking" r))))
     ((string= kind "quot")
+     ;; M-7: the kernel compares the record with the fixed quotient types.
      (let ((r (%record v +quot-spec+ kind)))
-       (%pending :quot (list (getf r :name)) "quotient declarations are not supported yet" r)))
+       (make-quot-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :kind))))
     ((string= kind "inductive")
      (%inductive-item (%record v +inductive-spec+ kind)))
     (t (%bad "unknown record kind ~S" kind))))

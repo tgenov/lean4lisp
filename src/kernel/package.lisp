@@ -76,5 +76,8 @@
    #:inductive-decl-level-params #:inductive-decl-num-params #:inductive-decl-claims
    #:make-inductive-claims #:make-type-claim #:make-ctor-claim #:make-rec-claim
    #:check-inductive #:add-inductive #:recursor-name
+   ;; quotients
+   #:quot-decl #:quot-decl-p #:make-quot-decl #:quot-decl-name #:quot-decl-kind
+   #:check-quot #:add-quot #:quot-fixed-type
    ;; input items
    #:input-item-p #:input-name #:input-names #:input-constants #:add-input))

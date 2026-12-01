@@ -19,8 +19,6 @@
 {"inductive":{"types":[{"name":1,"levelParams":[],"type":0,"numParams":0,"numIndices":0,"all":[1],"ctors":[2],"numNested":0,"isRec":false,"isReflexive":false,"isUnsafe":true}],"ctors":[{"name":2,"levelParams":[],"type":1,"induct":1,"cidx":0,"numParams":0,"numFields":0,"isUnsafe":false}],"recs":[{"name":3,"levelParams":[10],"type":5,"all":[1],"numParams":0,"numIndices":0,"numMotives":1,"numMinors":1,"rules":[{"ctor":2,"nfields":0,"rhs":4}],"k":true,"isUnsafe":false}]}}
 {"ie":6,"const":{"name":2,"us":[]}}
 {"thm":{"name":4,"levelParams":[],"type":1,"value":6,"all":[4]}}
-{"quot":{"name":5,"levelParams":[10],"type":2,"kind":"type"}}
-{"ie":7,"const":{"name":5,"us":[0]}}
 {"opaque":{"name":6,"levelParams":[],"type":0,"value":1,"isUnsafe":false,"all":[6]}}
 {"ie":8,"const":{"name":6,"us":[]}}
 {"axiom":{"name":7,"levelParams":[],"type":8,"isUnsafe":false}}

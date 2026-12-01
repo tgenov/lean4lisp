@@ -252,6 +252,7 @@ make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 -
 | M3 stage 1: inductive declarations, generated recursors, I-EXPORT | 0 | 73 | 81 | 44 | 36 | 0 | 0 |
 | M3 stage 2: R-IOTA, R-IOTA-K, theorems unfold (Q-3), safe `opaque` records | 0 | 85 | 63 | 3 | 83 | 0 | 0 |
 | M3 stage 3: T-PROJ, R-PROJ, C-PROJ, C-ETA-STRUCT, C-UNIT, R-IOTA-ETA | 0 | 96 | 76 | 0 | 62 | 0 | 0 |
+| M3 stage 4: quotients (Q-INIT, R-QUOT) | 0 | 102 | 77 | 0 | 55 | 0 | 0 |
 
 Notes on stage 1:
 
@@ -269,6 +270,11 @@ Notes on stage 3:
 
 - No wrong reject remains.
 - Declines (62): 39 reach a Nat literal first (milestone M2-LIT), 7 a `quot` record (stage 4), 4 a nested inductive (stage 5), 5 fuel exhaustion (perf tests: `church-numerals`, `discarded-argument`, `discarded-argument-match`, `refute-cheap-last`, `shared-subterm`), 2 unsafe or partial declarations, and 5 only dependencies of these.
+
+Notes on stage 4:
+
+- `tutorial/126` … `131` are accepted; `bugs/quot-bad-type` is rejected by Q-INIT.
+- Declines (55): Nat literals 39 (the largest group; milestone M2-LIT), nested inductives 4, fuel exhaustion 5, unsafe or partial 2 (`140_falseFromUnsafe`, `141_falseFromPartial`; the reference kernel rejects them, see below), dependencies only 5.
 
 ## Our checker before the NDJSON reader (historical)
 

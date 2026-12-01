@@ -193,7 +193,7 @@
     ;; declaration (M-4); its value uses the pending MyTrue.
     (check (equal (verdict-summary vs)
                   '(("MyTrue" :unknown :unsupported) ("t" :unknown :dependency)
-                    ("Quot" :unknown :unsupported) ("O" :unknown :dependency)
+                    ("O" :unknown :dependency)
                     ("s" :unknown :dependency) ("free" :accepted :ok)))
            "~S" (verdict-summary vs))
     (check (eq (aggregate-status vs) :unknown)))

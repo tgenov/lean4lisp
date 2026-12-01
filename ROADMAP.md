@@ -11,7 +11,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M0 Specification and architecture | Done (2026-11-30). Documents are kept up to date as work proceeds. |
 | M1 Minimal dependent type theory | Done (2026-11-30). |
 | M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (recorded only), conversion cache, DAG-aware walkers. To do: literals, mdata, dependent generator. |
-| M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Next: projections and eta (stage 3), quotients (stage 4), nested (stage 5). |
+| M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Open: nested inductives (stage 5, UNKNOWN until then). |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
 
@@ -84,7 +84,7 @@ Status, per stage (design: `doc/design/inductive.md`; arena numbers: `doc/resear
 | 1 | Checks I-FRESH … I-RESULT, I-ELIM, I-K, I-REC (mutual and reflexive), I-EXPORT; export reader M-6; surface syntax | Done 2026-12-01 |
 | 2 | R-IOTA, R-IOTA-K, Q-3 revisit (theorems unfold) | Done 2026-12-01 |
 | 3 | T-PROJ, R-PROJ, C-PROJ, structure eta (C-ETA-STRUCT, R-IOTA-ETA), unit eta (C-UNIT) | Done 2026-12-01 |
-| 4 | Quotients | To do |
+| 4 | Quotients (Q-INIT, R-QUOT) | Done 2026-12-01 |
 | 5 | Nested inductives | To do (UNKNOWN until then) |
 
 Deliverables:

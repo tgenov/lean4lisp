@@ -65,7 +65,7 @@ Unsafe and partial declarations are also excluded (§7.8).
 | Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
 | inductive (non-nested) with generated recursors | Implemented (M3, §7.7) |
 | nested inductive | UNSUPPORTED (I-NESTED). Verdict UNKNOWN. |
-| quot | Not implemented |
+| quot | Implemented (M3, §7.6) |
 | Export format reader | Implemented (§8) |
 
 An unsupported construct never yields ACCEPTED [ARCH].
@@ -329,10 +329,11 @@ Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 | R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
 | R-IOTA-ETA | for `I.rec` with I structure-like: `m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)` before R-IOTA | m is not a constructor application, `whnf(type(m)) = I.{ls} ps`, and `I.{ls} ps` is not a proposition (the conservative test of §4.9 step 5) [MATH; R-META] |
 | R-PROJ | `proj S i e  ~>  bᵢ` | `whnf(e) = c ps b₀ … bₙ₋₁`, c is the constructor of S, fully applied |
+| R-QUOT | `Quot.lift α r β f h q extra  ~>  f a extra` and `Quot.ind α r β h q extra  ~>  h a extra` | the head is a constant of kind `:quot` (§7.6), and `whnf(q) = Quot.mk α' r' a` with exactly 3 arguments |
 
 [MATH] Each rule preserves typing. Subject reduction holds for beta, zeta and delta under the paper's typing judgment [L4L]. Test: `prop-type-preservation-under-whnf`.
 
-`whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR and R-IOTA (with R-IOTA-K) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
+`whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-QUOT and R-IOTA (with R-IOTA-K and R-IOTA-ETA) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
 
 **Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise (`natLit`, `strLit`) needs the literal extension: the kernel signals UNSUPPORTED (milestone M2-LIT). Structure eta on the major premise (R-IOTA-ETA) applies only to structure-like types that are not propositions (R-PROP-1; arena `075_typeSingletonRecReduction`, `125_accRecNoEta`).
 
@@ -354,7 +355,6 @@ These are not implemented. Each is listed with its source.
 | Rule | Description | Source |
 |---|---|---|
 | R-IOTA (literal major) | A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. Now UNSUPPORTED. | [BOOK *Reduction*] |
-| R-QUOT | `Quot.lift f h q ~> f a` and `Quot.ind h q ~> h a`, when `whnf q = Quot.mk r a`. Extra arguments are reapplied. | [BOOK] |
 | R-NAT | `natLit` arithmetic on literal arguments (§6.2). | [LEAN] |
 | R-STR | `strLit s` expands to `String.mk` of a `List Char` (representation: Q-5). | [LEAN] |
 
@@ -478,24 +478,33 @@ E ⊢ (opaque c.{us} : T := v) ok
 
 As D-DEF, but no equation is added. An opaque constant never unfolds [MATH; L4L]. Its axiom set includes the axioms of v. Surface syntax: `(opaque c (u…) T v)`. Test: `decl-opaque`.
 
-### §7.6 Quotient (future)
+### §7.6 Quotient — Q-INIT
 
-The kernel generates the quotient constants; it does not accept them from input [EXT].
+The kernel does not trust a quotient declaration from the input [EXT]. Implementation: `src/kernel/quot.lisp`. Each export `quot` record becomes a quotient declaration `(c, us, T, kind)` (§8.3, M-7).
 
-Prerequisite: `Eq.{u} : {α : Sort u} → α → α → Prop` and `Eq.refl` exist with this exact shape.
-
-Fixed types:
+Fixed types (binder names and binder info have no meaning):
 
 ```
-Quot.{u}      : {α : Sort u} → (α → α → Prop) → Sort u
-Quot.mk.{u}   : {α : Sort u} → (r : α → α → Prop) → α → Quot r
+Quot.{u}        : {α : Sort u} → (r : α → α → Prop) → Sort u
+Quot.mk.{u}     : {α : Sort u} → (r : α → α → Prop) → α → Quot r
 Quot.lift.{u,v} : {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β)
-                  → (∀ a b, r a b → f a = f b) → Quot r → β
-Quot.ind.{u}  : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop}
+                  → (∀ a b, r a b → Eq (f a) (f b)) → Quot r → β
+Quot.ind.{u}    : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop}
                   → (∀ a, β (Quot.mk r a)) → ∀ q, β q
 ```
 
-The checker compares each exported `quot` record with these types and rejects a mismatch (arena test `quot-bad-type`). `Quot.sound` is an ordinary axiom.
+**Q-INIT** [MATH]. A quotient declaration is valid iff all of these hold:
+
+- D-FRESH: c is not in E.
+- c is the fixed name of its kind: `type` ↦ `Quot`, `ctor` ↦ `Quot.mk`, `lift` ↦ `Quot.lift`, `ind` ↦ `Quot.ind`.
+- us has one name (two for `lift`), pairwise distinct.
+- `Eq` and `Eq.refl` are in E with this exact shape: `Eq.{w} : Π (α : Sort w) (a b : α), Prop` is an inductive type with 2 parameters, 1 index and the one constructor `Eq.refl.{w} : Π (α : Sort w) (a : α), Eq α a a`. The type of `Quot.lift` uses Eq.
+- T is syntactically equal (`expr-equal`) to the fixed type of the kind, written with the names us (arena `bugs/quot-bad-type`).
+- `us; · ⊢ T : Sort s`. This checks that the constants used by T exist, so `Quot` comes before `Quot.mk`, and so on.
+
+The constant enters E with kind `:quot`. It never unfolds. `Quot.sound` is an ordinary axiom of the library. R-QUOT (§5.1) fires only on constants of kind `:quot`.
+
+Tests: `quot-*` in `test/test-quot.lisp`.
 
 ### §7.7 Inductive types
 
@@ -605,7 +614,7 @@ Declarations:
 | `inductive` with an unsafe type, ctor or rec, or with no types | pending item: UNKNOWN [unsupported] |
 | `opaque`, `isUnsafe` false | kernel opaque declaration (§7.5). `all` is ignored. |
 | `opaque` with `isUnsafe` true | pending item: UNKNOWN [unsupported] (§7.8) |
-| `quot` | pending item: UNKNOWN [unsupported] |
+| `quot` | kernel quotient declaration (§7.6, M-7) |
 
 A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The same set of names is marked failed when a kernel inductive declaration is not accepted (V-5).
 
