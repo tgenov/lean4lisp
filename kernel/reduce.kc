@@ -4,73 +4,345 @@
 ;   R-BETA       (λx:A. b) a          ~>  b[a/x]
 ;   R-ZETA       let x:A := v; b      ~>  b[v/x]
 ;   R-ZETA-FVAR  x                    ~>  v        if (x : A := v) ∈ Γ
+;   R-PROJ       proj S i (c ps bs)   ~>  b_i      c the constructor of S
+;   R-IOTA       I.rec … (c ps bs) …  ~>  rhs_c …  (with R-IOTA-K and
+;                                                   R-IOTA-ETA on the major)
+;   R-QUOT       Quot.lift/Quot.ind on Quot.mk
 ;   R-DELTA      c.{ls} a1 … an       ~>  v[ls/us] a1 … an
-;                                          if (def c.{us} : T := v) ∈ E
-; head-step implements the first three, under the head of an application
-; spine.  whnf-core iterates head-step.  whnf adds R-DELTA.
+;                                          if (def c.{us} : T := v) ∈ E or
+;                                          (theorem c.{us} : T := v) ∈ E
+; head-step applies one of the first six at the head of an application
+; spine.  whnf-core iterates head-step.  whnf adds R-DELTA.  R-PROJ, R-IOTA
+; and R-QUOT reduce their major premise with whnf (so with delta), as the
+; reference kernel does.
 ;
 ; Termination is not guaranteed in Lean's type theory (SOUNDNESS.md R-T-1).
 ; KC fuel bounds every run: when it runs out the result is OutOfFuel
 ; (verdict UNKNOWN [resource]), never "not equal" (calculus.md §4).
 
 ;; CONTRACT  head-step
-;;   pre:  s a scope; e satisfies ENC-2 and ENC-3 in s
-;;   post: (Some e') with e ~> e' by one of R-BETA, R-ZETA, R-ZETA-FVAR at
-;;         the head (inside the function part of an application spine);
+;;   pre:  s a scope; e satisfies ENC-2 and ENC-3 in s and is well typed
+;;         (needed by R-IOTA-K and R-IOTA-ETA only for completeness: they
+;;         call infer, which checks fully)
+;;   post: (Some e') with e ~> e' by one of R-BETA, R-ZETA, R-ZETA-FVAR,
+;;         R-PROJ, R-IOTA, R-QUOT at the head of the application spine of e;
 ;;         (None) if no such step applies.  e' satisfies ENC-2 and ENC-3.
-;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR (O-RED-1)
-;;   uses: instantiate, scope-local
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT (O-RED-1)
+;;   uses: app-head, app-args, apply-args, instantiate, scope-local,
+;;         proj-step, const-step
 (define (head-step s e)
-  (match e
-    ((App f a)
-     (match f
-       ((Lam d b) (Some (instantiate b a)))                    ; R-BETA
-       (_ (match (head-step s f)                               ; reduce the head
-            ((Some g) (Some (App g a)))
-            ((None) (None))))))
-    ((Let t v b) (Some (instantiate b v)))                     ; R-ZETA
-    ((FVar k) (match (scope-local s k)
-                ((LocalDef t v) (Some v))                      ; R-ZETA-FVAR
-                ((LocalDecl t) (None))))
-    (_ (None))))
+  (let* ((f (app-head e)) (args (app-args e)))
+    (match f
+      ((Lam d b) (match args                                          ; R-BETA
+                   ((Cons a rest) (Some (apply-args (instantiate b a) rest)))
+                   ((Nil) (None))))
+      ((Let t v b) (Some (apply-args (instantiate b v) args)))         ; R-ZETA
+      ((FVar k) (match (scope-local s k)
+                  ((LocalDef t v) (Some (apply-args v args)))          ; R-ZETA-FVAR
+                  ((LocalDecl t) (None))))
+      ((Proj sn i x) (match (proj-step s sn i x)                       ; R-PROJ
+                       ((Some r) (Some (apply-args r args)))
+                       ((None) (None))))
+      ((Const c ls) (match args
+                      ((Nil) (None))
+                      (_ (const-step s e c ls args))))                 ; R-IOTA, R-QUOT
+      (_ (None)))))
 
 ;; CONTRACT  whnf-core
 ;;   pre:  as head-step
-;;   post: e' with e ~>* e' by R-BETA, R-ZETA, R-ZETA-FVAR, and no head
-;;         step applies to e'
-;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR (O-RED-1)
+;;   post: e' with e ~>* e' by the rules of head-step, and no head step
+;;         applies to e'
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT (O-RED-1)
 ;;   uses: head-step
-(define (whnf-core s e)
+(define-memo (whnf-core s e)
   (match (head-step s e)
     ((Some e1) (whnf-core s e1))
     ((None) e)))
 
-;; CONTRACT  head-reducible?
+;; CONTRACT  reduce-core
 ;;   pre:  as head-step
-;;   post: (True) iff a head step applies to e (so whnf-core changes e)
-;;   rule: none (strategy)
-;;   uses: head-step
-(define (head-reducible? s e)
-  (match (head-step s e) ((Some e1) (True)) ((None) (False))))
+;;   post: (Some e') if at least one head step applies to e, where e' is
+;;         (whnf-core s e); (None) if no head step applies (then e is its
+;;         own whnf-core)
+;;   rule: as whnf-core
+;;   uses: head-step, whnf-core
+(define (reduce-core s e)
+  (match (head-step s e)
+    ((Some e1) (Some (whnf-core s e1)))
+    ((None) (None))))
+
+; ------------------------------------------------------------------
+; R-PROJ
+
+;; CONTRACT  proj-step
+;;   pre:  (Proj sn i x) satisfies ENC-2 and ENC-3 in s
+;;   post: (Some b_i) if whnf x = c ps b_0 … b_{n-1}, c a constructor of
+;;         the type sn with n fields, fully applied, and i < n; then
+;;         proj sn i x ~> b_i.  Else (None).  A literal major premise
+;;         aborts (Unsupported) (SPEC §4.8).
+;;   rule: R-PROJ (O-RED-1)
+;;   uses: whnf, literal?, app-head, app-args, lookup-kind, nth, length
+(define (proj-step s sn i x)
+  (let w (whnf s x)
+    (if (literal? w)
+        (abort (Unsupported) "literal: a projection of a literal is not supported yet")
+        (match (app-head w)
+          ((Const c ls)
+           (match (lookup-kind (scope-env s) c)
+             ((Some k)
+              (match k
+                ((CtorK induct cidx np nf)
+                 (let args (app-args w)
+                   (if (and (equal induct sn)
+                            (and (= (length args) (+ np nf)) (< i nf)))
+                       (Some (nth args (+ np i)))
+                       (None))))
+                (_ (None))))
+             ((None) (None))))
+          (_ (None))))))
+
+; ------------------------------------------------------------------
+; R-IOTA, R-IOTA-K, R-IOTA-ETA, R-QUOT
+
+;; CONTRACT  const-step
+;;   pre:  e = (Const c ls) a_0 … a_{n-1}, n ≥ 1, args = (a_0 … a_{n-1}),
+;;         e as in head-step
+;;   post: (Some e') with e ~> e' by R-IOTA (c a recursor) or R-QUOT (c a
+;;         quotient lift or ind); else (None)
+;;   rule: R-IOTA, R-QUOT
+;;   uses: lookup-kind, iota-step, quot-step
+(define (const-step s e c ls args)
+  (match (lookup-kind (scope-env s) c)
+    ((Some k)
+     (match k
+       ((RecK induct np nidx nmot nmin rules kflag)
+        (iota-step s c ls args induct np (+ np (+ nmot (+ nmin nidx))) (+ np (+ nmot nmin))
+                   rules kflag))
+       ((QuotK q) (match q
+                    ((QLift) (quot-step s args 5))
+                    ((QInd) (quot-step s args 4))
+                    (_ (None))))
+       (_ (None))))
+    ((None) (None))))
+
+;; CONTRACT  iota-step
+;;   pre:  c.{ls} is a recursor of E with the derived data induct, np,
+;;         rules and kflag (RecK); mi = np + nmotives + nminors + nindices
+;;         is the position of the major premise; pre = np + nmotives +
+;;         nminors; args are the arguments of c.{ls}
+;;   post: (Some e') with c.{ls} args ~> e' by R-IOTA, where the major
+;;         premise is first reduced with whnf, then replaced by R-IOTA-K
+;;         (kflag) or R-IOTA-ETA (not a constructor application);
+;;         e' = rhs_c'[ls/us] a_0 … a_{pre-1} fields a_{mi+1} …, with the
+;;         generated rule rhs of the constructor c' of the major premise.
+;;         (None) if no rule applies.  A literal major aborts (Unsupported).
+;;   rule: R-IOTA, R-IOTA-K, R-IOTA-ETA (O-RED-1)
+;;   uses: whnf, literal?, k-major, eta-major, find-rule, app-head,
+;;         app-args, apply-args, instantiate-levels, zip-pairs, take, drop
+(define (iota-step s c ls args induct np mi pre rules kflag)
+  (if (< mi (length args))
+      (let* ((m0 (whnf s (nth args mi)))
+             (m1 (if (literal? m0)
+                     (abort (Unsupported) "literal: iota on a literal major premise is not supported yet")
+                     (if kflag (k-major s induct np m0) m0)))
+             (major (eta-major s induct m1)))
+        (match (app-head major)
+          ((Const cn cls)
+           (match (find-rule cn rules)
+             ((Some r)
+              (match r
+                ((Rule ctor nf rhs)
+                 (let margs (app-args major)
+                   (if (= (length margs) (+ np nf))
+                       (Some (apply-args
+                              (apply-args
+                               (apply-args (instantiate-levels rhs (rec-level-subst s c ls))
+                                           (take pre args))
+                               (drop np margs))
+                              (drop (+ mi 1) args)))
+                       (None))))))
+             ((None) (None))))
+          (_ (None))))
+      (None)))
+
+;; CONTRACT  rec-level-subst
+;;   pre:  c.{ls} is a recursor of E with universe parameters us
+;;   post: the substitution us := ls.  If |ls| ≠ |us|, the term was not
+;;         checked by T-CONST: a kernel bug, so an internal abort.
+;;   rule: R-IOTA (rhs_c[ls/us])
+;;   uses: env-lookup, constant-uparams, zip-pairs, length
+(define (rec-level-subst s c ls)
+  (match (env-lookup (scope-env s) c)
+    ((Some info)
+     (let us (constant-uparams info)
+       (if (= (length us) (length ls)) (zip-pairs us ls) (abort (MatchFailure) c))))))
+
+;; CONTRACT  find-rule
+;;   pre:  rules a list of (Rule ctor nfields rhs)
+;;   post: (Some r) for the rule r of the constructor cn, else (None)
+;;   rule: R-IOTA (c has a rule in I.rec)
+;;   uses: none
+(define (find-rule cn rules)
+  (match rules
+    ((Nil) (None))
+    ((Cons r rest) (match r ((Rule ctor nf rhs) (if (equal ctor cn) (Some r) (find-rule cn rest)))))))
+
+;; CONTRACT  constructor-app?
+;;   pre:  s a scope
+;;   post: (True) iff the head of e is a constructor constant of E
+;;   rule: R-IOTA-ETA (m is not a constructor application)
+;;   uses: app-head, lookup-kind
+(define (constructor-app? s e)
+  (match (app-head e)
+    ((Const c ls) (match (lookup-kind (scope-env s) c)
+                    ((Some k) (match k ((CtorK i ci np nf) (True)) (_ (False))))
+                    ((None) (False))))
+    (_ (False))))
+
+;; CONTRACT  k-major
+;;   pre:  the recursor is K-like (I-K) for the inductive type induct with
+;;         np parameters; major is well typed in s and in whnf
+;;   post: k = c.{ls'} ps' if whnf(infer major) = induct.{ls'} ps' is, the
+;;         type has exactly one constructor c, and infer k ≡ infer major
+;;         (the index check); else major.  infer checks fully.
+;;   rule: R-IOTA-K [MATH] (SOUNDNESS.md R-K-5: the index check is required)
+;;   uses: whnf, infer, app-head, app-args, lookup-kind, take, length, defeq,
+;;         apply-args
+(define (k-major s induct np major)
+  (let* ((mtype (whnf s (infer s major)))
+         (args (app-args mtype)))
+    (match (app-head mtype)
+      ((Const n ls)
+       (if (and (equal n induct) (not (< (length args) np)))
+           (match (lookup-kind (scope-env s) n)
+             ((Some k)
+              (match k
+                ((InductiveK p nidx all ctors is-rec is-refl lvl)
+                 (match ctors
+                   ((Cons c rest)
+                    (if (equal rest (Nil))
+                        (let kterm (apply-args (Const c ls) (take np args))
+                          (if (defeq s (infer s kterm) mtype) kterm major))
+                        major))
+                   ((Nil) major)))
+                (_ major)))
+             ((None) major))
+           major))
+      (_ major))))
+
+;; CONTRACT  eta-major
+;;   pre:  major is well typed in s and in whnf
+;;   post: major if it is a constructor application, or if induct is not
+;;         structure-like, or if whnf(infer major) is not induct.{ls} ps
+;;         with exactly the parameters, or if that type is a proposition;
+;;         else its structure eta expansion c.{ls} ps (proj induct 0 major)
+;;         … (proj induct (n-1) major)
+;;   rule: R-IOTA-ETA [MATH; R-META] (not for propositions: R-PROP-1)
+;;   uses: constructor-app?, structure-like?, whnf, infer, app-head,
+;;         app-args, length, struct-prop?, eta-expand
+(define (eta-major s induct major)
+  (if (constructor-app? s major)
+      major
+      (match (structure-like? (scope-env s) induct)
+        ((Some pair)
+         (match pair
+           ((MkPair ind cinfo)
+            (match ind
+              ((InductiveK p nidx all ctors is-rec is-refl lvl)
+               (let mtype (whnf s (infer s major))
+                 (match (app-head mtype)
+                   ((Const n ls)
+                    (if (and (equal n induct)
+                             (and (= (length (app-args mtype)) p)
+                                  (not (struct-prop? s mtype))))
+                        (eta-expand mtype cinfo induct major)
+                        major))
+                   (_ major))))))))
+        ((None) major))))
+
+;; CONTRACT  struct-prop?
+;;   pre:  ty = S.{ls} ps, well typed in s, with S an inductive type of E
+;;   post: (True) if instances of ty are proofs: the declared result level
+;;         of S at ls is equivalent to 0, or Γ ⊢ ty : Prop by inference.
+;;         Either one suffices; the test is conservative (SPEC §4.9 step 5).
+;;   rule: T-PROJ (prop restriction), C-ETA-STRUCT, R-IOTA-ETA (R-PROP-1)
+;;   uses: app-head, inductive-prop?, proposition?
+(define (struct-prop? s ty)
+  (match (app-head ty)
+    ((Const n ls) (or (inductive-prop? (scope-env s) n ls) (proposition? s ty)))))
+
+;; CONTRACT  eta-expand
+;;   pre:  ty = S.{ls} ps with S structure-like and cinfo the constant of
+;;         its constructor c; e : ty
+;;   post: c.{ls} ps (proj S 0 e) … (proj S (n-1) e), n = the number of
+;;         fields of c
+;;   rule: C-ETA-STRUCT, R-IOTA-ETA (the expansion)
+;;   uses: app-head, app-args, apply-args, constant-name, ctor-num-fields,
+;;         proj-list
+(define (eta-expand ty cinfo sname e)
+  (match (app-head ty)
+    ((Const n ls)
+     (apply-args (apply-args (Const (constant-name cinfo) ls) (app-args ty))
+                 (proj-list sname 0 (ctor-num-fields cinfo) e)))))
+
+;; CONTRACT  proj-list
+;;   pre:  0 ≤ i ≤ n
+;;   post: the list (proj sname i e) … (proj sname (n-1) e)
+;;   rule: none (helper)
+;;   uses: none
+(define (proj-list sname i n e)
+  (if (< i n) (Cons (Proj sname i e) (proj-list sname (+ i 1) n e)) (Nil)))
+
+;; CONTRACT  quot-step
+;;   pre:  args are the arguments of a quotient constant of kind QLift
+;;         (pos = 5) or QInd (pos = 4), which kernel/quot.kc added
+;;   post: (Some (f a) a_{pos+1} …) if |args| > pos and whnf a_pos =
+;;         Quot.mk α r a (a QCtor constant with exactly 3 arguments), where
+;;         f = a_3; else (None)
+;;   rule: R-QUOT (O-RED-1)
+;;   uses: whnf, app-head, app-args, lookup-kind, nth, drop, apply-args
+(define (quot-step s args pos)
+  (if (< pos (length args))
+      (let* ((mk (whnf s (nth args pos))) (margs (app-args mk)))
+        (match (app-head mk)
+          ((Const c ls)
+           (match (lookup-kind (scope-env s) c)
+             ((Some k)
+              (match k
+                ((QuotK q)
+                 (match q
+                   ((QCtor) (if (= (length margs) 3)
+                                (Some (apply-args (App (nth args 3) (nth margs 2))
+                                                  (drop (+ pos 1) args)))
+                                (None)))
+                   (_ (None))))
+                (_ (None))))
+             ((None) (None))))
+          (_ (None))))
+      (None)))
+
+; ------------------------------------------------------------------
+; R-DELTA
 
 ;; CONTRACT  delta-info
 ;;   pre:  s a scope; e an expression
 ;;   post: (Some c) if the head of e is a constant whose entry c in E is a
-;;         definition; else (None).  Axioms, theorems and opaque constants
-;;         never unfold.  The reducibility hint is not read.
-;;   rule: R-DELTA (delta scope: definitions only, SPEC §5.1, §7.3, Q-3)
-;;   uses: app-head, env-lookup, definition?
+;;         definition or a theorem; else (None).  Axioms, opaque, inductive,
+;;         constructor, recursor and quotient constants never unfold.  The
+;;         reducibility hint is not read.
+;;   rule: R-DELTA (delta scope, SPEC §5.1, §7.3, Q-3)
+;;   uses: app-head, env-lookup, unfolds?
 (define (delta-info s e)
   (match (app-head e)
     ((Const name ls)
      (match (env-lookup (scope-env s) name)
-       ((Some c) (if (definition? c) (Some c) (None)))
+       ((Some c) (if (unfolds? c) (Some c) (None)))
        ((None) (None))))
     (_ (None))))
 
 ;; CONTRACT  unfold
 ;;   pre:  e = c.{ls} a1 … an; c is the entry of the head constant in E
-;;         and is a definition (delta-info returned it)
+;;         and unfolds (delta-info returned it)
 ;;   post: e' = v[ls/us] a1 … an, so e ~> e' by R-DELTA
 ;;   rule: R-DELTA (O-RED-1)
 ;;   uses: app-head, app-args, apply-args, instantiate-levels, zip-pairs
@@ -87,11 +359,12 @@
 
 ;; CONTRACT  whnf
 ;;   pre:  as head-step
-;;   post: e' with e ~>* e' by R-BETA, R-ZETA, R-ZETA-FVAR and R-DELTA, and
-;;         no step of these four applies at the head of e'
-;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-DELTA (O-RED-1)
+;;   post: e' with e ~>* e' by the rules of head-step and R-DELTA, and no
+;;         step of these applies at the head of e'
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT, R-DELTA
+;;         (O-RED-1)
 ;;   uses: whnf-core, delta-info, unfold
-(define (whnf s e)
+(define-memo (whnf s e)
   (let e1 (whnf-core s e)
     (match (delta-info s e1)
       ((Some c) (whnf s (unfold c e1)))

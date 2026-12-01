@@ -6,9 +6,9 @@
 ; There are no binder names and no binder info, so alpha-equivalence is the
 ; primitive equal (SPECIFICATION.md §2.4).
 ;
-; Literals and projections are represented, so that the input translation
-; can pass them.  Inference and conversion abort with (Unsupported) on them
-; (SPECIFICATION.md §4.8, §4.9).
+; Literals are represented, so that the input translation can pass them.
+; Inference and conversion abort with (Unsupported) on them
+; (SPECIFICATION.md §4.8).  Projections are supported (§4.9).
 
 (data Expr
   (BVar index)
@@ -73,7 +73,7 @@
 ;;         loose bound variable.
 ;;   rule: D-CLOSED
 ;;   uses: none
-(define (bvars-below? e off)
+(define-memo (bvars-below? e off)
   (match e
     ((BVar i) (< i off))
     ((App f a) (and (bvars-below? f off) (bvars-below? a off)))
@@ -89,7 +89,7 @@
 ;;   post: (True) iff some (FVar k) occurs in e
 ;;   rule: D-CLOSED
 ;;   uses: none
-(define (has-fvar? e)
+(define-memo (has-fvar? e)
   (match e
     ((FVar k) (True))
     ((App f a) (or (has-fvar? f) (has-fvar? a)))
@@ -103,29 +103,80 @@
 ; Constants that occur in a term
 
 ;; CONTRACT  expr-constants
-;;   pre:  e an expression, acc a list of names with no duplicates
-;;   post: acc plus the names of the constants that occur in e, with no
-;;         duplicates
+;;   pre:  e an expression, acc a list of names, strictly increasing in
+;;         name-compare order
+;;   post: the strictly increasing list of the names in acc and of the
+;;         constants that occur in e
 ;;   rule: none (axiom tracking SPEC §9.5, height SPEC §7.3)
-;;   uses: adjoin
-(define (expr-constants e acc)
-  (match e
-    ((Const c ls) (adjoin c acc))
-    ((App f a) (expr-constants a (expr-constants f acc)))
-    ((Lam d b) (expr-constants b (expr-constants d acc)))
-    ((Pi d b) (expr-constants b (expr-constants d acc)))
-    ((Let t v b) (expr-constants b (expr-constants v (expr-constants t acc))))
-    ((Proj s i x) (expr-constants x acc))
-    (_ acc)))
+;;   uses: name-union, constants-of
+(define (expr-constants e acc) (name-union (constants-of e) acc))
 
-;; CONTRACT  literal-or-proj?
+;; CONTRACT  constants-of
 ;;   pre:  e an expression
-;;   post: (True) iff e is a NatLit, StrLit or Proj node
-;;   rule: SPEC §4.8, §4.9 (unsupported constructs)
+;;   post: the strictly increasing list of the names of the constants that
+;;         occur in e
+;;   rule: none (axiom tracking SPEC §9.5, height SPEC §7.3)
+;;   uses: name-union
+(define-memo (constants-of e)
+  (match e
+    ((Const c ls) (list c))
+    ((App f a) (name-union (constants-of f) (constants-of a)))
+    ((Lam d b) (name-union (constants-of d) (constants-of b)))
+    ((Pi d b) (name-union (constants-of d) (constants-of b)))
+    ((Let t v b) (name-union (constants-of t) (name-union (constants-of v) (constants-of b))))
+    ((Proj s i x) (constants-of x))
+    (_ (Nil))))
+
+;; CONTRACT  literal?
+;;   pre:  e an expression
+;;   post: (True) iff e is a NatLit or StrLit node
+;;   rule: SPEC §4.8 (literals: unsupported)
 ;;   uses: none
-(define (literal-or-proj? e)
+(define (literal? e)
   (match e
     ((NatLit n) (True))
     ((StrLit cs) (True))
-    ((Proj s i x) (True))
     (_ (False))))
+
+;; CONTRACT  mentions?
+;;   pre:  e an expression; names a list of names
+;;   post: (True) iff some constant (Const c ls) with c in names occurs in e
+;;   rule: I-POS, I-RESULT (occurrence of a block type)
+;;   uses: member?
+(define-memo (mentions? e names)
+  (match e
+    ((Const c ls) (member? c names))
+    ((App f a) (or (mentions? f names) (mentions? a names)))
+    ((Lam d b) (or (mentions? d names) (mentions? b names)))
+    ((Pi d b) (or (mentions? d names) (mentions? b names)))
+    ((Let t v b) (or (mentions? t names) (or (mentions? v names) (mentions? b names))))
+    ((Proj s i x) (mentions? x names))
+    (_ (False))))
+
+;; CONTRACT  fvar-range
+;;   pre:  lo, hi integers, 0 ≤ lo ≤ hi
+;;   post: the list (FVar lo) … (FVar hi-1)
+;;   rule: none (helper: the free variables of a telescope)
+;;   uses: none
+(define (fvar-range lo hi)
+  (if (< lo hi) (Cons (FVar lo) (fvar-range (+ lo 1) hi)) (Nil)))
+
+;; CONTRACT  drop
+;;   pre:  n ≥ 0
+;;   post: xs without its first n elements ((Nil) if xs is shorter)
+;;   rule: none (helper)
+;;   uses: none
+(define (drop n xs)
+  (if (= n 0)
+      xs
+      (match xs ((Nil) (Nil)) ((Cons x rest) (drop (- n 1) rest)))))
+
+;; CONTRACT  take
+;;   pre:  n ≥ 0
+;;   post: the first n elements of xs (all of xs if it is shorter)
+;;   rule: none (helper)
+;;   uses: none
+(define (take n xs)
+  (if (= n 0)
+      (Nil)
+      (match xs ((Nil) (Nil)) ((Cons x rest) (Cons x (take (- n 1) rest))))))

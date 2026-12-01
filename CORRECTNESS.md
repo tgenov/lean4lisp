@@ -1,6 +1,6 @@
 # Correctness argument: the KC kernel implements Lean's type theory
 
-Status: structure defined 2026-12-01; the KC kernel (M1+M2 fragment) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
+Status: structure defined 2026-12-01; the KC kernel (M1+M2, and M3 without literals) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
 
 | # | Specification | Document |
 |---|---|---|
@@ -81,7 +81,13 @@ The contract column names the KC functions whose CONTRACT headers state the obli
 | O-CONV-1 | `defeq` returning True implies Γ ⊢ a ≡ b (SPEC §6), given the precondition that a and b are well typed | `kernel/defeq.kc`: defeq, defeq-reduce, binder-defeq, lazy-delta, structural, structural-rest, app-congruence?, proof-irrel?, proposition?, eta? | open |
 | O-INF-1 | `infer` returning T implies Γ ⊢ e : T (SPEC §4) | `kernel/infer.kc`: infer, infer-sort, infer-const, infer-pi, infer-lam, infer-app, infer-let, ensure-sort, ensure-pi, ensure-defeq, check-expr | open |
 | O-DECL-1 | `check-declaration` returning Ok implies E ⊢ d ok (SPEC §7) | `kernel/decl.kc`: check-declaration, check-fresh, check-uparams, check-closed, check-hint, check-kind, make-constant, decl-axioms | open |
-| O-IND-* | inductive checks and generated recursors (doc/design/inductive.md) | not written yet | open |
+| O-IND-1 | the type checks: `check-types` returning a block implies I-TYPE and I-MUTUAL for every type (SPEC §7.7) | `kernel/inductive.kc`: check-types, check-more-types, check-type, open-params, open-indices; `kernel/context.kc`: open-pis, close-pis, close-lams, close-binders, push-locals | open |
+| O-IND-2 | the constructor checks: `check-ctors` returning implies I-CTOR, I-UNIV, I-POS and I-RESULT; a nested occurrence aborts (Unsupported) | `kernel/inductive.kc`: check-ctors, check-type-ctors, check-ctor-list, check-ctor, ctor-params, ctor-fields, positivity, nested?, block-occurrence, check-result | open |
+| O-IND-3 | the derived flags: `large-elim?` decides I-ELIM, `k-like?` decides I-K, `block-rec?` and `block-reflexive?` are the block-wide flags | `kernel/inductive.kc`: large-elim?, fields-elim-ok?, fields-elim-ok-from?, k-like?, block-rec?, block-reflexive? | open |
+| O-IND-4 | the generated recursor type and rules are the objects of I-REC; each rule rhs has its rule type, so R-IOTA preserves typing | `kernel/inductive.kc`: generate-recursors, push-motives, motive-type, push-minors, minor-type, push-ihs, ih-type, rec-telescope, gen-recs, gen-rec, gen-rules, gen-rule, ih-values, ih-value, rule-types, self-check | open; self-checked at run time |
+| O-IND-5 | `check-inductive` returning `(Ok env')` implies E ⊢ block ok and that every claim equals the derived datum (I-EXPORT); env' has only generated objects | `kernel/inductive.kc`: check-inductive, check-block-fresh, check-block-closed, stage-types, stage-ctors, stage-recs, elim-name, claimed-elim-name, compare-claims, compare-types, compare-ctors, compare-recs, compare-rec, compare-rules, claimed-expr= | open |
+| O-IND-6 | the inductive reductions and conversions: R-IOTA, R-IOTA-K (with the index check), R-IOTA-ETA, R-PROJ, R-QUOT, T-PROJ (with the Prop restriction), C-PROJ, C-ETA-STRUCT and C-UNIT are instances of their rules | `kernel/reduce.kc`: proj-step, const-step, iota-step, k-major, eta-major, struct-prop?, eta-expand, quot-step; `kernel/infer.kc`: infer-proj, proj-fields; `kernel/defeq.kc`: structural, structural-rest, eta-struct?, projs-defeq?, unit-like?; `kernel/env.kc`: structure-like?, inductive-prop? | open |
+| O-QUOT-1 | `check-quot` returning `(Ok env')` implies Q-INIT | `kernel/quot.kc`: check-quot, quot-type, eq-shape-ok?, quot-uparams-ok? | open |
 | O-LIT-1 | literals are abbreviations: with NAT-SHAPE / STR-SHAPE, T-NATLIT, T-STRLIT, C-NATLIT and C-STRLIT are conservative (SPEC §4.8, §6.1) | CL prototype `src/kernel/literal.lisp` (KC port: not yet) | sketched (doc/proofs/O-LIT.md) |
 | O-LIT-2 | a validated operation (NATOP-VALID) computed by R-NATOP agrees with the core rules on all literals (SPEC §5.3, §7.3) | CL prototype `src/kernel/literal.lisp` (KC port: not yet) | sketched (doc/proofs/O-LIT.md) |
 | O-READ-1 | the KC export reader decodes the file to the declarations it denotes (SPEC §8) | not written yet; today the CL reader and `src/shell/kc-bridge.lisp` (SOUNDNESS.md §2.4) | open |
@@ -100,7 +106,7 @@ These are listed so that nothing is assumed implicitly:
 
 ## 6. Plan
 
-1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel (`kernel/*.kc`, 2026-12-01).
+1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel and for M3 (`kernel/*.kc`, including `inductive.kc` and `quot.kc`, 2026-12-01).
 2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations.
 3. Write each proof as prose in `doc/proofs/O-*.md`, so a person can check it.
 4. Later, consider mechanising the obligations (for example in Lean itself, by encoding KC). Mechanising in Lean adds Lean to the trust chain of the *argument*, not of the checker.

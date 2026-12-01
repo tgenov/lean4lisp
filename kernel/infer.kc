@@ -12,11 +12,11 @@
 ;;   pre:  s a scope; e satisfies ENC-3 in s (it may contain loose bound
 ;;         variables: then the result is an abort (Malformed))
 ;;   post: on result T: E; Δ; Γ ⊢ e : T, and T satisfies ENC-2 and ENC-3
-;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET (O-INF-1);
-;;         SPEC §4.8, §4.9 (literals, projections: Unsupported)
+;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET, T-PROJ
+;;         (O-INF-1); SPEC §4.8 (literals: Unsupported)
 ;;   uses: infer-sort, infer-const, infer-app, infer-lam, infer-pi,
-;;         infer-let, scope-local, local-type
-(define (infer s e)
+;;         infer-let, infer-proj, scope-local, local-type
+(define-memo (infer s e)
   (match e
     ((BVar i) (abort (Malformed) "loose bound variable"))
     ((FVar k) (local-type (scope-local s k)))                 ; T-VAR
@@ -26,9 +26,9 @@
     ((Lam d b) (infer-lam s d b))
     ((Pi d b) (infer-pi s d b))
     ((Let t v b) (infer-let s t v b))
-    ((NatLit n) (abort (Unsupported) "Nat literals are not supported yet"))
-    ((StrLit cs) (abort (Unsupported) "String literals are not supported yet"))
-    ((Proj sn i x) (abort (Unsupported) "projections are not supported yet"))))
+    ((NatLit n) (abort (Unsupported) "literal: Nat literals are not supported yet"))
+    ((StrLit cs) (abort (Unsupported) "literal: String literals are not supported yet"))
+    ((Proj sn i x) (infer-proj s sn i x))))
 
 ; ------------------------------------------------------------------
 ; Premise helpers
@@ -175,3 +175,87 @@
 ;;   rule: none (helper)
 ;;   uses: none
 (define (seq a b) b)
+
+; ------------------------------------------------------------------
+; T-PROJ (SPECIFICATION.md §4.9)
+
+;; CONTRACT  infer-proj
+;;   pre:  (Proj sn i x) satisfies ENC-3 in s
+;;   post: on result T: Γ ⊢ proj sn i x : T
+;;   rule: T-PROJ      Γ ⊢ e : T,  whnf(T) = S.{ls} ps,  S structure-like,
+;;                     i < n,  c.{ls} ps : Π (b₀ : F₀) … (bₙ₋₁ : Fₙ₋₁), S ps
+;;                     ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]
+;;         with the prop restriction (SPEC §4.9 step 5, SOUNDNESS.md R-PROP-1)
+;;   uses: infer, whnf, app-head, app-args, structure-like?, length,
+;;         inductive-prop?, proposition?, instantiate-levels, zip-pairs,
+;;         constant-type, constant-uparams, ctor-num-fields, proj-args,
+;;         proj-fields
+(define (infer-proj s sn i x)
+  (let* ((st (whnf s (infer s x)))
+         (args (app-args st)))
+    (match (app-head st)
+      ((Const n ls)
+       (if (equal n sn)
+           (match (structure-like? (scope-env s) sn)
+             ((Some pair)
+              (match pair
+                ((MkPair ind cinfo)
+                 (match ind
+                   ((InductiveK p nidx all ctors is-rec is-refl lvl)
+                    (cond
+                      ((not (= (length args) p))
+                       (abort (Reject) "projection: the type has the wrong number of arguments"))
+                      ((not (< i (ctor-num-fields cinfo)))
+                       (abort (Reject) "projection: the structure has too few fields"))
+                      ((not (= (length ls) (length (constant-uparams cinfo))))
+                       (abort (MatchFailure) sn))
+                      (else
+                       (let* ((is-prop (or (inductive-prop? (scope-env s) sn ls) (proposition? s st)))
+                              (ctype (instantiate-levels (constant-type cinfo)
+                                                         (zip-pairs (constant-uparams cinfo) ls))))
+                         (proj-fields s sn x is-prop 0 i (proj-args s ctype args))))))))))
+             ((None) (abort (Reject) "projection: the type is not a structure-like inductive type")))
+           (abort (Reject) "projection of a term whose type is not the structure")))
+      (_ (abort (Reject) "projection of a term whose type is not the structure")))))
+
+;; CONTRACT  proj-pi
+;;   pre:  ty well typed in s
+;;   post: whnf ty, which must be a Π type; otherwise the constructor type
+;;         was not a telescope: a kernel bug, so an internal abort
+;;   rule: T-PROJ (the constructor telescope, whnf at each step)
+;;   uses: whnf
+(define (proj-pi s ty)
+  (let w (whnf s ty)
+    (match w ((Pi d b) w))))
+
+;; CONTRACT  proj-args
+;;   pre:  ctype = the constructor type at ls, well typed; args the
+;;         parameters ps
+;;   post: the constructor type instantiated with ps: Π (b₀ : F₀) …, S ps
+;;   rule: T-PROJ (c.{ls} ps)
+;;   uses: proj-pi, instantiate
+(define (proj-args s ctype args)
+  (match args
+    ((Nil) ctype)
+    ((Cons a rest) (match (proj-pi s ctype)
+                     ((Pi d b) (proj-args s (instantiate b a) rest))))))
+
+;; CONTRACT  proj-fields
+;;   pre:  r = Π (b_j : F_j) … the remaining field telescope, with the
+;;         fields before j replaced by proj sn 0 x … proj sn (j-1) x; j ≤ i;
+;;         prop true iff the structure instance is a proposition
+;;   post: on result T: T = F_i[proj sn k x / b_k], the type of field i.  If
+;;         prop: F_i is a proposition, and every field j < i on which a
+;;         later field type depends is a proof; else abort (Reject).
+;;   rule: T-PROJ (SPEC §4.9 steps 3 to 5; arena 090, 093, 094)
+;;   uses: proj-pi, bvars-below?, proposition?, instantiate
+(define (proj-fields s sn x is-prop j i r)
+  (match (proj-pi s r)
+    ((Pi d b)
+     (if (< j i)
+         (if (and is-prop (and (not (bvars-below? b 0)) (not (proposition? s d))))
+             (abort (Reject) "projection out of a proposition: an earlier data field is used by a later field")
+             (proj-fields s sn x is-prop (+ j 1) i (instantiate b (Proj sn j x))))
+         (if (and is-prop (not (proposition? s d)))
+             (abort (Reject) "projection out of a proposition: the field is not a proof")
+             d)))))

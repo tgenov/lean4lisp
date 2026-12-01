@@ -12,6 +12,8 @@
 ;;@include kernel/defeq.kc
 ;;@include kernel/infer.kc
 ;;@include kernel/decl.kc
+;;@include kernel/inductive.kc
+;;@include kernel/quot.kc
 ;;@ (t-fixture) => (value 11)
 ;;@ (t-identity) => (value 12)
 ;;@ (t-beta) => (value 12)
@@ -20,6 +22,8 @@
 ;;@ (t-app-mismatch)
 ;;@ (t-theorem-not-prop)
 ;;@ (t-loose-bvar)
+;;@ (t-iota) => (value 20)
+;;@ (t-iota-bad)
 ;;@ 1000 (t-church)
 
 (define (nm s) (Str (Anon) s))
@@ -91,3 +95,41 @@
 (define (t-app-mismatch) (with-fixture (list (def "bad" (kc "B") (ap (kc "f") (kc "b0"))))))
 (define (t-theorem-not-prop) (with-fixture (list (thm "bad" (kc "A") (kc "a0")))))
 (define (t-loose-bvar) (with-fixture (list (def "bad" (kc "A") (BVar 0)))))
+
+; Inductive types (SPEC §7.7) and iota: Nat, Eq, then double 1 = 2 by Eq.refl.
+(define (u1) (Succ (Zero)))
+(define (nat) (kc "Nat"))
+(define (n-zero) (Const (nm2 "Nat" "zero") (Nil)))
+(define (n-succ e) (ap (Const (nm2 "Nat" "succ") (Nil)) e))
+(define (ind-nat)
+  (InductiveDecl (Nil) 0
+    (list (IndType (nm "Nat") (type0)
+                   (list (IndCtor (nm2 "Nat" "zero") (nat))
+                         (IndCtor (nm2 "Nat" "succ") (arrow (nat) (nat))))))
+    (NoClaims)))
+(define (ind-eq)
+  (let u (Param (nm "u"))
+    (InductiveDecl (list (nm "u")) 2
+      (list (IndType (nm "Eq") (Pi (Sort u) (Pi (BVar 0) (Pi (BVar 1) (prop))))
+                     (list (IndCtor (nm2 "Eq" "refl")
+                                    (Pi (Sort u) (Pi (BVar 0) (ap (ap (ap (Const (nm "Eq") (list u)) (BVar 1))
+                                                                    (BVar 0)) (BVar 0))))))))
+      (NoClaims))))
+(define (double)
+  (Lam (nat) (ap (ap (ap (ap (Const (nm2 "Nat" "rec") (list (u1))) (Lam (nat) (nat))) (n-zero))
+                     (Lam (nat) (Lam (nat) (n-succ (n-succ (BVar 0))))))
+                 (BVar 0))))
+(define (eq-nat a b) (ap (ap (ap (Const (nm "Eq") (list (u1))) (nat)) a) b))
+(define (refl-nat a) (ap (ap (Const (nm2 "Eq" "refl") (list (u1))) (nat)) a))
+(define (t-iota)
+  (with-fixture
+    (list (ind-nat) (ind-eq)
+          (def "double" (arrow (nat) (nat)) (double))
+          (thm "t" (eq-nat (ap (kc "double") (n-succ (n-zero))) (n-succ (n-succ (n-zero))))
+               (refl-nat (n-succ (n-succ (n-zero))))))))
+(define (t-iota-bad)
+  (with-fixture
+    (list (ind-nat) (ind-eq)
+          (def "double" (arrow (nat) (nat)) (double))
+          (thm "t" (eq-nat (ap (kc "double") (n-succ (n-zero))) (n-succ (n-zero)))
+               (refl-nat (n-succ (n-zero)))))))

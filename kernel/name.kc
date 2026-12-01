@@ -160,3 +160,50 @@
   (match xs
     ((Nil) ys)
     ((Cons x rest) (Cons x (append rest ys)))))
+
+;; CONTRACT  reverse
+;;   pre:  xs a list
+;;   post: the elements of xs in the opposite order
+;;   rule: none (helper)
+;;   uses: reverse-onto
+(define (reverse xs) (reverse-onto xs (Nil)))
+
+;; CONTRACT  reverse-onto
+;;   pre:  xs, acc lists
+;;   post: (append (reverse xs) acc)
+;;   rule: none (helper)
+;;   uses: none
+(define (reverse-onto xs acc)
+  (match xs
+    ((Nil) acc)
+    ((Cons x rest) (reverse-onto rest (Cons x acc)))))
+
+;; CONTRACT  list?
+;;   pre:  v any value
+;;   post: (True) iff v is a list
+;;   rule: none (helper)
+;;   uses: none
+(define (list? v)
+  (match v
+    ((Nil) (True))
+    ((Cons x rest) (list? rest))
+    (_ (False))))
+
+;; CONTRACT  position
+;;   pre:  xs a list; x and the elements of xs contain no closure
+;;   post: (Some i) for the first position i (0 = head) with an element
+;;         equal to x; (None) if there is none
+;;   rule: none (helper)
+;;   uses: position-from
+(define (position x xs) (position-from x xs 0))
+
+;; CONTRACT  position-from
+;;   pre:  as position; i ≥ 0
+;;   post: (Some (+ i j)) for the first position j in xs with an element
+;;         equal to x; (None) if there is none
+;;   rule: none (helper)
+;;   uses: none
+(define (position-from x xs i)
+  (match xs
+    ((Nil) (None))
+    ((Cons y rest) (if (equal x y) (Some i) (position-from x rest (+ i 1))))))

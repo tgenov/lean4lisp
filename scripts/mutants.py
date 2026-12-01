@@ -292,15 +292,14 @@ MUTANTS = [
     ("kc-hint-any-shape", "kernel/decl.kc",
      "((HintRegular n) (and (int? n) (not (< n 0))))", "((HintRegular n) (True))"),
     ("kc-opaque-unfolds", "kernel/env.kc",
-     "(match (constant-kind c) ((DefK) (True)) (_ (False))))",
-     "(match (constant-kind c) ((DefK) (True)) ((OpaqueK) (True)) (_ (False))))"),
-    ("kc-theorem-unfolds", "kernel/env.kc",
-     "(match (constant-kind c) ((DefK) (True)) (_ (False))))",
-     "(match (constant-kind c) ((DefK) (True)) ((ThmK) (True)) (_ (False))))"),
+     "((ThmK) (True)) (_ (False))))",
+     "((ThmK) (True)) ((OpaqueK) (True)) (_ (False))))"),
+    ("kc-theorem-does-not-unfold", "kernel/env.kc",
+     "((ThmK) (True)) (_ (False))))", "(_ (False))))"),
     ("kc-defeq-sort-ignores-levels", "kernel/defeq.kc",
      "((Sort v) (level-equiv u v))                ; C-SORT", "((Sort v) (True))"),
     ("kc-defeq-const-ignores-name", "kernel/defeq.kc",
-     "((Const m ms) (and (equal n m) (levels-equiv? ls ms)))", "((Const m ms) (levels-equiv? ls ms))"),
+     "(or (and (equal n m) (levels-equiv? ls ms))", "(or (levels-equiv? ls ms)"),
     ("kc-defeq-binder-skips-domain", "kernel/defeq.kc",
      "(and (defeq s da db)", "(and (True)"),
     ("kc-defeq-app-skips-args", "kernel/defeq.kc",
@@ -310,7 +309,7 @@ MUTANTS = [
     ("kc-proof-irrel-syntactic-zero", "kernel/defeq.kc",
      "((Sort u) (level-equiv u (Zero)))", "((Sort u) (equal u (Zero)))"),
     ("kc-no-zeta-fvar", "kernel/reduce.kc",
-     "((LocalDef t v) (Some v))", "((LocalDef t v) (None))"),
+     "((LocalDef t v) (Some (apply-args v args)))", "((LocalDef t v) (None))"),
     ("kc-instantiate-wrong-offset", "kernel/subst.kc",
      "((Lam d b) (Lam (instantiate-at d v off) (instantiate-at b v (+ off 1))))",
      "((Lam d b) (Lam (instantiate-at d v off) (instantiate-at b v off)))"),
@@ -318,6 +317,116 @@ MUTANTS = [
      "((FVar j) (if (= j k) (BVar off) e))", "((FVar j) (if (= j k) (BVar 0) e))"),
     ("kc-level-leq-ignores-offsets", "kernel/level.kc",
      "((Some m) (int<= k m))", "((Some m) (True))"),
+    # --- KC kernel, M3 (kernel/inductive.kc, kernel/quot.kc and the M3 parts
+    # of reduce/infer/defeq/env).  Killed by kc-kernel-m3-corpus-agrees,
+    # kc-kernel-quot-forgeries-agree and kc-kernel-export-fixtures-agree. ---
+    ("kc-ind-no-negative-occurrence-check", "kernel/inductive.kc",
+     "(if (mentions? d names)", "(if (False)"),
+    ("kc-ind-no-universe-check", "kernel/inductive.kc",
+     "(univ (if (or (level-equiv lvl (Zero)) (level<= sl lvl))", "(univ (if (True)"),
+    ("kc-ind-k-claim-not-compared", "kernel/inductive.kc",
+     "(claim= \"k of a recursor\" ck kflag)", "(True)"),
+    ("kc-ind-k-ignores-fields", "kernel/inductive.kc",
+     "(match c ((CtorInfo n ty o ci ct nf lv poss idx) (= nf 0)))", "(True)"),
+    ("kc-ind-k-ignores-prop", "kernel/inductive.kc",
+     "(and (level-equiv lvl (Zero))\n          (and (= (length types) 1)",
+     "(and (True)\n          (and (= (length types) 1)"),
+    ("kc-ind-rhs-not-compared", "kernel/inductive.kc",
+     "(claimed-expr= s \"the rhs of a rule\" crhs rhs (Some rt))", "(True)"),
+    ("kc-ind-claim-not-type-checked", "kernel/inductive.kc",
+     "((Some t) (if (defeq s (infer s claimed) t)", "((Some t) (if (True)"),
+    ("kc-ind-rec-type-not-compared", "kernel/inductive.kc",
+     "(claimed-expr= s \"the type of a recursor\" cty (constant-type c) (None))", "(True)"),
+    ("kc-ind-elim-always-large", "kernel/inductive.kc",
+     "(or (level<= (Succ (Zero)) lvl)", "(or (True)"),
+    ("kc-ind-elim-ignores-data-fields", "kernel/inductive.kc",
+     "(and (or (level-equiv l (Zero)) (member? (FVar k) idx))", "(and (member? (FVar k) idx)"),
+    ("kc-ind-elim-any-field-is-index", "kernel/inductive.kc",
+     "(and (or (level-equiv l (Zero)) (member? (FVar k) idx))", "(and (True)"),
+    ("kc-ind-mutual-levels-not-compared", "kernel/inductive.kc",
+     "(if (level-equiv l2 l)", "(if (True)"),
+    ("kc-ind-occurrence-levels-not-checked", "kernel/inductive.kc",
+     "((not (equal ls (params-as-levels us)))", "((False)"),
+    ("kc-ind-index-occurrence-allowed", "kernel/inductive.kc",
+     "((not (all? (lambda (a) (not (mentions? a names))) (drop p args)))", "((False)"),
+    ("kc-ind-result-head-not-checked", "kernel/inductive.kc",
+     "(if (equal n tname)", "(if (True)"),
+    ("kc-ind-fresh-not-checked", "kernel/inductive.kc",
+     "((not (all? (lambda (n) (match (env-lookup env n) ((None) (True)) ((Some c) (False)))) all-names))",
+     "((False)"),
+    ("kc-ind-duplicates-allowed", "kernel/inductive.kc",
+     "((not (distinct? all-names))", "((False)"),
+    ("kc-ind-num-fields-not-compared", "kernel/inductive.kc",
+     "(claim= \"numFields of a constructor\" cnf nf)", "(True)"),
+    ("kc-ind-ctor-count-not-compared", "kernel/inductive.kc",
+     "((not (and (list? ccs) (= (length ccs) (length ctors))))", "((False)"),
+    ("kc-ind-rec-name-not-checked", "kernel/inductive.kc",
+     "(match (rec-claims-named (constant-name c) rcs)", "(match rcs"),
+    ("kc-ind-is-rec-not-compared", "kernel/inductive.kc",
+     "(claim= \"isRec of a type\" crec is-rec)", "(True)"),
+    ("kc-ind-is-rec-first-ctor-only", "kernel/inductive.kc",
+     "(not (all? (lambda (c) (match c ((CtorInfo n ty o ci ct nf lv poss idx)\n                                      (all? (lambda (x) (match x ((NotRec) (True)) (_ (False)))) poss))))\n                ctors))",
+     "(match ctors ((Nil) (False)) ((Cons c0 more) (match c0 ((CtorInfo n ty o ci ct nf lv poss idx) (not (all? (lambda (x) (match x ((NotRec) (True)) (_ (False)))) poss)))))))"),
+    ("kc-iota-disabled", "kernel/reduce.kc",
+     "(if (< mi (length args))", "(if (False)"),
+    ("kc-iota-k-no-index-check", "kernel/reduce.kc",
+     "(if (defeq s (infer s kterm) mtype) kterm major)", "kterm"),
+    ("kc-iota-k-disabled", "kernel/reduce.kc",
+     "(if kflag (k-major s induct np m0) m0)", "m0"),
+    ("kc-iota-drops-extra-args", "kernel/reduce.kc",
+     "(drop (+ mi 1) args)", "(Nil)"),
+    ("kc-iota-wrong-field-offset", "kernel/reduce.kc",
+     "(drop np margs))", "margs)"),
+    ("kc-iota-eta-disabled", "kernel/reduce.kc",
+     "(major (eta-major s induct m1)))", "(major m1))"),
+    ("kc-iota-eta-for-propositions", "kernel/reduce.kc",
+     "(not (struct-prop? s mtype))))", "(True)))"),
+    ("kc-proj-reduce-ignores-params", "kernel/reduce.kc",
+     "(Some (nth args (+ np i)))", "(Some (nth args i))"),
+    ("kc-quot-reduce-disabled", "kernel/reduce.kc",
+     "((QLift) (quot-step s args 5))", "((QLift) (None))"),
+    ("kc-quot-reduce-wrong-function", "kernel/reduce.kc",
+     "(App (nth args 3) (nth margs 2))", "(App (nth args 2) (nth margs 2))"),
+    ("kc-proj-no-prop-field-check", "kernel/infer.kc",
+     "(if (and is-prop (not (proposition? s d)))", "(if (False)"),
+    ("kc-proj-no-dependent-data-check", "kernel/infer.kc",
+     "(if (and is-prop (and (not (bvars-below? b 0)) (not (proposition? s d))))", "(if (False)"),
+    ("kc-proj-no-range-check", "kernel/infer.kc",
+     "((not (< i (ctor-num-fields cinfo)))", "((False)"),
+    ("kc-proj-congruence-disabled", "kernel/defeq.kc",
+     "(and (= ia ib) (defeq s xa xb))", "(False)"),
+    ("kc-proj-congruence-ignores-index", "kernel/defeq.kc",
+     "(and (= ia ib) (defeq s xa xb))", "(defeq s xa xb)"),
+    ("kc-eta-struct-disabled-left", "kernel/defeq.kc",
+     "(else (or (eta-struct? s a b)", "(else (or (False)"),
+    ("kc-eta-struct-disabled-right", "kernel/defeq.kc",
+     "(or (eta-struct? s b a)", "(or (False)"),
+    ("kc-unit-eta-disabled", "kernel/defeq.kc",
+     "(unit-like? s a b))))", "(False))))"),
+    ("kc-unit-eta-ignores-fields", "kernel/defeq.kc",
+     "(and (= (ctor-num-fields cinfo) 0) (defeq s ta (infer s b)))", "(defeq s ta (infer s b))"),
+    ("kc-fvars-do-not-fall-through", "kernel/defeq.kc",
+     "((FVar k) (or (= j k) (structural-rest s a b)))", "((FVar k) (= j k))"),
+    ("kc-structure-like-allows-indices", "kernel/env.kc",
+     "(if (and (not is-rec) (and (= nidx 0) (equal rest (Nil))))",
+     "(if (and (not is-rec) (equal rest (Nil)))"),
+    ("kc-structure-like-allows-recursion", "kernel/env.kc",
+     "(if (and (not is-rec) (and (= nidx 0) (equal rest (Nil))))",
+     "(if (and (= nidx 0) (equal rest (Nil)))"),
+    ("kc-quot-type-not-compared", "kernel/quot.kc",
+     "((not (equal type (quot-type q us)))", "((False)"),
+    ("kc-quot-name-not-checked", "kernel/quot.kc",
+     "((not (equal name (quot-name q)))", "((False)"),
+    ("kc-quot-eq-not-checked", "kernel/quot.kc",
+     "((not (eq-shape-ok? env))", "((False)"),
+    ("kc-quot-eq-type-not-checked", "kernel/quot.kc",
+     "(and (equal (constant-type eq) (eq-type (Param w)))", "(and (True)"),
+    ("kc-quot-level-count-not-checked", "kernel/quot.kc",
+     "(= (length us) (match q ((QLift) 2) (_ 1)))", "(True)"),
+    ("kc-quot-type-not-inferred", "kernel/quot.kc",
+     "(let u (ensure-sort s (infer s type))", "(let u (Zero)"),
+    ("kc-bridge-drops-claims", "src/shell/kc-bridge.lisp",
+     "(kc-encode-claims cl memo)", "(k \"NoClaims\")"),
     ("kc-tag-outoffuel-rejects", "src/shell/verdict.lisp",
      "(\"OutOfFuel\" . resource-exhausted)", "(\"OutOfFuel\" . kernel-rejection)"),
     ("certify-ignores-differences", "src/shell/verdict.lisp",
@@ -362,34 +471,75 @@ MUTANTS = [
      "(ext-violations (%extension-violations policy extensions))", "(ext-violations nil)"),
 ]
 
+# Equivalent mutants: defence-in-depth checks that no test input can
+# separate (SOUNDNESS.md R-KC-5).  Each is still applied and the suite run:
+# a survivor is documented, not a failure; a kill means it is not
+# equivalent and must move back to MUTANTS; a stale pattern fails the run.
+# (name, file, old text, new text, justification)
+EQUIVALENT = [
+    ("kc-ind-mutual-params-not-compared", "kernel/inductive.kc",
+     "(if (defeq s d r)", "(if (True)",
+     "the self-check of the generated recursor applies I_j to the parameters of the first type and rejects the same inputs"),
+    ("kc-ind-ctor-params-not-compared", "kernel/inductive.kc",
+     "(if (defeq s d pt)", "(if (True)",
+     "I-CTOR infers the constructor type first, and its result I_k ps already forces P' to be convertible to P"),
+    ("kc-ind-occurrence-params-not-checked", "kernel/inductive.kc",
+     "((not (equal (take p args) (fvar-range 0 p)))", "((False)",
+     "the self-check of the generated rules rejects an occurrence with other parameters (same verdict)"),
+    ("kc-proj-prop-by-level-only", "kernel/infer.kc",
+     "(is-prop (or (inductive-prop? (scope-env s) sn ls) (proposition? s st)))",
+     "(is-prop (inductive-prop? (scope-env s) sn ls))",
+     "for a structure-like S the sort of S ps is the declared level at ls, so inference adds nothing"),
+    ("kc-eta-struct-for-propositions", "kernel/defeq.kc",
+     "(and (not (struct-prop? s ty))", "(and (True)",
+     "C-PROOF-IRREL is tried first on every pair, and a data projection out of a proof does not type-check"),
+]
+
+def run_mutant(root, rel, old, new):
+    """Return 'stale', 'survived' or 'killed'."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = os.path.join(tmp, "repo")
+        shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build"))
+        path = os.path.join(dst, rel)
+        text = open(path, encoding="utf-8").read()
+        if text.count(old) != 1:
+            return "stale"
+        open(path, "w", encoding="utf-8").write(text.replace(old, new))
+        env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
+                   XDG_CACHE_HOME=os.path.join(tmp, "cache"))
+        r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
+                           env=env, capture_output=True, text=True, timeout=900)
+        return "survived" if r.returncode == 0 else "killed"
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     only = sys.argv[1] if len(sys.argv) > 1 else ""
-    survived = []
+    failed = []
     for name, rel, old, new in MUTANTS:
         if only and only not in name:
             continue
-        with tempfile.TemporaryDirectory() as tmp:
-            dst = os.path.join(tmp, "repo")
-            shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build"))
-            path = os.path.join(dst, rel)
-            text = open(path, encoding="utf-8").read()
-            if text.count(old) != 1:
-                print(f"STALE   {name}: pattern found {text.count(old)} times in {rel}")
-                survived.append(name)
-                continue
-            open(path, "w", encoding="utf-8").write(text.replace(old, new))
-            env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
-                       XDG_CACHE_HOME=os.path.join(tmp, "cache"))
-            r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
-                               env=env, capture_output=True, text=True, timeout=900)
-            if r.returncode == 0:
-                print(f"SURVIVED {name}")
-                survived.append(name)
-            else:
-                print(f"killed   {name}")
-    print(f"{len(survived)} surviving or stale mutants")
-    sys.exit(1 if survived else 0)
+        r = run_mutant(root, rel, old, new)
+        if r == "stale":
+            print(f"STALE   {name}: pattern not found exactly once in {rel}")
+            failed.append(name)
+        elif r == "survived":
+            print(f"SURVIVED {name}")
+            failed.append(name)
+        else:
+            print(f"killed   {name}")
+    for name, rel, old, new, why in EQUIVALENT:
+        if only and only not in name:
+            continue
+        r = run_mutant(root, rel, old, new)
+        if r == "stale":
+            print(f"STALE   {name} (equivalent): pattern not found exactly once in {rel}")
+            failed.append(name)
+        elif r == "survived":
+            print(f"equivalent (survived, documented) {name}: {why}")
+        else:
+            print(f"equivalent but KILLED — move back to MUTANTS: {name}")
+    print(f"{len(failed)} surviving or stale mutants")
+    sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
     main()

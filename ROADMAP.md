@@ -14,7 +14,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Stage 5 done: nested inductives through the auxiliary mutual translation (`src/kernel/nested.lisp`, SPEC §7.7.1, [ASSUMPTION]). The arena `init-prelude` and the full `Init.Core` export are accepted. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
-| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. To do: the export reader in KC, literals, M3 in KC, proofs of the contracts. |
+| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. To do: the export reader in KC, literals, nested inductives, proofs of the contracts. |
 
 ## KC port (ARCHITECTURE.md ADR-015)
 
@@ -41,13 +41,29 @@ Measured cost (kernel time only, reading excluded; `make kc-kernel-bench`):
 | arena files decided by the CL kernel, 46 files (mean of 10 runs) | 0.5 ms | 7 ms (×15) | 42 ms (×90) |
 | all 234 arena files, including the shell work for undecided items | 324 ms | 330 ms (×1.0) | 388 ms (×1.2) |
 
-Hash-consing and `define-memo` memoisation (ADR-016) are not implemented: no decided arena input needs them. `perf/shared-subterm` is declined (UNKNOWN) by every engine, because it uses inductive types.
+### KC port of M3 (done 2026-12-01)
+
+Deliverables:
+
+- `kernel/inductive.kc`: I-FRESH, I-CLOSED, I-TYPE, I-MUTUAL, I-CTOR, I-UNIV, I-POS, I-RESULT, I-NESTED (UNKNOWN), I-ELIM, I-K, I-REC (mutual, reflexive), block-wide isRec and isReflexive, I-EXPORT (a claim that is not syntactically equal must type-check before the conversion check), and a self-check of the generated objects.
+- `kernel/quot.kc`: Q-INIT, with the fixed types in de Bruijn form.
+- `kernel/reduce.kc`, `infer.kc`, `defeq.kc`, `env.kc`: R-IOTA, R-IOTA-K (index check), R-IOTA-ETA, R-PROJ, R-QUOT, T-PROJ (Prop test: declared result level or inference, as the CL kernel), C-PROJ, C-ETA-STRUCT, C-UNIT; theorems unfold (Q-3).
+- `kernel/encoding.md`: kinds with derived data, `InductiveDecl`, `QuotDecl`, claims, ENC-8.
+- `src/shell/kc-bridge.lisp`: inductive blocks with every claim, quotient records. `verdict.lisp` no longer declines inductive input for the KC engines.
+- ADR-016 (hash-consing, `define-memo`) in both reference interpreters and the compiler; calculus.md C-13.
+
+Exit criteria (executable):
+
+- `kc-kernel-m3-corpus-agrees`: every input of the M3 tests (165 inputs, 1871 verdicts) gives the same verdict on the CL and KC kernels; `kc-kernel-quot-forgeries-agree`; the export fixtures.
+- The kc-subset (KC UNKNOWN where CL decides) is allowed only for literal-rooted cases; any other difference fails the differential tests. Today the count is 0.
+- `make mutants`: the M3 `kc-*` mutants are killed.
+- Arena: see README.md *Status*.
 
 Next:
 
 1. The export reader in KC (`kernel/export.kc`, calculus.md §9 item 6b), so the CL reader leaves the certified trust chain.
 2. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6).
-3. Literals and M3 in KC, with the CL kernel as the oracle.
+3. Literals and nested inductives in KC, with the CL kernel as the oracle.
 
 ## M0 Specification and architecture: DONE
 

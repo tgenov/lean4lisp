@@ -571,7 +571,7 @@ As D-DEF, but no equation is added. An opaque constant never unfolds [MATH; L4L]
 
 ### §7.6 Quotient — Q-INIT
 
-The kernel does not trust a quotient declaration from the input [EXT]. Implementation: `src/kernel/quot.lisp`. Each export `quot` record becomes a quotient declaration `(c, us, T, kind)` (§8.3, M-7).
+The kernel does not trust a quotient declaration from the input [EXT]. Implementation: `kernel/quot.kc` and `src/kernel/quot.lisp`. Each export `quot` record becomes a quotient declaration `(c, us, T, kind)` (§8.3, M-7).
 
 Fixed types (binder names and binder info have no meaning):
 
@@ -599,7 +599,7 @@ Tests: `quot-*` in `test/test-quot.lisp`.
 
 ### §7.7 Inductive types
 
-Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inductive.lisp`. Sources: [MATH; BOOK *Secret Life of Inductive Types*; L4L].
+Normative design: `doc/design/inductive.md`. Implementation: `kernel/inductive.kc` (KC, the trusted kernel) and `src/kernel/inductive.lisp` (CL prototype, the differential oracle). Sources: [MATH; BOOK *Secret Life of Inductive Types*; L4L].
 
 **Input.** An inductive declaration is one mutual block: level parameters `us`, a number of parameters p, and types `(I_j, T_j, ctors_j)`, where each constructor is `(c, C)`. The export reader builds it from one `inductive` record (§8.3, M-6). The other fields of the record are *claims* (I-EXPORT). Surface syntax: `(inductive (u…) p ((I T ((c C) …)) …))`.
 

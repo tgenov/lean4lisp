@@ -357,7 +357,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 
 ### ADR-016 Sharing as an interpreter strategy: hash-consing and `define-memo`
 
-- **Status:** Accepted as a rule. Not implemented yet (calculus.md C-13).
+- **Status:** Accepted and implemented 2026-12-01 (calculus.md C-13): part (g) of `kc/ref/interp.lisp`, part (h) of `kc/ref/interp.py`, and `kc/compile.lisp` (which reuses the functions of interp.lisp). The kernel declares its term walks (`instantiate-at`, `abstract-at`, `subst-levels`, `bvars-below?`, `has-fvar?`, `mentions?`, `constants-of`) and its judgments (`whnf-core`, `whnf`, `infer`, `defeq`) with `define-memo`.
 - **Context:**
   - Real exports share subterms heavily (ADR-010). Without sharing, some kernel functions take exponential time.
   - In the CL prototype, caches keyed by object identity or by a partial key are a known source of bugs. The arena bug class `open-term-cache-context` is an example: a cache key that omits the context depth.
@@ -369,7 +369,8 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - The bug class "cache key omits context" is excluded by construction.
   - A memo hit costs a different amount of fuel from a full evaluation. So an `OutOfFuel` result can differ between strategies, but a value result cannot (calculus.md §4). The differential tests must run with memoisation off on all paths, or exclude `OutOfFuel` results from the comparison.
   - Today `define-memo` has exactly the meaning and the fuel cost of `define` on all three paths.
-  - Measured need (2026-12-01): none yet. The KC kernel walks terms as trees, but no arena input that the M1+M2 fragment decides is large enough to show it: the KC kernel time on all 234 arena files equals the CL kernel time. `perf/shared-subterm` uses inductive types, so every engine declines it. Implement this ADR when M3 makes such inputs decidable.
+  - Measured need (2026-12-01, M3 in KC): without the strategies, arena `perf/shared-subterm` exhausted the 1 GiB heap in `instantiate-at`, and `perf/repeated-subproblem` took 37 s (CL kernel: 0.1 s).
+  - Earlier measurement (M1+M2 only): none. The KC kernel walks terms as trees, but no arena input that the M1+M2 fragment decides is large enough to show it: the KC kernel time on all 234 arena files equals the CL kernel time. `perf/shared-subterm` uses inductive types, so every engine declines it. Implement this ADR when M3 makes such inputs decidable.
 
 ## 4. Mathematical semantics versus evaluation strategy
 

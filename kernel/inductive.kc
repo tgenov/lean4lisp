@@ -1,0 +1,1401 @@
+; kernel/inductive.kc -- inductive declarations: checks and recursor
+; generation (SPECIFICATION.md §7.7; normative design doc/design/inductive.md).
+;
+; Governing principle: the input is untrusted.  The kernel derives every
+; fact it can from the types and the constructor types of the block.  It
+; generates the recursors and their rules itself.  An export input also
+; carries the exporter's redundant data (the claims).  The kernel compares
+; them with the derived facts (I-EXPORT) and rejects any difference.  The
+; environment receives only the generated objects, never the claimed ones,
+; so soundness does not depend on the claims.
+;
+; Order of the checks (the order of src/kernel/inductive.lisp; it fixes the
+; verdict category when one input has several faults):
+;   I-FRESH    at least one type; names fresh and pairwise distinct
+;   D-UPARAMS  the universe parameters are names, pairwise distinct
+;   (p)        the number of parameters is a natural number      (Malformed)
+;   I-CLOSED   types and constructor types are closed            (Malformed)
+;   I-TYPE     each type is a type; its telescope (whnf at each step) has
+;              ≥ p binders and ends in a sort
+;   I-MUTUAL   the parameters and the result levels agree
+;   -- env1 = E + the types (staging) --
+;   I-CTOR     each constructor type is a type; manifest Π parameters that
+;              are definitionally equal to the parameters of the block
+;   I-UNIV     field universes are ≤ the result level (unless it is 0)
+;   I-POS      strict positivity of every field; I-NESTED → (Unsupported)
+;   I-RESULT   the result is syntactically I_k params idx
+;   -- block-wide isRec and isReflexive; env2 = E + types + constructors --
+;   I-ELIM     the elimination universe;  I-K  the K flag
+;   I-EXPORT   (part) the elimination level name from the claimed recursors
+;   I-REC      the generated recursors and rules; env3 = env2 + recursors;
+;              self-check (a failure is a kernel bug: internal abort)
+;   I-EXPORT   the claims equal the derived data
+; The result is (Ok env3).  E itself is a value: a failed check leaves it
+; unchanged (ENV-1).
+;
+; Local variables are de Bruijn levels (calculus.md §6).  The parameters of
+; the block are always the outermost locals, levels 0 … p-1, in every
+; context of this file: in the checks, in the recursor types, in the rules.
+; So the derived objects are stored as telescopes that are closed except
+; for the parameters (open-pis opens them at any depth ≥ p).
+
+(data IndInput (IndType name type ctors) (IndCtor name type))
+(data ClaimSet (NoClaims) (Claims types ctors recs))
+(data Claim
+  (TypeClaim name uparams type num-params num-indices all ctors num-nested is-rec is-reflexive)
+  (CtorClaim name uparams type induct cidx num-params num-fields)
+  (RecClaim name uparams type all num-params num-indices num-motives num-minors rules k)
+  (RuleClaim ctor nfields rhs))
+
+; Working state (kernel/encoding.md §6).
+;   BlockInfo: us, p, the type names, the context of the parameters (levels
+;     0 … p-1, the parameter types of the first type), the result level ℓ,
+;     the TypeInfos and the CtorInfos (all constructors, block order).
+;   TypeInfo: name, input type, tele = Π (indices), Sort ℓ_j (whnf
+;     normalised, closed except for the parameters), the index count, the
+;     input constructors (IndCtor …).
+;   CtorInfo: name, input type, owner (block position of its type), cidx,
+;     ctele = the constructor type with the parameters opened (closed except
+;     for the parameters), nfields, the field sort levels, the positivity
+;     result of each field, the index arguments of the result type (in the
+;     context params, fields).
+(data BlockData (Block us p names pctx level types ctors))
+(data TypeData (TypeInfo name type tele nindices ctors))
+(data CtorData (CtorInfo name type owner cidx ctele nfields levels positivity result-idx))
+(data Positivity (NotRec) (Rec nys owner))
+(data TypeCheckData (TypeChecked pscope level info))
+(data FieldsData (Fields scope result levels positivity))
+(data GeneratedData (GenRec constant rule-types))
+
+;; CONTRACT  check-inductive
+;;   pre:  env built by check-declaration (ENC-5, ENC-6); the other
+;;         arguments any values (unvalidated input)
+;;   post: on result (Ok env'): the block (us, p, types) satisfies every
+;;         check of SPEC §7.7 in ⟦env⟧, the claims (if any) equal the derived
+;;         data, and env' = env plus the types (InductiveK), the
+;;         constructors (CtorK) and the generated recursors (RecK) of the
+;;         block (O-IND-1 … O-IND-5)
+;;   rule: I-FRESH, D-UPARAMS, I-CLOSED, I-TYPE, I-MUTUAL, I-CTOR, I-UNIV,
+;;         I-POS, I-NESTED, I-RESULT, I-ELIM, I-K, I-REC, I-EXPORT
+;;   uses: type-names, ctor-names-of-types, rec-name, check-block-fresh,
+;;         check-uparams, check-num-params, check-block-closed, check-types,
+;;         stage-types, check-ctors, block-rec?, block-reflexive?,
+;;         block-axioms, stage-ctors, large-elim?, k-like?, elim-name,
+;;         generate-recursors, stage-recs, self-check, compare-claims
+(define (check-inductive env us p types claims)
+  (let* ((names (type-names types))
+         (all-names (append names (append (ctor-names-of-types types) (map-rec-names names))))
+         (fresh (check-block-fresh env types all-names))                ; I-FRESH
+         (good-us (check-uparams us))                                   ; D-UPARAMS
+         (good-p (check-num-params p))
+         (closed (check-block-closed types))                            ; I-CLOSED
+         (blk0 (check-types (Scope env us (empty-context)) us p names types)) ; I-TYPE, I-MUTUAL
+         (env1 (stage-types env blk0 (False) (False) (Nil)))
+         (blk (with-ctors blk0 (check-ctors env1 blk0)))                ; I-CTOR … I-RESULT
+         (is-rec (block-rec? blk))
+         (is-refl (block-reflexive? blk))
+         (axioms (block-axioms env types names))
+         (env2 (stage-ctors (stage-types env blk is-rec is-refl axioms) blk axioms))
+         (large (large-elim? blk))                                      ; I-ELIM
+         (k (k-like? blk))                                              ; I-K
+         (elim (elim-name blk claims large))                            ; I-EXPORT (level name)
+         (gens (generate-recursors env2 blk elim k axioms))             ; I-REC
+         (env3 (stage-recs env2 gens))
+         (sane (self-check env3 gens))
+         (exported (compare-claims env3 blk claims gens is-rec is-refl k))) ; I-EXPORT
+    (Ok env3)))
+
+; ------------------------------------------------------------------
+; Names
+
+;; CONTRACT  rec-name
+;;   pre:  n a name
+;;   post: the name n.rec of the recursor of the type n
+;;   rule: I-REC
+;;   uses: none
+(define (rec-name n) (Str n "rec"))
+
+;; CONTRACT  map-rec-names
+;;   pre:  names a list of names
+;;   post: the list of (rec-name n) for n in names
+;;   rule: I-FRESH (generated names)
+;;   uses: rec-name
+(define (map-rec-names names)
+  (match names
+    ((Nil) (Nil))
+    ((Cons n rest) (Cons (rec-name n) (map-rec-names rest)))))
+
+;; CONTRACT  type-names
+;;   pre:  types a list of (IndType name type ctors)
+;;   post: the list of the type names, in order
+;;   rule: none (accessor)
+;;   uses: none
+(define (type-names types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest) (match t ((IndType n ty cs) (Cons n (type-names rest)))))))
+
+;; CONTRACT  ctor-names
+;;   pre:  ctors a list of (IndCtor name type)
+;;   post: the list of the constructor names, in order
+;;   rule: none (accessor)
+;;   uses: none
+(define (ctor-names ctors)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons c rest) (match c ((IndCtor n ty) (Cons n (ctor-names rest)))))))
+
+;; CONTRACT  ctor-names-of-types
+;;   pre:  types a list of (IndType name type ctors)
+;;   post: the names of all constructors of the block, in block order
+;;   rule: none (accessor)
+;;   uses: ctor-names, append
+(define (ctor-names-of-types types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest) (match t ((IndType n ty cs) (append (ctor-names cs) (ctor-names-of-types rest)))))))
+
+; ------------------------------------------------------------------
+; I-FRESH, D-UPARAMS, I-CLOSED
+
+;; CONTRACT  check-block-fresh
+;;   pre:  env an environment; all-names the type, constructor and
+;;         recursor names of the block
+;;   post: on return: the block has at least one type, no name of all-names
+;;         is in E, and the names are pairwise distinct
+;;   rule: I-FRESH
+;;   uses: all?, env-lookup, distinct?
+(define (check-block-fresh env types all-names)
+  (cond
+    ((equal types (Nil)) (abort (Reject) "an inductive declaration must declare at least one type"))
+    ((not (all? (lambda (n) (match (env-lookup env n) ((None) (True)) ((Some c) (False)))) all-names))
+     (abort (Reject) "a name of the inductive block is already declared"))
+    ((not (distinct? all-names)) (abort (Reject) "duplicate name in the inductive block"))
+    (else (True))))
+
+;; CONTRACT  check-num-params
+;;   pre:  p any value
+;;   post: on return: p is an integer ≥ 0
+;;   rule: SPEC §7.7 (input: the number of parameters)
+;;   uses: none
+(define (check-num-params p)
+  (if (and (int? p) (not (< p 0)))
+      (True)
+      (abort (Malformed) "the number of parameters must be a natural number")))
+
+;; CONTRACT  check-block-closed
+;;   pre:  types a list of (IndType name type ctors)
+;;   post: on return: every type and every constructor type has no loose
+;;         bound variable and no free variable
+;;   rule: I-CLOSED
+;;   uses: check-closed, check-ctors-closed
+(define (check-block-closed types)
+  (match types
+    ((Nil) (True))
+    ((Cons t rest)
+     (match t
+       ((IndType n ty cs)
+        (seq (check-closed ty) (seq (check-ctors-closed cs) (check-block-closed rest))))))))
+
+;; CONTRACT  check-ctors-closed
+;;   pre:  ctors a list of (IndCtor name type)
+;;   post: on return: every constructor type is closed
+;;   rule: I-CLOSED
+;;   uses: check-closed
+(define (check-ctors-closed ctors)
+  (match ctors
+    ((Nil) (True))
+    ((Cons c rest) (match c ((IndCtor n ty) (seq (check-closed ty) (check-ctors-closed rest)))))))
+
+; ------------------------------------------------------------------
+; I-TYPE, I-MUTUAL
+
+;; CONTRACT  check-types
+;;   pre:  s0 = (Scope env us ·); p ≥ 0; types non-empty, closed
+;;   post: on result (Block us p names pctx ℓ infos (Nil)): for each type j,
+;;         us; · ⊢ T_j : Sort s, and T_j ~>* Π (ps : P) (is : X_j), Sort ℓ_j
+;;         by whnf at each binder, with the parameter types P of the first
+;;         type (pctx) and P_j ≡ P, and ℓ_j == ℓ (ℓ = ℓ_1)
+;;   rule: I-TYPE, I-MUTUAL
+;;   uses: check-type, check-more-types
+(define (check-types s0 us p names types)
+  (match types
+    ((Cons t0 rest)
+     (match (check-type s0 p (None) t0)
+       ((TypeChecked sp l info)
+        (Block us p names (scope-ctx sp) l (Cons info (check-more-types s0 p sp l rest)) (Nil)))))))
+
+;; CONTRACT  check-more-types
+;;   pre:  sp the parameter scope of the first type; l its result level
+;;   post: the TypeInfos of types, each checked as in check-types, with
+;;         P_j ≡ P and ℓ_j == l
+;;   rule: I-TYPE, I-MUTUAL
+;;   uses: check-type, level-equiv
+(define (check-more-types s0 p sp l types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest)
+     (match (check-type s0 p (Some sp) t)
+       ((TypeChecked sp2 l2 info)
+        (if (level-equiv l2 l)
+            (Cons info (check-more-types s0 p sp l rest))
+            (abort (Reject) "the result universe differs from the first type of the block")))))))
+
+;; CONTRACT  check-type
+;;   pre:  s0 = (Scope env us ·); t = (IndType name ty ctors), ty closed;
+;;         ref (None) for the first type, else (Some sp) with sp the
+;;         parameter scope of the first type
+;;   post: on result (TypeChecked sp' ℓ_j info): us; · ⊢ ty : Sort s;
+;;         ty ~>* Π (ps : P) (is : X), Sort ℓ_j with whnf at each binder;
+;;         sp' is s0 with the p parameters; for a later type P ≡ the
+;;         parameter types of sp (and sp' has those types); info holds the
+;;         index telescope tele = Π (is : X), Sort ℓ_j, closed except for
+;;         the parameters
+;;   rule: I-TYPE, I-MUTUAL
+;;   uses: ensure-sort, infer, open-params, open-indices, close-pis,
+;;         scope-depth
+(define (check-type s0 p ref t)
+  (match t
+    ((IndType name ty ctors)
+     (let* ((u (ensure-sort s0 (infer s0 ty)))                          ; I-TYPE
+            (pp (open-params s0 ty 0 p ref)))
+       (match pp
+         ((MkPair sp body)
+          (match (open-indices sp body)
+            ((MkPair si l)
+             (TypeChecked sp l (TypeInfo name ty (close-pis si p (Sort l))
+                                         (- (scope-depth si) p) ctors))))))))))
+
+;; CONTRACT  open-params
+;;   pre:  s a scope of depth i (the parameters 0 … i-1); ty well typed in s
+;;   post: on result (MkPair s' body): ty ~>* Π (x_i : A_i) … (x_{p-1} : …), body
+;;         with whnf before each binder; s' = s plus the parameters i … p-1.
+;;         For the first type (ref = (None)) the parameter types are the
+;;         binder types.  For a later type each binder type is
+;;         definitionally equal to the parameter type of the first type,
+;;         and s' has that type (the same parameter variables).
+;;   rule: I-TYPE (≥ p binders), I-MUTUAL (P_j ≡ P_1)
+;;   uses: whnf, defeq, scope-push, scope-local, local-type, open-body
+(define (open-params s ty i p ref)
+  (if (= i p)
+      (MkPair s ty)
+      (match (whnf s ty)
+        ((Pi d b)
+         (let pt (match ref
+                   ((None) d)
+                   ((Some sp) (let r (local-type (scope-local sp i))
+                                (if (defeq s d r)
+                                    r
+                                    (abort (Reject) "a parameter differs from the first type of the block")))))
+           (open-params (scope-push s (LocalDecl pt)) (open-body b i) (+ i 1) p ref)))
+        (_ (abort (Reject) "an inductive type has fewer binders than parameters")))))
+
+;; CONTRACT  open-indices
+;;   pre:  ty well typed in s
+;;   post: on result (MkPair s' ℓ): ty ~>* Π (is : X), Sort ℓ with whnf
+;;         before each binder; s' = s plus the indices
+;;   rule: I-TYPE (the telescope ends in a sort)
+;;   uses: whnf, scope-push, scope-depth, open-body
+(define (open-indices s ty)
+  (match (whnf s ty)
+    ((Pi d b) (open-indices (scope-push s (LocalDecl d)) (open-body b (scope-depth s))))
+    ((Sort l) (MkPair s l))
+    (_ (abort (Reject) "the type of an inductive type is not a telescope that ends in a sort"))))
+
+;; CONTRACT  scope-ctx
+;;   pre:  s a scope
+;;   post: its context Γ
+;;   rule: none (accessor)
+;;   uses: none
+(define (scope-ctx s) (match s ((Scope env us ctx) ctx)))
+
+; ------------------------------------------------------------------
+; Staging: the environments env1, env2 and env3
+
+;; CONTRACT  stage-types
+;;   pre:  every name of blk is fresh in env (I-FRESH); I-TYPE and I-MUTUAL
+;;         passed
+;;   post: env plus each type of blk as a constant of kind InductiveK with
+;;         the given flags and axiom set
+;;   rule: SPEC §7.7 (staging [ARCH]; the types enter E only in the result)
+;;   uses: env-insert, ctor-names
+(define (stage-types env blk is-rec is-refl axioms)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (stage-type-list env us p names lvl types is-rec is-refl axioms))))
+
+;; CONTRACT  stage-type-list
+;;   pre:  as stage-types
+;;   post: env plus the constants of the TypeInfos in types
+;;   rule: SPEC §7.7 (staging)
+;;   uses: env-insert, ctor-names
+(define (stage-type-list env us p names lvl types is-rec is-refl axioms)
+  (match types
+    ((Nil) env)
+    ((Cons t rest)
+     (match t
+       ((TypeInfo n ty tele nidx cs)
+        (stage-type-list
+         (env-insert env n (Constant n (InductiveK p nidx names (ctor-names cs) is-rec is-refl lvl)
+                                     us ty (None) 0 (NoHint) axioms))
+         us p names lvl rest is-rec is-refl axioms))))))
+
+;; CONTRACT  stage-ctors
+;;   pre:  every check of the constructors passed; env has the types
+;;   post: env plus each constructor of blk as a constant of kind CtorK
+;;   rule: SPEC §7.7 (staging)
+;;   uses: env-insert, nth
+(define (stage-ctors env blk axioms)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (stage-ctor-list env us p names ctors axioms))))
+
+;; CONTRACT  stage-ctor-list
+;;   pre:  as stage-ctors
+;;   post: env plus the constants of the CtorInfos in ctors
+;;   rule: SPEC §7.7 (staging)
+;;   uses: env-insert, nth
+(define (stage-ctor-list env us p names ctors axioms)
+  (match ctors
+    ((Nil) env)
+    ((Cons c rest)
+     (match c
+       ((CtorInfo n ty owner cidx ctele nf lvls pos idx)
+        (stage-ctor-list
+         (env-insert env n (Constant n (CtorK (nth names owner) cidx p nf) us ty (None) 0 (NoHint) axioms))
+         us p names rest axioms))))))
+
+;; CONTRACT  stage-recs
+;;   pre:  env2 has the types and constructors; gens the generated
+;;         recursors
+;;   post: env2 plus the recursor constants
+;;   rule: I-REC (staging)
+;;   uses: env-insert, constant-name
+(define (stage-recs env gens)
+  (match gens
+    ((Nil) env)
+    ((Cons g rest)
+     (match g ((GenRec c rts) (stage-recs (env-insert env (constant-name c) c) rest))))))
+
+;; CONTRACT  with-ctors
+;;   pre:  blk a BlockData
+;;   post: blk with its constructor list replaced by ctors
+;;   rule: none (helper)
+;;   uses: none
+(define (with-ctors blk ctors)
+  (match blk ((Block us p names pctx lvl types old) (Block us p names pctx lvl types ctors))))
+
+;; CONTRACT  block-axioms
+;;   pre:  every constant in the types and constructor types, other than
+;;         the block types, is in env (I-TYPE and I-CTOR passed)
+;;   post: the union of the axiom sets of those constants (ENC-7)
+;;   rule: SPEC §9.5 (axiom tracking: every constant of the block has the
+;;         axioms of the constants used in its types)
+;;   uses: block-constants, remove-names, axioms-of-names
+(define (block-axioms env types names)
+  (axioms-of-names env (remove-names (block-constants types (Nil)) names) (Nil)))
+
+;; CONTRACT  block-constants
+;;   pre:  types a list of (IndType …); acc a list of names, no duplicates
+;;   post: acc plus the constants of every type and constructor type
+;;   rule: SPEC §9.5
+;;   uses: expr-constants, ctors-constants
+(define (block-constants types acc)
+  (match types
+    ((Nil) acc)
+    ((Cons t rest)
+     (match t ((IndType n ty cs) (block-constants rest (ctors-constants cs (expr-constants ty acc))))))))
+
+;; CONTRACT  ctors-constants
+;;   pre:  ctors a list of (IndCtor …); acc as block-constants
+;;   post: acc plus the constants of every constructor type
+;;   rule: SPEC §9.5
+;;   uses: expr-constants
+(define (ctors-constants ctors acc)
+  (match ctors
+    ((Nil) acc)
+    ((Cons c rest) (match c ((IndCtor n ty) (ctors-constants rest (expr-constants ty acc)))))))
+
+;; CONTRACT  remove-names
+;;   pre:  xs, names lists of names
+;;   post: the elements of xs that are not in names
+;;   rule: none (helper)
+;;   uses: member?
+(define (remove-names xs names)
+  (match xs
+    ((Nil) (Nil))
+    ((Cons x rest) (if (member? x names) (remove-names rest names) (Cons x (remove-names rest names))))))
+
+; ------------------------------------------------------------------
+; I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+
+;; CONTRACT  check-ctors
+;;   pre:  env1 = E plus the types of blk; I-TYPE and I-MUTUAL passed
+;;   post: on result: the CtorInfos of all constructors, in block order;
+;;         each constructor passed I-CTOR, I-UNIV, I-POS and I-RESULT
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: check-type-ctors
+(define (check-ctors env1 blk)
+  (match blk ((Block us p names pctx lvl types ctors) (check-type-ctors env1 blk 0 types))))
+
+;; CONTRACT  check-type-ctors
+;;   pre:  as check-ctors; j the block position of the first type in types
+;;   post: the CtorInfos of the constructors of types, in order
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: check-ctor-list, append
+(define (check-type-ctors env1 blk j types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest)
+     (match t
+       ((TypeInfo n ty tele nidx cs)
+        (append (check-ctor-list env1 blk j n 0 cs) (check-type-ctors env1 blk (+ j 1) rest)))))))
+
+;; CONTRACT  check-ctor-list
+;;   pre:  as check-ctors; cs the constructors of the type tname at block
+;;         position owner; cidx the position of the first one
+;;   post: their CtorInfos, in order
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: check-ctor
+(define (check-ctor-list env1 blk owner tname cidx cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (let info (check-ctor env1 blk owner tname cidx c)
+       (Cons info (check-ctor-list env1 blk owner tname (+ cidx 1) rest))))))
+
+;; CONTRACT  check-ctor
+;;   pre:  env1 = E plus the types; c = (IndCtor name ty), ty closed
+;;   post: on result (CtorInfo …): us; · ⊢ ty : Sort s in env1;
+;;         ty = Π (ps : P') (bs : F), R with manifest Π binders, P'_i ≡ P_i;
+;;         every field passed I-UNIV and I-POS; R = I_owner.{us} ps idx
+;;         syntactically (I-RESULT)
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: ensure-sort, infer, ctor-params, ctor-fields, check-result,
+;;         length
+(define (check-ctor env1 blk owner tname cidx c)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (match c
+       ((IndCtor name ty)
+        (let* ((s1 (Scope env1 us (empty-context)))
+               (u (ensure-sort s1 (infer s1 ty)))                       ; I-CTOR
+               (ctele (ctor-params s1 ty 0 p (Scope env1 us pctx))))
+          (match (ctor-fields (Scope env1 us pctx) blk ctele (Nil) (Nil))
+            ((Fields sf res lvls poss)
+             (let idx (check-result sf blk owner tname res)            ; I-RESULT
+               (CtorInfo name ty owner cidx ctele (length lvls) lvls poss idx))))))))))
+
+;; CONTRACT  ctor-params
+;;   pre:  s a scope of depth i (parameters 0 … i-1); ty well typed in s;
+;;         sp the parameter scope of the block
+;;   post: on result body: ty = Π (x_i : A_i) … (x_{p-1} : …), body with
+;;         manifest Π binders (no reduction), each A_k ≡ the parameter type
+;;         k of the block; the parameters are opened as the variables of
+;;         levels i … p-1
+;;   rule: I-CTOR (manifest Π, parameters agree; arena 056_reduceCtorType)
+;;   uses: defeq, scope-local, local-type, scope-push, open-body
+(define (ctor-params s ty i p sp)
+  (if (= i p)
+      ty
+      (match ty
+        ((Pi d b)
+         (let pt (local-type (scope-local sp i))
+           (if (defeq s d pt)
+               (ctor-params (scope-push s (LocalDecl pt)) (open-body b i) (+ i 1) p sp)
+               (abort (Reject) "a parameter of a constructor differs from the parameter of its type"))))
+        (_ (abort (Reject) "a constructor has fewer binders than parameters")))))
+
+;; CONTRACT  ctor-fields
+;;   pre:  s = the parameter scope plus the fields before ty; ty the rest of
+;;         the constructor type, well typed in s; lvls, poss the results for
+;;         the earlier fields, newest first
+;;   post: on result (Fields s' R levels poss): ty = Π (bs : F), R with
+;;         manifest Π binders; for each field, F_i : Sort s_i (levels), and
+;;         s_i ≤ ℓ unless ℓ == 0 (I-UNIV), and F_i is strictly positive
+;;         (poss, I-POS); s' = s plus the fields
+;;   rule: I-CTOR, I-UNIV, I-POS
+;;   uses: ensure-sort, infer, level-equiv, level<=, positivity, scope-push,
+;;         scope-depth, open-body, reverse
+(define (ctor-fields s blk ty lvls poss)
+  (match ty
+    ((Pi d b)
+     (match blk
+       ((Block us p names pctx lvl types ctors)
+        (let* ((sl (ensure-sort s (infer s d)))                         ; I-CTOR
+               (univ (if (or (level-equiv lvl (Zero)) (level<= sl lvl))  ; I-UNIV
+                         (True)
+                         (abort (Reject) "a constructor field is in a universe that is too large")))
+               (pos (positivity s blk d 0))                             ; I-POS
+               (k (scope-depth s)))
+          (ctor-fields (scope-push s (LocalDecl d)) blk (open-body b k)
+                       (Cons sl lvls) (Cons pos poss))))))
+    (_ (Fields s ty (reverse lvls) (reverse poss)))))
+
+;; CONTRACT  positivity
+;;   pre:  ty well typed in s (a field type, or the rest of one after nys
+;;         Π binders y); env of s = E plus the block types
+;;   post: on result (NotRec): no block type occurs in whnf ty; on result
+;;         (Rec n j): ty ~>* Π (ys : Y), I_j.{us} ps idx with whnf before
+;;         each binder, n = nys + |ys|, no block type in any Y, and the
+;;         occurrence passed block-occurrence.  A non-positive occurrence
+;;         aborts (Reject); a nested occurrence aborts (Unsupported).
+;;   rule: I-POS, I-NESTED
+;;   uses: whnf, mentions?, scope-push, scope-depth, open-body,
+;;         block-occurrence, nested?
+(define (positivity s blk ty nys)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (let w (whnf s ty)
+       (if (not (mentions? w names))
+           (NotRec)
+           (match w
+             ((Pi d b)
+              (if (mentions? d names)
+                  (abort (Reject) "non-positive occurrence of a block type in a field")
+                  (positivity (scope-push s (LocalDecl d)) blk (open-body b (scope-depth s)) (+ nys 1))))
+             (_ (match (block-occurrence blk w)
+                  ((Some occ) (match occ ((MkPair j idx) (Rec nys j))))
+                  ((None)
+                   (if (nested? s w)
+                       (abort (Unsupported) "nested inductive occurrence (not supported yet)")    ; I-NESTED
+                       (abort (Reject) "non-positive occurrence of a block type in a field")))))))))))
+
+;; CONTRACT  nested?
+;;   pre:  s a scope
+;;   post: (True) iff the head of e is an inductive type of E
+;;   rule: I-NESTED
+;;   uses: app-head, lookup-kind
+(define (nested? s e)
+  (match (app-head e)
+    ((Const n ls) (match (lookup-kind (scope-env s) n)
+                    ((Some k) (match k ((InductiveK p ni all cs r rf l) (True)) (_ (False))))
+                    ((None) (False))))
+    (_ (False))))
+
+;; CONTRACT  block-occurrence
+;;   pre:  e an expression in the context params, …
+;;   post: (None) if the head of e is not a block type.  (Some (MkPair j
+;;         idx)) if e = I_j.{us} ps idx with the levels exactly the
+;;         parameters us, p + (index count of I_j) arguments, ps exactly the
+;;         parameter variables (FVar 0) … (FVar p-1), and no block type in
+;;         idx.  If the head is a block type but one condition fails: abort
+;;         (Reject).
+;;   rule: I-POS (last case), I-RESULT
+;;   uses: app-head, app-args, position, params-as-levels, nth, length,
+;;         take, drop, fvar-range, all?, mentions?, type-nindices
+(define (block-occurrence blk e)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (match (app-head e)
+       ((Const n ls)
+        (match (position n names)
+          ((Some j)
+           (let args (app-args e)
+             (cond
+               ((not (equal ls (params-as-levels us)))
+                (abort (Reject) "an occurrence of a block type with universe levels other than its parameters"))
+               ((not (= (length args) (+ p (type-nindices (nth types j)))))
+                (abort (Reject) "an occurrence of a block type with the wrong number of arguments"))
+               ((not (equal (take p args) (fvar-range 0 p)))
+                (abort (Reject) "an occurrence of a block type whose parameters are not the parameters of the block"))
+               ((not (all? (lambda (a) (not (mentions? a names))) (drop p args)))
+                (abort (Reject) "an occurrence of a block type in an index"))
+               (else (Some (MkPair j (drop p args)))))))
+          ((None) (None))))
+       (_ (None))))))
+
+;; CONTRACT  type-nindices
+;;   pre:  t a TypeInfo
+;;   post: its number of indices
+;;   rule: none (accessor)
+;;   uses: none
+(define (type-nindices t) (match t ((TypeInfo n ty tele nidx cs) nidx)))
+
+;; CONTRACT  params-as-levels
+;;   pre:  us a list of names
+;;   post: the list of (Param u) for u in us
+;;   rule: none (helper: the levels I.{us})
+;;   uses: none
+(define (params-as-levels us)
+  (match us ((Nil) (Nil)) ((Cons u rest) (Cons (Param u) (params-as-levels rest)))))
+
+;; CONTRACT  check-result
+;;   pre:  res the body of a constructor telescope, in the scope s of the
+;;         parameters and fields; tname the type at block position owner
+;;   post: on result idx: res = I_owner.{us} ps idx syntactically, with the
+;;         conditions of block-occurrence
+;;   rule: I-RESULT
+;;   uses: app-head, block-occurrence
+(define (check-result s blk owner tname res)
+  (match (app-head res)
+    ((Const n ls)
+     (if (equal n tname)
+         (match (block-occurrence blk res)
+           ((Some occ) (match occ ((MkPair j idx) (if (= j owner) idx (abort (MatchFailure) n))))))
+         (abort (Reject) "the result type of a constructor is not its inductive type")))
+    (_ (abort (Reject) "the result type of a constructor is not its inductive type"))))
+
+; ------------------------------------------------------------------
+; Block-wide flags, I-ELIM, I-K
+
+;; CONTRACT  block-rec?
+;;   pre:  blk with its CtorInfos
+;;   post: (True) iff some constructor of the block has a recursive field
+;;   rule: I-EXPORT (block-wide isRec, SPEC §7.7)
+;;   uses: all?
+(define (block-rec? blk)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (not (all? (lambda (c) (match c ((CtorInfo n ty o ci ct nf lv poss idx)
+                                      (all? (lambda (x) (match x ((NotRec) (True)) (_ (False)))) poss))))
+                ctors)))))
+
+;; CONTRACT  block-reflexive?
+;;   pre:  blk with its CtorInfos
+;;   post: (True) iff some recursive field of the block has a non-empty
+;;         telescope ys
+;;   rule: I-EXPORT (block-wide isReflexive, SPEC §7.7)
+;;   uses: all?
+(define (block-reflexive? blk)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (not (all? (lambda (c) (match c ((CtorInfo n ty o ci ct nf lv poss idx)
+                                      (all? (lambda (x) (match x ((Rec nys j) (= nys 0)) (_ (True))))
+                                            poss))))
+                ctors)))))
+
+;; CONTRACT  large-elim?
+;;   pre:  blk with its CtorInfos (all checks passed)
+;;   post: (True) iff 1 ≤ ℓ for all valuations, or the block has one type
+;;         and that type has zero constructors, or one constructor whose
+;;         every field is a proof (its sort level == 0) or occurs directly
+;;         as an index argument of the constructor's result type
+;;   rule: I-ELIM [MATH]
+;;   uses: level<=, fields-elim-ok?
+(define (large-elim? blk)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (or (level<= (Succ (Zero)) lvl)
+         (and (= (length types) 1)
+              (match ctors
+                ((Nil) (True))
+                ((Cons c more) (and (equal more (Nil)) (fields-elim-ok? c p)))))))))
+
+;; CONTRACT  fields-elim-ok?
+;;   pre:  c a CtorInfo; p the number of parameters
+;;   post: (True) iff every field i (the variable (FVar p+i) of the check
+;;         context) has sort level == 0 or occurs in the result indices
+;;   rule: I-ELIM
+;;   uses: fields-elim-ok-from?
+(define (fields-elim-ok? c p)
+  (match c ((CtorInfo n ty o ci ct nf lvls poss idx) (fields-elim-ok-from? lvls p idx))))
+
+;; CONTRACT  fields-elim-ok-from?
+;;   pre:  lvls the sort levels of the fields from level k on
+;;   post: as fields-elim-ok?, for those fields
+;;   rule: I-ELIM
+;;   uses: level-equiv, member?
+(define (fields-elim-ok-from? lvls k idx)
+  (match lvls
+    ((Nil) (True))
+    ((Cons l rest) (and (or (level-equiv l (Zero)) (member? (FVar k) idx))
+                        (fields-elim-ok-from? rest (+ k 1) idx)))))
+
+;; CONTRACT  k-like?
+;;   pre:  blk with its CtorInfos
+;;   post: (True) iff ℓ == 0, the block has one type, and that type has
+;;         exactly one constructor, with zero fields
+;;   rule: I-K
+;;   uses: level-equiv, length
+(define (k-like? blk)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (and (level-equiv lvl (Zero))
+          (and (= (length types) 1)
+               (match ctors
+                 ((Cons c more) (and (equal more (Nil))
+                                     (match c ((CtorInfo n ty o ci ct nf lv poss idx) (= nf 0)))))
+                 ((Nil) (False))))))))
+
+; ------------------------------------------------------------------
+; The elimination universe name (I-EXPORT, design §6)
+
+;; CONTRACT  elim-name
+;;   pre:  blk checked; claims a ClaimSet; large the result of large-elim?
+;;   post: (Some u) if large, where u is the first level parameter of the
+;;         claimed recursors (all claims must agree), or a fresh name u,
+;;         u_1, … if there are no claims; (None) if not large.  Each claimed
+;;         level parameter list must be (u us) if large, us if not; else
+;;         abort (Reject), or (Malformed) if it is not a list.
+;;   rule: I-EXPORT (the elimination level name), I-REC
+;;   uses: claimed-elim-name, fresh-uparam
+(define (elim-name blk claims large)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (let found (match claims
+                  ((NoClaims) (None))
+                  ((Claims tcs ccs rcs) (claimed-elim-name us rcs large (None))))
+       (if large
+           (match found ((Some u) found) ((None) (Some (fresh-uparam us))))
+           (None))))))
+
+;; CONTRACT  claimed-elim-name
+;;   pre:  rcs a list of RecClaims; acc the name found so far
+;;   post: as elim-name, for the claims rcs
+;;   rule: I-EXPORT
+;;   uses: list?, length, name?, member?
+(define (claimed-elim-name us rcs large acc)
+  (match rcs
+    ((Nil) acc)
+    ((Cons rc rest)
+     (match rc
+       ((RecClaim n lps ty all np ni nmot nmin rules k)
+        (cond
+          ((not (list? lps)) (abort (Malformed) "export data: bad level parameters"))
+          (large
+           (match lps
+             ((Cons u more)
+              (cond
+                ((not (and (equal more us) (and (name? u) (not (member? u us)))))
+                 (abort (Reject) "export data mismatch: the level parameters of a recursor are not (u us)"))
+                ((match acc ((Some v) (not (equal u v))) ((None) (False)))
+                 (abort (Reject) "export data mismatch: the recursors use different elimination universes"))
+                (else (claimed-elim-name us rest large (Some u)))))
+             ((Nil) (abort (Reject) "export data mismatch: the level parameters of a recursor are not (u us)"))))
+          ((equal lps us) (claimed-elim-name us rest large acc))
+          (else (abort (Reject) "export data mismatch: the level parameters of a recursor are not us"))))))))
+
+;; CONTRACT  fresh-uparam
+;;   pre:  us a list of names
+;;   post: the name u if it is not in us, else the first of u_1, u_2, …
+;;         that is not in us (Lean's convention)
+;;   rule: I-REC (surface input: the elimination level name)
+;;   uses: member?, fresh-uparam-from
+(define (fresh-uparam us)
+  (if (member? (Str (Anon) "u") us) (fresh-uparam-from us 1) (Str (Anon) "u")))
+
+;; CONTRACT  fresh-uparam-from
+;;   pre:  i ≥ 1
+;;   post: the first name u_j, j ≥ i, that is not in us
+;;   rule: I-REC
+;;   uses: member?, append, int-digits
+(define (fresh-uparam-from us i)
+  (let n (Str (Anon) (append "u_" (int-digits i)))
+    (if (member? n us) (fresh-uparam-from us (+ i 1)) n)))
+
+;; CONTRACT  int-digits
+;;   pre:  n ≥ 0
+;;   post: the decimal digits of n, as a list of code points
+;;   rule: none (helper)
+;;   uses: append
+(define (int-digits n)
+  (if (< n 10)
+      (list (+ 48 n))
+      (append (int-digits (div n 10)) (list (+ 48 (mod n 10))))))
+
+; ------------------------------------------------------------------
+; I-REC: recursor generation
+;
+; Context layout of every generated object, by de Bruijn level:
+;   0 … p-1            the parameters ps
+;   p … p+m-1          the motives (m = number of types)
+;   p+m … q-1          the minor premises (one per constructor, block order;
+;                      q = p + m + number of constructors)
+;   q …                the indices and the major premise (recursor type), or
+;                      the fields of a constructor (rule rhs and rule type)
+; open-pis puts the binders of a stored telescope at the current depth;
+; close-pis and close-lams abstract them again.
+
+;; CONTRACT  generate-recursors
+;;   pre:  env2 = E plus the types and constructors of blk; all checks of
+;;         the block passed; elim from elim-name; k from k-like?
+;;   post: one GenRec per type of the block, in order: the recursor
+;;         constant I_j.rec.{[u,] us} of kind RecK with the type and rules
+;;         of SPEC §7.7 I-REC, and the list of rule types
+;;         Π ps motives minors bs, motive_k idx_c (c ps bs)
+;;   rule: I-REC, I-K (O-IND-4)
+;;   uses: params-as-levels, push-motives, push-minors, gen-recs
+(define (generate-recursors env2 blk elim k axioms)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (let* ((rec-us (match elim ((Some u) (Cons u us)) ((None) us)))
+            (elim-level (match elim ((Some u) (Param u)) ((None) (Zero))))
+            (s0 (Scope env2 rec-us pctx))
+            (sm (push-motives s0 blk types elim-level))
+            (sn (push-minors sm blk ctors 0)))
+       (gen-recs sn blk types 0 rec-us k axioms)))))
+
+;; CONTRACT  push-motives
+;;   pre:  s the parameter scope (depth p + j); types the TypeInfos from
+;;         block position j on
+;;   post: s plus one motive per type: motive_j : Π (is : X_j)
+;;         (t : I_j ps is), Sort elim-level
+;;   rule: I-REC (motives)
+;;   uses: motive-type, scope-push
+(define (push-motives s blk types elim-level)
+  (match types
+    ((Nil) s)
+    ((Cons t rest)
+     (push-motives (scope-push s (LocalDecl (motive-type s blk t elim-level))) blk rest elim-level))))
+
+;; CONTRACT  motive-type
+;;   pre:  s a scope of depth d ≥ p whose first p locals are the parameters
+;;   post: Π (is : X) (t : I.{us} ps is), Sort elim-level for the type t,
+;;         using only the parameters (levels < p)
+;;   rule: I-REC
+;;   uses: open-pis, type-app, scope-push, scope-depth, close-pis
+(define (motive-type s blk t elim-level)
+  (match t
+    ((TypeInfo n ty tele nidx cs)
+     (match (open-pis s tele)
+       ((MkPair si body)
+        (let d (scope-depth s)
+          (close-pis (scope-push si (LocalDecl (type-app blk n d nidx))) d (Sort elim-level))))))))
+
+;; CONTRACT  type-app
+;;   pre:  the indices of the type n are the locals of levels d … d+nidx-1
+;;   post: n.{us} ps is = (Const n us) (FVar 0) … (FVar p-1) (FVar d) …
+;;   rule: I-REC
+;;   uses: apply-args, params-as-levels, append, fvar-range
+(define (type-app blk n d nidx)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (apply-args (Const n (params-as-levels us)) (append (fvar-range 0 p) (fvar-range d (+ d nidx)))))))
+
+;; CONTRACT  push-minors
+;;   pre:  s has the parameters and the motives (depth p + m + i); ctors
+;;         the CtorInfos from block position i on
+;;   post: s plus one minor premise per constructor (minor-type)
+;;   rule: I-REC (minor premises)
+;;   uses: minor-type, scope-push
+(define (push-minors s blk ctors i)
+  (match ctors
+    ((Nil) s)
+    ((Cons c rest) (push-minors (scope-push s (LocalDecl (minor-type s blk c))) blk rest (+ i 1)))))
+
+;; CONTRACT  minor-type
+;;   pre:  s has the parameters and the motives, then possibly earlier
+;;         minors (depth d); c a CtorInfo of the type at block position k
+;;   post: Π (bs : F) (ih_i : Π (ys : Y_i), motive_{m_i} idx'_i (b_i ys))…,
+;;         motive_k idx_c (c ps bs), with one ih per recursive field, in
+;;         order (SPEC §7.7 I-REC)
+;;   rule: I-REC (minor premise of c)
+;;   uses: open-pis, push-ihs, ctor-app, motive-app, close-pis, scope-depth
+(define (minor-type s blk c)
+  (match c
+    ((CtorInfo n ty owner cidx ctele nf lvls poss idx)
+     (let d (scope-depth s)
+       (match (open-pis s ctele)
+         ((MkPair sf res)
+          (close-pis (push-ihs sf blk d 0 poss) d
+                     (App (motive-app blk owner res) (ctor-app blk n d nf)))))))))
+
+;; CONTRACT  motive-app
+;;   pre:  res = I_k ps idx (a constructor result or a recursive field
+;;         target) in the current scope
+;;   post: motive_k idx = (FVar p+k) idx
+;;   rule: I-REC
+;;   uses: apply-args, drop, app-args
+(define (motive-app blk k res)
+  (match blk
+    ((Block us p names pctx lvl types ctors) (apply-args (FVar (+ p k)) (drop p (app-args res))))))
+
+;; CONTRACT  ctor-app
+;;   pre:  the fields of the constructor n are the locals of levels
+;;         d … d+nf-1
+;;   post: n.{us} ps bs
+;;   rule: I-REC
+;;   uses: apply-args, params-as-levels, append, fvar-range
+(define (ctor-app blk n d nf)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (apply-args (Const n (params-as-levels us)) (append (fvar-range 0 p) (fvar-range d (+ d nf)))))))
+
+;; CONTRACT  push-ihs
+;;   pre:  the fields of a constructor are the locals of levels fd …; poss
+;;         the positivity results of the fields from field i on; s has the
+;;         fields and the ihs of the recursive fields before i
+;;   post: s plus one induction hypothesis per recursive field (ih-type)
+;;   rule: I-REC (induction hypotheses)
+;;   uses: ih-type, scope-push
+(define (push-ihs s blk fd i poss)
+  (match poss
+    ((Nil) s)
+    ((Cons pos rest)
+     (match pos
+       ((NotRec) (push-ihs s blk fd (+ i 1) rest))
+       ((Rec nys m) (push-ihs (scope-push s (LocalDecl (ih-type s blk (+ fd i) m))) blk fd (+ i 1) rest))))))
+
+;; CONTRACT  rec-telescope
+;;   pre:  ty the type of a recursive field (I-POS returned Rec), well typed
+;;         in s
+;;   post: (MkPair s' target): ty ~>* Π (ys : Y), target with whnf before
+;;         each binder (the same walk as positivity); s' = s plus ys;
+;;         target = I_m ps idx'
+;;   rule: I-REC (the telescope of a recursive field)
+;;   uses: whnf, scope-push, scope-depth, open-body
+(define (rec-telescope s ty)
+  (let w (whnf s ty)
+    (match w
+      ((Pi d b) (rec-telescope (scope-push s (LocalDecl d)) (open-body b (scope-depth s))))
+      (_ (MkPair s w)))))
+
+;; CONTRACT  ih-type
+;;   pre:  fi the level of a recursive field whose target is the type m
+;;   post: Π (ys : Y), motive_m idx' (b ys), b = (FVar fi)
+;;   rule: I-REC
+;;   uses: scope-local, local-type, rec-telescope, motive-app, apply-args,
+;;         fvar-range, close-pis, scope-depth
+(define (ih-type s blk fi m)
+  (let d (scope-depth s)
+    (match (rec-telescope s (local-type (scope-local s fi)))
+      ((MkPair sy target)
+       (close-pis sy d (App (motive-app blk m target)
+                            (apply-args (FVar fi) (fvar-range d (scope-depth sy)))))))))
+
+;; CONTRACT  gen-recs
+;;   pre:  sn has the parameters, motives and minors (depth q); types the
+;;         TypeInfos from block position j on
+;;   post: the GenRecs of these types, in order
+;;   rule: I-REC
+;;   uses: gen-rec
+(define (gen-recs sn blk types j rec-us k axioms)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest) (Cons (gen-rec sn blk t j rec-us k axioms) (gen-recs sn blk rest (+ j 1) rec-us k axioms)))))
+
+;; CONTRACT  gen-rec
+;;   pre:  as gen-recs; t the type at block position j
+;;   post: the GenRec of I_j.rec: type Π ps motives minors (is : X_j)
+;;         (t : I_j ps is), motive_j is t; the rules of the constructors of
+;;         I_j, in order; their rule types
+;;   rule: I-REC, I-K
+;;   uses: open-pis, type-app, scope-push, scope-depth, close-pis,
+;;         ctors-of, gen-rules, rule-types, length
+(define (gen-rec sn blk t j rec-us k axioms)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (match t
+       ((TypeInfo n ty tele nidx cs)
+        (let q (scope-depth sn)
+          (match (open-pis sn tele)
+            ((MkPair si body)
+             (let* ((st (scope-push si (LocalDecl (type-app blk n q nidx))))
+                    (rtype (close-pis st 0 (App (apply-args (FVar (+ p j)) (fvar-range q (+ q nidx)))
+                                                (FVar (+ q nidx)))))
+                    (mine (ctors-of ctors j 0)))
+               (GenRec (Constant (rec-name n)
+                                 (RecK n p nidx (length types) (length ctors)
+                                       (gen-rules sn blk mine rec-us) k)
+                                 rec-us rtype (None) 0 (NoHint) axioms)
+                       (rule-types sn blk mine)))))))))))
+
+;; CONTRACT  ctors-of
+;;   pre:  ctors the CtorInfos from block position i on
+;;   post: the list of (MkPair i' c) for the constructors c of the type at
+;;         block position j, with i' the block position of c
+;;   rule: I-REC (each I_j.rec has the rules of the constructors of I_j)
+;;   uses: none
+(define (ctors-of ctors j i)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (match c
+       ((CtorInfo n ty owner cidx ctele nf lvls poss idx)
+        (if (= owner j) (Cons (MkPair i c) (ctors-of rest j (+ i 1))) (ctors-of rest j (+ i 1))))))))
+
+;; CONTRACT  gen-rules
+;;   pre:  sn as gen-rec; mine from ctors-of
+;;   post: the rules (Rule c nfields rhs) of these constructors, with
+;;         rhs = λ ps motives minors bs, minor_c bs
+;;                 (λ ys, I_m.rec ps motives minors idx' (b ys))…
+;;   rule: I-REC (rules)
+;;   uses: gen-rule
+(define (gen-rules sn blk mine rec-us)
+  (match mine
+    ((Nil) (Nil))
+    ((Cons ic rest) (Cons (gen-rule sn blk ic rec-us) (gen-rules sn blk rest rec-us)))))
+
+;; CONTRACT  gen-rule
+;;   pre:  as gen-rules; ic = (MkPair i c), c a CtorInfo, i its block
+;;         position
+;;   post: (Rule c nfields rhs) as in gen-rules, rhs closed
+;;   rule: I-REC
+;;   uses: scope-depth, open-pis, fvar-range, ih-values, apply-args, append,
+;;         close-lams
+(define (gen-rule sn blk ic rec-us)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (match ic
+       ((MkPair i c)
+        (match c
+          ((CtorInfo n ty owner cidx ctele nf lvls poss idx)
+           (let q (scope-depth sn)
+             (match (open-pis sn ctele)
+               ((MkPair sf res)
+                (Rule n nf (close-lams sf 0
+                                       (apply-args (FVar (+ p (+ (length types) i)))
+                                                   (append (fvar-range q (+ q nf))
+                                                           (ih-values sf blk q 0 poss rec-us)))))))))))))))
+
+;; CONTRACT  ih-values
+;;   pre:  sf = sn plus the fields of a constructor (levels fd …); poss the
+;;         positivity results of the fields from field i on
+;;   post: for each recursive field b (level fd+i) with target I_m and
+;;         telescope ys: λ ys, I_m.rec.{rec-us} ps motives minors idx' (b ys)
+;;   rule: I-REC (the induction hypotheses in a rule)
+;;   uses: ih-value
+(define (ih-values sf blk fd i poss rec-us)
+  (match poss
+    ((Nil) (Nil))
+    ((Cons pos rest)
+     (match pos
+       ((NotRec) (ih-values sf blk fd (+ i 1) rest rec-us))
+       ((Rec nys m) (Cons (ih-value sf blk (+ fd i) m rec-us) (ih-values sf blk fd (+ i 1) rest rec-us)))))))
+
+;; CONTRACT  ih-value
+;;   pre:  as ih-values; fi the level of the field, m its target type
+;;   post: λ ys, I_m.rec.{rec-us} ps motives minors idx' (b ys)
+;;   rule: I-REC
+;;   uses: scope-depth, rec-telescope, scope-local, local-type, apply-args,
+;;         params-as-levels, rec-name, nth, append, fvar-range, drop,
+;;         app-args, close-lams, length
+(define (ih-value sf blk fi m rec-us)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (let d (scope-depth sf)
+       (match (rec-telescope sf (local-type (scope-local sf fi)))
+         ((MkPair sy target)
+          (close-lams sy d
+                      (App (apply-args (Const (rec-name (nth names m)) (params-as-levels rec-us))
+                                       (append (fvar-range 0 (+ p (+ (length types) (length ctors))))
+                                               (drop p (app-args target))))
+                           (apply-args (FVar fi) (fvar-range d (scope-depth sy)))))))))))
+
+;; CONTRACT  rule-types
+;;   pre:  as gen-rules
+;;   post: for each constructor c of mine: Π ps motives minors bs,
+;;         motive_k idx_c (c ps bs), closed
+;;   rule: I-REC (the type that iota needs for a rule rhs)
+;;   uses: scope-depth, open-pis, motive-app, ctor-app, close-pis
+(define (rule-types sn blk mine)
+  (match mine
+    ((Nil) (Nil))
+    ((Cons ic rest)
+     (match ic
+       ((MkPair i c)
+        (match c
+          ((CtorInfo n ty owner cidx ctele nf lvls poss idx)
+           (let q (scope-depth sn)
+             (match (open-pis sn ctele)
+               ((MkPair sf res)
+                (Cons (close-pis sf 0 (App (motive-app blk owner res) (ctor-app blk n q nf)))
+                      (rule-types sn blk rest))))))))))))
+
+; ------------------------------------------------------------------
+; Self-check (defence in depth)
+
+;; CONTRACT  self-check
+;;   pre:  env3 = env2 plus the recursors gens
+;;   post: on return: each generated recursor type is a type, and each rule
+;;         rhs has its rule type.  The checks above imply both, so a
+;;         failure is a kernel bug: internal abort (MatchFailure), never
+;;         (Ok …).
+;;   rule: I-REC (self-check [ARCH])
+;;   uses: whnf, infer, constant-uparams, constant-type, constant-kind,
+;;         rules-typed?
+(define (self-check env3 gens)
+  (match gens
+    ((Nil) (True))
+    ((Cons g rest)
+     (match g
+       ((GenRec c rts)
+        (let s (Scope env3 (constant-uparams c) (empty-context))
+          (match (whnf s (infer s (constant-type c)))
+            ((Sort l)
+             (match (constant-kind c)
+               ((RecK induct np ni nmot nmin rules k)
+                (if (rules-typed? s rules rts)
+                    (self-check env3 rest)
+                    (abort (MatchFailure) (constant-name c))))))
+            (_ (abort (MatchFailure) (constant-name c))))))))))
+
+;; CONTRACT  rules-typed?
+;;   pre:  rules and rts lists of the same length
+;;   post: (True) only if each rhs has the corresponding rule type
+;;   rule: I-REC (self-check)
+;;   uses: defeq, infer
+(define (rules-typed? s rules rts)
+  (match rules
+    ((Nil) (True))
+    ((Cons r rest)
+     (match rts
+       ((Cons rt more)
+        (match r ((Rule c nf rhs) (and (defeq s (infer s rhs) rt) (rules-typed? s rest more)))))))))
+
+; ------------------------------------------------------------------
+; I-EXPORT: the claims equal the derived data
+
+;; CONTRACT  compare-claims
+;;   pre:  env3 as self-check; claims a ClaimSet
+;;   post: on return: (NoClaims), or every claim equals the derived datum
+;;         (design §6): the type claims, the constructor claims, the
+;;         recursor claims (types and rhs: syntactically equal, or well
+;;         typed and then definitionally equal)
+;;   rule: I-EXPORT (O-IND-5)
+;;   uses: compare-types, compare-ctors, compare-recs
+(define (compare-claims env3 blk claims gens is-rec is-refl k)
+  (match claims
+    ((NoClaims) (True))
+    ((Claims tcs ccs rcs)
+     (seq (compare-types blk tcs is-rec is-refl)
+          (seq (compare-ctors blk ccs)
+               (compare-recs env3 blk rcs gens k))))))
+
+;; CONTRACT  claim=
+;;   pre:  claimed, derived values without closures
+;;   post: on return: claimed = derived; else abort (Reject)
+;;   rule: I-EXPORT
+;;   uses: none
+(define (claim= what claimed derived)
+  (if (equal claimed derived) (True) (abort (Reject) (append "export data mismatch: " what))))
+
+;; CONTRACT  compare-types
+;;   pre:  blk checked; tcs any value
+;;   post: on return: tcs has one TypeClaim per type, in order, and each
+;;         has the name, level parameters, type, numParams, numIndices, all,
+;;         ctors, numNested = 0, isRec and isReflexive of the derived type
+;;   rule: I-EXPORT
+;;   uses: length, compare-type-list
+(define (compare-types blk tcs is-rec is-refl)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (if (and (list? tcs) (= (length tcs) (length types)))
+         (compare-type-list blk tcs types is-rec is-refl)
+         (abort (Reject) "export data mismatch: number of types")))))
+
+;; CONTRACT  compare-type-list
+;;   pre:  tcs and types lists of the same length
+;;   post: as compare-types, pairwise
+;;   rule: I-EXPORT
+;;   uses: claim=, ctor-names, checks
+(define (compare-type-list blk tcs types is-rec is-refl)
+  (match blk
+    ((Block us p names pctx lvl all-types ctors)
+     (match tcs
+       ((Nil) (True))
+       ((Cons tc rest)
+        (match types
+          ((Cons t more)
+           (match t
+             ((TypeInfo n ty tele nidx cs)
+              (match tc
+                ((TypeClaim cn cus cty cnp cni cl-all cctors cnested crec crefl)
+                 (seq (checks (list (claim= "type name" cn n)
+                                    (claim= "levelParams of a type" cus us)
+                                    (claim= "type of a type" cty ty)
+                                    (claim= "numParams of a type" cnp p)
+                                    (claim= "numIndices of a type" cni nidx)
+                                    (claim= "all of a type" cl-all names)
+                                    (claim= "ctors of a type" cctors (ctor-names cs))
+                                    (claim= "numNested of a type" cnested 0)
+                                    (claim= "isRec of a type" crec is-rec)
+                                    (claim= "isReflexive of a type" crefl is-refl)))
+                      (compare-type-list blk rest more is-rec is-refl)))))))))))))
+
+;; CONTRACT  checks
+;;   pre:  xs the results of checks that abort on failure
+;;   post: (True).  KC evaluates the elements of (list …) left to right, so
+;;         the checks run in order before checks returns.
+;;   rule: none (helper)
+;;   uses: none
+(define (checks xs) (True))
+
+;; CONTRACT  compare-ctors
+;;   pre:  blk checked; ccs any value
+;;   post: on return: ccs has one CtorClaim per derived constructor, each
+;;         names a derived constructor and has its level parameters, type,
+;;         induct, cidx, numParams and numFields, and no name appears twice
+;;   rule: I-EXPORT
+;;   uses: length, compare-ctor-list, ctor-claim-names, distinct?
+(define (compare-ctors blk ccs)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (cond
+       ((not (and (list? ccs) (= (length ccs) (length ctors))))
+        (abort (Reject) "export data mismatch: the number of constructor records"))
+       (else
+        (seq (compare-ctor-list blk ccs)
+             (if (distinct? (ctor-claim-names ccs))
+                 (True)
+                 (abort (Reject) "export data mismatch: a constructor record appears twice"))))))))
+
+;; CONTRACT  ctor-claim-names
+;;   pre:  ccs a list of CtorClaims
+;;   post: their names
+;;   rule: none (accessor)
+;;   uses: none
+(define (ctor-claim-names ccs)
+  (match ccs
+    ((Nil) (Nil))
+    ((Cons cc rest) (match cc ((CtorClaim n us ty i ci np nf) (Cons n (ctor-claim-names rest)))))))
+
+;; CONTRACT  find-ctor-info
+;;   pre:  ctors a list of CtorInfos
+;;   post: (Some c) for the CtorInfo named n, else (None)
+;;   rule: none (lookup)
+;;   uses: none
+(define (find-ctor-info n ctors)
+  (match ctors
+    ((Nil) (None))
+    ((Cons c rest) (match c ((CtorInfo cn ty o ci ct nf lv ps idx)
+                             (if (equal cn n) (Some c) (find-ctor-info n rest)))))))
+
+;; CONTRACT  compare-ctor-list
+;;   pre:  ccs a list of CtorClaims
+;;   post: on return: each claim names a derived constructor and has its
+;;         data (compare-ctors)
+;;   rule: I-EXPORT
+;;   uses: find-ctor-info, claim=, nth, checks
+(define (compare-ctor-list blk ccs)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (match ccs
+       ((Nil) (True))
+       ((Cons cc rest)
+        (match cc
+          ((CtorClaim cn cus cty cind ccidx cnp cnf)
+           (match (find-ctor-info cn ctors)
+             ((None) (abort (Reject) "export data mismatch: a constructor belongs to no type of the block"))
+             ((Some c)
+              (match c
+                ((CtorInfo n ty owner cidx ctele nf lvls poss idx)
+                 (seq (checks (list (claim= "levelParams of a constructor" cus us)
+                                    (claim= "type of a constructor" cty ty)
+                                    (claim= "induct of a constructor" cind (nth names owner))
+                                    (claim= "cidx of a constructor" ccidx cidx)
+                                    (claim= "numParams of a constructor" cnp p)
+                                    (claim= "numFields of a constructor" cnf nf)))
+                      (compare-ctor-list blk rest)))))))))))))
+
+;; CONTRACT  compare-recs
+;;   pre:  env3 as self-check; rcs any value; gens the generated recursors
+;;   post: on return: rcs has one claim per type, and for each generated
+;;         recursor exactly one claim with its name, which has the derived
+;;         level parameters, all, numParams, numIndices, numMotives,
+;;         numMinors, k, type and rules (compare-rec)
+;;   rule: I-EXPORT
+;;   uses: length, compare-gens
+(define (compare-recs env3 blk rcs gens k)
+  (if (and (list? rcs) (= (length rcs) (length gens)))
+      (compare-gens env3 blk rcs gens k)
+      (abort (Reject) "export data mismatch: the number of recursor records")))
+
+;; CONTRACT  compare-gens
+;;   pre:  as compare-recs
+;;   post: as compare-recs, for each element of gens
+;;   rule: I-EXPORT
+;;   uses: rec-claims-named, compare-rec, constant-name
+(define (compare-gens env3 blk rcs gens k)
+  (match gens
+    ((Nil) (True))
+    ((Cons g rest)
+     (match g
+       ((GenRec c rts)
+        (match (rec-claims-named (constant-name c) rcs)
+          ((Cons rc more)
+           (if (equal more (Nil))
+               (seq (compare-rec env3 blk rc c rts k) (compare-gens env3 blk rcs rest k))
+               (abort (Reject) "export data mismatch: expected exactly one recursor with the name")))
+          ((Nil) (abort (Reject) "export data mismatch: expected exactly one recursor with the name"))))))))
+
+;; CONTRACT  rec-claims-named
+;;   pre:  rcs a list of RecClaims
+;;   post: the claims of rcs named n, in order
+;;   rule: I-EXPORT
+;;   uses: none
+(define (rec-claims-named n rcs)
+  (match rcs
+    ((Nil) (Nil))
+    ((Cons rc rest)
+     (match rc
+       ((RecClaim cn lps ty all np ni nmot nmin rules k)
+        (if (equal cn n) (Cons rc (rec-claims-named n rest)) (rec-claims-named n rest)))))))
+
+;; CONTRACT  compare-rec
+;;   pre:  rc a RecClaim; c the generated recursor, rts its rule types
+;;   post: on return: rc has the derived level parameters, all, numParams,
+;;         numIndices, numMotives, numMinors and k; its type is the
+;;         generated type (claimed-expr=); its rules are the generated ones
+;;         in order, with nfields equal and each rhs the generated rhs
+;;         (claimed-expr= with the rule type)
+;;   rule: I-EXPORT
+;;   uses: claim=, constant-uparams, constant-kind, constant-type,
+;;         claimed-expr=, compare-rules, length, checks
+(define (compare-rec env3 blk rc c rts k)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (match rc
+       ((RecClaim cn clps cty cl-all cnp cni cnmot cnmin crules ck)
+        (match (constant-kind c)
+          ((RecK induct np ni nmot nmin rules kflag)
+           (let s (Scope env3 (constant-uparams c) (empty-context))
+             (seq (checks (list (claim= "levelParams of a recursor" clps (constant-uparams c))
+                                (claim= "all of a recursor" cl-all names)
+                                (claim= "numParams of a recursor" cnp p)
+                                (claim= "numIndices of a recursor" cni ni)
+                                (claim= "numMotives of a recursor" cnmot nmot)
+                                (claim= "numMinors of a recursor" cnmin nmin)
+                                (claim= "k of a recursor" ck kflag)
+                                (claimed-expr= s "the type of a recursor" cty (constant-type c) (None))))
+                  (if (and (list? crules) (= (length crules) (length rules)))
+                      (compare-rules s crules rules rts)
+                      (abort (Reject) "export data mismatch: the number of rules of a recursor")))))))))))
+
+;; CONTRACT  compare-rules
+;;   pre:  crules, rules, rts lists of the same length
+;;   post: on return: each claimed rule has the constructor and nfields of
+;;         the generated rule, and its rhs is the generated rhs
+;;         (claimed-expr= with the rule type)
+;;   rule: I-EXPORT
+;;   uses: claim=, claimed-expr=
+(define (compare-rules s crules rules rts)
+  (match crules
+    ((Nil) (True))
+    ((Cons cr rest)
+     (match cr
+       ((RuleClaim cc cnf crhs)
+        (match rules
+          ((Cons r more)
+           (match r
+             ((Rule ctor nf rhs)
+              (match rts
+                ((Cons rt others)
+                 (seq (claim= "rule order of a recursor" cc ctor)
+                  (seq (claim= "nfields of a rule" cnf nf)
+                   (seq (claimed-expr= s "the rhs of a rule" crhs rhs (Some rt))
+                        (compare-rules s rest more others)))))))))))))))
+
+;; CONTRACT  claimed-expr=
+;;   pre:  s = (Scope env3 rec-us ·); generated well typed in s; rt (None),
+;;         or (Some T) with T the type that the claim must have
+;;   post: on return: claimed = generated syntactically, or: claimed is
+;;         closed, Γ ⊢ claimed : T (rt) or Γ ⊢ claimed : Sort s (no rt), and
+;;         claimed ≡ generated.  The type check comes first, so that
+;;         conversion (proof irrelevance) never sees an ill-typed claim
+;;         (arena rec-rule-proof-irrel, rec-type-proof-irrel).
+;;   rule: I-EXPORT
+;;   uses: check-closed, defeq, infer, ensure-sort
+(define (claimed-expr= s what claimed generated rt)
+  (if (equal claimed generated)
+      (True)
+      (seq (check-closed claimed)
+           (seq (match rt
+                  ((Some t) (if (defeq s (infer s claimed) t)
+                                (True)
+                                (abort (Reject) (append "export data mismatch: the type of " what))))
+                  ((None) (ensure-sort s (infer s claimed))))
+                (if (defeq s claimed generated)
+                    (True)
+                    (abort (Reject) (append "export data mismatch: " what)))))))

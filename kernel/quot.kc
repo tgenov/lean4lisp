@@ -1,0 +1,205 @@
+; kernel/quot.kc -- the quotient constants (SPECIFICATION.md §7.6 Q-INIT,
+; doc/design/inductive.md §10).
+;
+; The kernel does not trust a quotient declaration from the input.  The
+; four constants Quot, Quot.mk, Quot.lift and Quot.ind have fixed types,
+; which this file writes down in de Bruijn form (no binder names, so `equal`
+; is syntactic equality up to binder names and binder info).  An input
+; declaration must name one of them, with the matching kind, and its type
+; must be equal to the fixed type, written with the declaration's universe
+; parameter names.  Q-INIT also requires that Eq and Eq.refl exist with their
+; exact shape, because the type of Quot.lift uses Eq.  Quot.sound is an
+; ordinary axiom of the library.
+;
+; R-QUOT (kernel/reduce.kc) fires only on constants of kind (QuotK …), which
+; only this file builds.
+;
+; Order of the checks (the order of src/kernel/quot.lisp):
+;   D-FRESH   the name is not in E                                (Reject)
+;   Q-INIT    the fixed name of the kind; one universe parameter (two for
+;             lift), pairwise distinct names; Eq and Eq.refl have their
+;             shape; the type is the fixed type; us; · ⊢ T : Sort s (Reject)
+
+;; CONTRACT  check-quot
+;;   pre:  env built by check-declaration (ENC-5, ENC-6); the other
+;;         arguments any values
+;;   post: on result (Ok env'): name ∉ dom(E), and name, us, type and q are
+;;         one of the four fixed quotient declarations of SPEC §7.6, Eq and
+;;         Eq.refl have their fixed shape in E, us; · ⊢ type : Sort s, and
+;;         env' = env plus the constant name : type of kind (QuotK q)
+;;   rule: D-FRESH, Q-INIT (O-QUOT-1)
+;;   uses: check-fresh, quot-name, quot-uparams-ok?, eq-shape-ok?,
+;;         quot-type, ensure-sort, infer, env-insert, axioms-of-names,
+;;         expr-constants
+(define (check-quot env name us type q)
+  (let* ((fresh (check-fresh env name))                                  ; D-FRESH
+         (s (Scope env us (empty-context))))
+    (cond
+      ((not (equal name (quot-name q)))
+       (abort (Reject) "a quotient constant must have the fixed name of its kind"))
+      ((not (quot-uparams-ok? us q))
+       (abort (Reject) "wrong universe parameters for a quotient constant"))
+      ((not (eq-shape-ok? env))
+       (abort (Reject) "quotients need Eq and Eq.refl with their fixed shape"))
+      ((not (equal type (quot-type q us)))
+       (abort (Reject) "the type of a quotient constant is not the fixed quotient type"))
+      (else
+       (let u (ensure-sort s (infer s type))
+         (Ok (env-insert env name
+                         (Constant name (QuotK q) us type (None) 0 (NoHint)
+                                   (axioms-of-names env (expr-constants type (Nil)) (Nil))))))))))
+
+;; CONTRACT  quot-name
+;;   pre:  q a QuotKind
+;;   post: the fixed name of the kind: Quot, Quot.mk, Quot.lift, Quot.ind
+;;   rule: Q-INIT
+;;   uses: nm2
+(define (quot-name q)
+  (match q
+    ((QType) (Str (Anon) "Quot"))
+    ((QCtor) (nm2 "Quot" "mk"))
+    ((QLift) (nm2 "Quot" "lift"))
+    ((QInd) (nm2 "Quot" "ind"))))
+
+;; CONTRACT  nm2
+;;   pre:  a, b strings
+;;   post: the name a.b
+;;   rule: none (helper)
+;;   uses: none
+(define (nm2 a b) (Str (Str (Anon) a) b))
+
+;; CONTRACT  quot-uparams-ok?
+;;   pre:  us any value; q a QuotKind
+;;   post: (True) iff us is a list of names, pairwise distinct, of length 2
+;;         for QLift and 1 for the other kinds
+;;   rule: Q-INIT (universe parameters), D-UPARAMS
+;;   uses: name-list?, distinct?, length
+(define (quot-uparams-ok? us q)
+  (and (name-list? us)
+       (and (distinct? us)
+            (= (length us) (match q ((QLift) 2) (_ 1))))))
+
+;; CONTRACT  eq-shape-ok?
+;;   pre:  env an environment
+;;   post: (True) iff Eq.{w} : Π (α : Sort w) (a b : α), Prop is an inductive
+;;         type of env with 2 parameters, 1 index and the one constructor
+;;         Eq.refl, and Eq.refl.{w'} : Π (α : Sort w') (a : α), Eq α a a is
+;;         its constructor; each with one universe parameter
+;;   rule: Q-INIT (Eq and Eq.refl have their fixed shape)
+;;   uses: env-lookup, constant-kind, constant-uparams, constant-type,
+;;         eq-type, eq-refl-type, nm2
+(define (eq-shape-ok? env)
+  (match (env-lookup env (Str (Anon) "Eq"))
+    ((Some eq)
+     (match (env-lookup env (nm2 "Eq" "refl"))
+       ((Some refl)
+        (match (constant-kind eq)
+          ((InductiveK p nidx all ctors is-rec is-refl lvl)
+           (match (constant-kind refl)
+             ((CtorK induct cidx np nf)
+              (match (constant-uparams eq)
+                ((Cons w ws)
+                 (match (constant-uparams refl)
+                   ((Cons w2 ws2)
+                    (and (equal ws (Nil))
+                         (and (equal ws2 (Nil))
+                              (and (= p 2)
+                                   (and (= nidx 1)
+                                        (and (equal ctors (list (nm2 "Eq" "refl")))
+                                             (and (equal (constant-type eq) (eq-type (Param w)))
+                                                  (equal (constant-type refl)
+                                                         (eq-refl-type (Param w2))))))))))
+                   ((Nil) (False))))
+                ((Nil) (False))))
+             (_ (False))))
+          (_ (False))))
+       ((None) (False))))
+    ((None) (False))))
+
+; ------------------------------------------------------------------
+; The fixed types, in de Bruijn form.  In each comment, the binders are
+; listed outermost first; (BVar i) is the i-th binder from the inside.
+
+;; CONTRACT  eq-type
+;;   pre:  w a level
+;;   post: Π (α : Sort w) (a : α) (b : α), Prop
+;;   rule: Q-INIT
+;;   uses: none
+(define (eq-type w)
+  (Pi (Sort w) (Pi (BVar 0) (Pi (BVar 1) (Sort (Zero))))))
+
+;; CONTRACT  eq-refl-type
+;;   pre:  w a level
+;;   post: Π (α : Sort w) (a : α), Eq.{w} α a a
+;;   rule: Q-INIT
+;;   uses: nm2
+(define (eq-refl-type w)
+  (Pi (Sort w)
+      (Pi (BVar 0)
+          (App (App (App (Const (Str (Anon) "Eq") (list w)) (BVar 1)) (BVar 0)) (BVar 0)))))
+
+;; CONTRACT  rel-type
+;;   pre:  k ≥ 0
+;;   post: α → α → Prop, where α is (BVar k) at the position of the result
+;;   rule: Q-INIT (the relation r : α → α → Prop)
+;;   uses: none
+(define (rel-type k)
+  (Pi (BVar k) (Pi (BVar (+ k 1)) (Sort (Zero)))))
+
+;; CONTRACT  quot-app
+;;   pre:  u a level; a, r expressions
+;;   post: Quot.{u} a r
+;;   rule: Q-INIT
+;;   uses: none
+(define (quot-app u a r)
+  (App (App (Const (Str (Anon) "Quot") (list u)) a) r))
+
+;; CONTRACT  quot-type
+;;   pre:  q a QuotKind; us a list of 1 name (2 for QLift)
+;;   post: the fixed type of the quotient constant q, with the universe
+;;         parameters us (SPEC §7.6):
+;;           Quot.{u}      : Π (α : Sort u) (r : α → α → Prop), Sort u
+;;           Quot.mk.{u}   : Π (α : Sort u) (r : α → α → Prop) (a : α), Quot α r
+;;           Quot.lift.{u,v} : Π (α : Sort u) (r : α → α → Prop) (β : Sort v)
+;;                             (f : α → β)
+;;                             (h : Π (a b : α), r a b → Eq.{v} β (f a) (f b))
+;;                             (q : Quot α r), β
+;;           Quot.ind.{u}  : Π (α : Sort u) (r : α → α → Prop)
+;;                           (β : Quot α r → Prop)
+;;                           (mk : Π (a : α), β (Quot.mk α r a))
+;;                           (q : Quot α r), β q
+;;   rule: Q-INIT
+;;   uses: rel-type, quot-app, nm2
+(define (quot-type q us)
+  (match us
+    ((Cons un more)
+     (let u (Param un)
+       (match q
+         ((QType) (Pi (Sort u) (Pi (rel-type 0) (Sort u))))
+         ((QCtor) (Pi (Sort u) (Pi (rel-type 0)
+                    (Pi (BVar 1)                                       ; a : α
+                        (quot-app u (BVar 2) (BVar 1))))))
+         ((QLift)
+          (match more
+            ((Cons vn rest)
+             (let v (Param vn)
+               (Pi (Sort u) (Pi (rel-type 0)
+                 (Pi (Sort v)                                          ; β
+                   (Pi (Pi (BVar 2) (BVar 1))                          ; f : α → β
+                     (Pi (Pi (BVar 3)                                  ; h : Π (a : α)
+                             (Pi (BVar 4)                              ;       (b : α),
+                                 (Pi (App (App (BVar 4) (BVar 1)) (BVar 0))   ; r a b →
+                                     (App (App (App (Const (Str (Anon) "Eq") (list v)) (BVar 4))
+                                               (App (BVar 3) (BVar 2)))
+                                          (App (BVar 3) (BVar 1))))))  ; Eq β (f a) (f b)
+                       (Pi (quot-app u (BVar 4) (BVar 3))              ; q : Quot α r
+                           (BVar 3)))))))))))                          ; β
+         ((QInd)
+          (Pi (Sort u) (Pi (rel-type 0)
+            (Pi (Pi (quot-app u (BVar 1) (BVar 0)) (Sort (Zero)))      ; β : Quot α r → Prop
+              (Pi (Pi (BVar 2)                                         ; mk : Π (a : α),
+                      (App (BVar 1) (App (App (App (Const (nm2 "Quot" "mk") (list u)) (BVar 3))
+                                              (BVar 2))
+                                         (BVar 0))))                   ;   β (Quot.mk α r a)
+                (Pi (quot-app u (BVar 3) (BVar 2))                     ; q : Quot α r
+                    (App (BVar 2) (BVar 0)))))))))))))                 ; β q

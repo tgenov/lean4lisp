@@ -22,7 +22,10 @@
 ;   D-THM       us; · ⊢ T : Sort u with u == 0,  and  us; · ⊢ v : T
 ;   D-OPAQUE    us; · ⊢ T : Sort u   and  us; · ⊢ v : T   (no equation)
 
-(data Decl (Declaration kind name uparams type value hint))
+(data Decl
+  (Declaration kind name uparams type value hint)     ; kind: AxiomK DefK ThmK OpaqueK
+  (InductiveDecl uparams num-params types claims)     ; kernel/inductive.kc
+  (QuotDecl name uparams type quot-kind))             ; kernel/quot.kc
 (data Result (Ok env))
 
 ;; CONTRACT  check-declaration
@@ -30,11 +33,16 @@
 ;;         decl any value
 ;;   post: on result (Ok env'): ⟦env⟧ ⊢ ⟦decl⟧ ok, and
 ;;         ⟦env'⟧ = ⟦env⟧, ⟦decl⟧ (O-DECL-1)
-;;   rule: D-FRESH, D-UPARAMS, D-CLOSED, D-AXIOM, D-DEF, D-THM, D-OPAQUE
+;;   rule: D-FRESH, D-UPARAMS, D-CLOSED, D-AXIOM, D-DEF, D-THM, D-OPAQUE;
+;;         SPEC §7.7 (inductive blocks), Q-INIT (quotients)
 ;;   uses: check-fresh, check-uparams, check-closed, check-hint, check-kind,
-;;         make-constant, env-insert
+;;         make-constant, env-insert, check-inductive, check-quot
+;; An inductive block or a quotient constant adds several constants, or one;
+;; check-inductive and check-quot return (Ok env') themselves.
 (define (check-declaration env decl)
   (match decl
+    ((InductiveDecl us p types claims) (check-inductive env us p types claims))
+    ((QuotDecl name us type q) (check-quot env name us type q))
     ((Declaration kind name us type value hint)
      (let* ((fresh (check-fresh env name))                       ; D-FRESH
             (params (check-uparams us))                          ; D-UPARAMS

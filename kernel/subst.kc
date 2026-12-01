@@ -9,7 +9,9 @@
 ;     variable), and no lifting is necessary: substitution of a closed term
 ;     cannot capture.
 ; None of these functions takes the environment or the context.  Each is a
-; pure function of its arguments (a candidate for define-memo, ADR-016).
+; pure function of its arguments.  The term walks are define-memo
+; (ADR-016): exports share subterms, and a tree walk of a shared term takes
+; exponential time without the memo table.
 
 ;; CONTRACT  instantiate
 ;;   pre:  body has loose bound variables only at index 0 (relative to the
@@ -27,7 +29,7 @@
 ;;         by 1.  Since v is closed, v needs no lifting under binders.
 ;;   rule: SPEC §2.4 (capture-avoiding substitution, O-SUB-1)
 ;;   uses: none
-(define (instantiate-at e v off)
+(define-memo (instantiate-at e v off)
   (match e
     ((BVar i) (cond ((= i off) v)
                     ((< off i) (BVar (- i 1)))
@@ -63,7 +65,7 @@
 ;;         binders
 ;;   rule: SPEC §2.4
 ;;   uses: none
-(define (abstract-at e k off)
+(define-memo (abstract-at e k off)
   (match e
     ((FVar j) (if (= j k) (BVar off) e))
     ((App f a) (App (abstract-at f k off) (abstract-at a k off)))
@@ -90,7 +92,7 @@
 ;;   post: as instantiate-levels
 ;;   rule: SPEC §4.2
 ;;   uses: level-instantiate, levels-instantiate
-(define (subst-levels e subst)
+(define-memo (subst-levels e subst)
   (match e
     ((Sort l) (Sort (level-instantiate l subst)))
     ((Const c ls) (Const c (levels-instantiate ls subst)))
