@@ -28,7 +28,7 @@
          (kc-pairs (lean4lisp.kc:kc-list (loop for (a . b) in pairs
                                                collect (kc-con "MkPair" (level->kc a) (level->kc b)))))
          (files (list (kc-path "kernel/level.kc") (kc-path "kc/test/programs/level-batch.kc")))
-         (args-file (format nil "~A/kc-level-bench-args.txt" (uiop:getenv "TMPDIR")))
+         (args-file (format nil "~A/kc-level-bench-args.txt" (string-right-trim "/" (or (uiop:getenv "TMPDIR") "/tmp"))))
          (results '()))
     (with-open-file (out args-file :direction :output :if-exists :supersede :external-format :utf-8)
       (lean4lisp.kc:kc-print-value kc-pairs out))

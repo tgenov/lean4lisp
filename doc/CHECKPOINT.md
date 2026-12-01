@@ -52,5 +52,4 @@ Verified on this machine (SBCL 2.6.11): `make test`, `kc-test`, `kc-diff`, `kc-r
 - SBCL needs `--dynamic-space-size 4096`; the executable build uses 8192. The Makefile and scripts set this.
 - Commits are signed through 1Password. If signing fails, stop and unlock 1Password.
 - Get the Arena corpus with `make fetch-arena`.
-- `make kc-test` needs `TMPDIR` set: `kc/test/level-bench.lisp` writes to `$TMPDIR` and fails when it is unset.
 - The 14 KC Arena errors (host stack exhaustion, UNKNOWN) on SBCL 2.6.11 are 5 more than the 9 recorded on the earlier machine.
