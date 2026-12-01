@@ -400,9 +400,8 @@ def show_result(r):
     return "".join(out) + ")"
 
 # (h) Strategies (section 7, ADR-016; this part is the whole of them).
-# S-1 Hash-consing.  info(x) = (hash, closure-p, size, x) for a node or
-#     closure: a structural hash, whether a closure occurs in it, and its
-#     tree size (constructed nodes, at most 1000), computed once,
+# S-1 Hash-consing.  info(x) = (hash, closure-p, x) for a node or closure: a
+#     structural hash and whether a closure occurs in it, computed once,
 #     bottom up, with a work list (C-12); x is kept so that its id stays
 #     unique.  hc returns the node in HC with the same hash, constructor and
 #     fields (ints by value, other values by identity), else it enters the
@@ -411,14 +410,51 @@ def show_result(r):
 #     bound); the hash is structural, so MEMO stays valid.
 #     hc_value gives an argument value canonical nodes.
 # S-2 define-memo.  For a call of a memo function whose arguments contain no
-#     closure and one of which has a tree size of at least MEMO_MIN_SIZE,
-#     MEMO maps the complete argument tuple (compared with
+#     closure, MEMO maps the complete argument tuple (compared with
 #     kc_equal: a structural key) to the value.  A hit costs the GLOBAL fuel
 #     unit and skips the body; a miss stores the value when the body
 #     returns.  An abort is never stored.  MEMO lives for one run, and it is
 #     emptied when it holds MEMO_LIMIT entries (memory bound).
-INFO, HC, MEMO, MASK, MEMO_LIMIT = {}, {}, {}, (1 << 61) - 1, 500000
-MEMO_COUNT, INFO_LIMIT, MEMO_MIN_SIZE = [0], 2000000, 8
+INFO, HC, MEMO, MEMO_COUNT, MASK = {}, {}, {}, [0], (1 << 61) - 1
+MEMO_LIMIT, INFO_LIMIT = 500000, 2000000
+
+def mix(h, x): return hash((h, x)) & MASK
+def code(x): return hash(x) if is_int(x) else info(x)[0]
+def parts(y): return [f for f in y[1:] if not is_int(f)] if isinstance(y, tuple) else []
+
+def info(x):
+    if id(x) in INFO: return INFO[id(x)]
+    if len(INFO) >= INFO_LIMIT: INFO.clear(); HC.clear()
+    todo = [x]
+    while todo:
+        y = todo[-1]
+        new = [f for f in parts(y) if id(f) not in INFO]
+        if new: todo.extend(new); continue
+        todo.pop()
+        if isinstance(y, Closure): INFO[id(y)] = (7, True, y); continue
+        h = hash(y[0])
+        for f in y[1:]: h = mix(h, code(f))
+        INFO[id(y)] = (h, any(INFO[id(f)][1] for f in parts(y)), y)
+    return INFO[id(x)]
+
+def hc(v):
+    old = HC.get(code(v))
+    if old is not None and len(old) == len(v) and old[0] == v[0] and all(
+            (a == b if is_int(a) and is_int(b) else a is b) for a, b in zip(old[1:], v[1:])): return old
+    HC[code(v)] = v
+    return v
+
+def hc_value(v):
+    done, todo = {}, [v]
+    get = lambda f: done.get(id(f)) if isinstance(f, tuple) else f
+    while todo:
+        y = todo[-1]
+        if get(y) is not None: todo.pop(); continue
+        if HC.get(code(y)) is y: done[id(y)] = todo.pop(); continue
+        new = [f for f in parts(y) if get(f) is None]
+        if new: todo.extend(new); continue
+        done[id(todo.pop())] = hc(tuple(get(f) for f in y))
+    return get(v)
 
 def memo_clear():
     MEMO.clear()
@@ -429,61 +465,11 @@ def memo_store(g, vals, h, val):
     MEMO_COUNT[0] += 1
     MEMO.setdefault(h, []).append((g, vals, val))
 
-def mix(h, x):
-    return hash((h, x)) & MASK
-
-def info(x):
-    if id(x) in INFO: return INFO[id(x)]
-    if len(INFO) >= INFO_LIMIT:
-        INFO.clear()
-        HC.clear()
-    todo = [x]
-    while todo:
-        y = todo[-1]
-        new = [f for f in y[1:] if not is_int(f) and id(f) not in INFO] if isinstance(y, tuple) else []
-        if new:
-            todo.extend(new)
-            continue
-        todo.pop()
-        h, c, n = (7, True, 1) if isinstance(y, Closure) else (hash(y[0]), False, 1)
-        for f in (y[1:] if isinstance(y, tuple) else ()):
-            fh, fc, fn = (hash(f), False, 0) if is_int(f) else INFO[id(f)][:3]
-            h, c, n = mix(h, fh), c or fc, min(1000, n + fn)
-        INFO[id(y)] = (h, c, n, y)
-    return INFO[id(x)]
-
-def same_fields(a, b):
-    return len(a) == len(b) and a[0] == b[0] and all(
-        (x == y if is_int(x) and is_int(y) else x is y) for x, y in zip(a[1:], b[1:]))
-
-def hc(v):
-    h = info(v)[0]
-    old = HC.get(h)
-    if old is not None and same_fields(old, v): return old
-    HC[h] = v
-    return v
-
-def hc_value(v):
-    done, todo = {}, [v]
-    while todo:
-        y = todo[-1]
-        if not isinstance(y, tuple) or id(y) in done: todo.pop(); continue
-        if HC.get(info(y)[0]) is y:
-            done[id(y)] = y; todo.pop(); continue
-        new = [f for f in y[1:] if isinstance(f, tuple) and id(f) not in done]
-        if new:
-            todo.extend(new)
-            continue
-        todo.pop()
-        done[id(y)] = hc((y[0],) + tuple(done[id(f)] if isinstance(f, tuple) else f for f in y[1:]))
-    return done[id(v)] if isinstance(v, tuple) else v
-
 def memo_find(g, vals):
     """The entry (g, vals, value) of a memo call, or None; and its hash (None: no memo)."""
     if any(has_closure(v) for v in vals): return None, None
-    if max([info(v)[2] for v in vals if not is_int(v)] or [0]) < MEMO_MIN_SIZE: return None, None
     h = hash(g)
-    for v in vals: h = mix(h, hash(v) if is_int(v) else info(v)[0])
+    for v in vals: h = mix(h, code(v))
     for e in MEMO.get(h, ()):
         if e[0] == g and all(a is b or kc_equal(a, b) for a, b in zip(e[1], vals)): return e, h
     return None, h

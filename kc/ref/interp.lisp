@@ -60,7 +60,6 @@
 (defvar *memo* (make-hash-table :test 'eql) "S-2, part (g).")
 (defvar *memo-count* 0 "S-2: the number of entries in *MEMO*.")
 (defparameter *memo-limit* 500000 "S-2: *MEMO* is emptied when it holds this many entries.")
-(defparameter *memo-min-size* 8 "S-2: a call is memoised only if an argument has this tree size.")
 
 (defun kc-sym (name) (intern name *src*))
 (defun fail (fmt &rest args) (error "KC static error: ~?" fmt args))
@@ -422,9 +421,8 @@ a strategy; TABLE maps its program object to the checked program."
                           (funcall run (first setup) name (second setup) :fuel fuel)
                           (list :static-error)))))
 ;;; (g) Strategies (§7, ADR-016; this part is the whole of them).
-;;; S-1 Hash-consing.  INFO of a node (or closure) is (hash closure-p size):
-;;;     a structural hash, whether a closure occurs in it, and its tree size
-;;;     (constructed nodes, at most 1000), computed once,
+;;; S-1 Hash-consing.  INFO of a node (or closure) is (hash closure-p): a
+;;;     structural hash and whether a closure occurs in it, computed once,
 ;;;     bottom up, with a work list (C-12).  HC returns the node in *HC* with
 ;;;     the same hash, constructor and EQL fields, else it enters the new
 ;;;     node.  *HC* keeps one node per hash: a collision only leaves a second
@@ -433,37 +431,28 @@ a strategy; TABLE maps its program object to the checked program."
 ;;;     valid.  HC-VALUE gives an argument value canonical nodes; it does
 ;;;     not descend into a node that is already canonical.
 ;;; S-2 define-memo.  For a call of a memo function whose arguments contain
-;;;     no closure and one of which has a tree size of at least
-;;;     *MEMO-MIN-SIZE* (smaller calls cost less than the lookup), *MEMO*
-;;;     maps the complete argument tuple (compared with
+;;;     no closure, *MEMO* maps the complete argument tuple (compared with
 ;;;     KC-EQUAL, so the key is structural) to the value.  A hit costs the
 ;;;     GLOBAL fuel unit and skips the body; a miss stores the value when the
 ;;;     body returns.  An abort is never stored.  *MEMO* lives for one run,
 ;;;     and it is emptied when it holds *MEMO-LIMIT* entries (memory bound).
 (defun mix (h x) (sxhash (cons h x)))
 (defun code (x) (if (integerp x) (sxhash x) (car (info x))))
+(defun parts (y) (if (simple-vector-p y) (coerce (remove-if #'integerp (subseq y 1)) 'list) '()))
 
 (defun info (x)
   (or (gethash x *info*)
       (let ((todo (list x)))
         (when (>= (hash-table-count *info*) *info-limit*) (clrhash *info*) (clrhash *hc*))
-        (loop while todo
-              do (let* ((y (car todo))
-                        (new (and (simple-vector-p y)
-                                  (loop for i from 1 below (length y) for f = (svref y i)
-                                        unless (or (integerp f) (gethash f *info*)) collect f))))
+        (loop for y = (car todo) while todo
+              do (let ((new (remove-if (lambda (f) (gethash f *info*)) (parts y))))
                    (if new
                        (setf todo (append new todo))
                        (setf (gethash (pop todo) *info*)
                              (if (closure-p y)
-                                 (list 7 t 1)
-                                 (let ((h (sxhash (svref y 0))) (c nil) (n 1))
-                                   (loop for i from 1 below (length y) for f = (svref y i)
-                                         do (setf h (mix h (code f)))
-                                            (unless (integerp f)
-                                              (setf c (or c (second (info f)))
-                                                    n (min 1000 (+ n (third (info f)))))))
-                                   (list h c n)))))))
+                                 (list 7 t)
+                                 (list (reduce #'mix (subseq y 1) :key #'code :initial-value (sxhash (svref y 0)))
+                                       (some (lambda (f) (second (info f))) (parts y))))))))
         (gethash x *info*))))
 
 (defun hc (v)
@@ -472,18 +461,15 @@ a strategy; TABLE maps its program object to the checked program."
 
 (defun hc-value (v)
   (let ((done (make-hash-table :test 'eq)) (todo (list v)))
-    (loop while todo
-          do (let ((y (car todo)))
-               (cond ((or (not (simple-vector-p y)) (gethash y done)) (pop todo))
+    (flet ((done (f) (if (simple-vector-p f) (gethash f done) f)))
+      (loop for y = (car todo) while todo
+            do (cond ((done y) (pop todo))
                      ((eq (gethash (code y) *hc*) y) (setf (gethash (pop todo) done) y))
-                     (t (let ((new (loop for i from 1 below (length y) for f = (svref y i)
-                                         when (and (simple-vector-p f) (not (gethash f done))) collect f)))
+                     (t (let ((new (remove-if #'done (parts y))))
                           (if new
                               (setf todo (append new todo))
-                              (setf (gethash (pop todo) done)
-                                    (hc (map 'simple-vector (lambda (f) (if (simple-vector-p f) (gethash f done) f))
-                                             y)))))))))
-    (if (simple-vector-p v) (gethash v done) v)))
+                              (setf (gethash (pop todo) done) (hc (map 'simple-vector #'done y))))))))
+      (done v))))
 
 (defun memo-clear () (clrhash *memo*) (setf *memo-count* 0))
 (defun memo-store (g vals h val)
@@ -494,14 +480,10 @@ a strategy; TABLE maps its program object to the checked program."
 (defun memo-find (g vals)
   "The entry (g vals . value) of a memo call, or NIL; second value: its hash
 \(NIL if an argument contains a closure: no memo)."
-  (let ((h (sxhash g)) (n 0))
+  (let ((h (sxhash g)))
     (dolist (v vals)
-      (if (integerp v)
-          (setf h (mix h (sxhash v)))
-          (let ((i (info v)))
-            (when (second i) (return-from memo-find nil))
-            (setf h (mix h (first i)) n (max n (third i))))))
-    (when (< n *memo-min-size*) (return-from memo-find nil))
+      (when (has-closure v) (return-from memo-find nil))
+      (setf h (mix h (code v))))
     (values (dolist (e (gethash h *memo*))
               (when (and (eq (car e) g)
                          (loop for a in (cadr e) for b in vals always (or (eql a b) (kc-equal a b))))
