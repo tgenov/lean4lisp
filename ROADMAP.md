@@ -14,7 +14,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Stage 5 done: nested inductives through the auxiliary mutual translation (`src/kernel/nested.lisp`, SPEC §7.7.1, [ASSUMPTION]). The arena `init-prelude` and the full `Init.Core` export are accepted. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`; in KC: `kernel/export.kc`, ADR-024) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Started 2026-12-01: performance stage for real modules (ADR-017 to ADR-021; ADR-022 rejected): conversion loops and the reference order with hints, inference and reduction caches, structural hash, resource limits sized to the machine, incremental output. `Init.Data.Nat.Gcd` is ACCEPTED. Results: doc/research/arena-corpus.md, "Performance stage". |
-| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. M2-LIT and I-NESTED done (2026-12-01): `kernel/literal.kc`, `kernel/nested.kc`, the trust modes in the environment (ADR-023); the differential tests have no allowance any more. WP-R done (2026-12-01): the export reader in KC (`kernel/export.kc`) after a fixed JSON step in each interpreter (ADR-024); the CL reader leaves the certified trust chain. To do: proofs of the contracts. |
+| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. M2-LIT and I-NESTED done (2026-12-01): `kernel/literal.kc`, `kernel/nested.kc`, the trust modes in the environment (ADR-023); the differential tests have no allowance any more. WP-R implemented (2026-12-01), verification and merge pending: the export reader in KC (`kernel/export.kc`) after a fixed JSON step in each interpreter (ADR-024); the CL reader leaves the certified trust chain. To do: verify and merge WP-R; proofs of the contracts. |
 
 ## KC port (ARCHITECTURE.md ADR-015)
 
@@ -74,17 +74,26 @@ Exit criteria (executable):
 - `make mutants`: the M2-LIT and I-NESTED `kc-*` mutants are killed; the equivalent ones are in `EQUIVALENT` with a justification.
 - Arena and `--certify`: see README.md *Status*.
 
-WP-R, the export reader in KC (ARCHITECTURE.md ADR-024), done 2026-12-01:
+WP-R, the export reader in KC (ARCHITECTURE.md ADR-024). Status: implemented 2026-12-01; the exit criteria below have not yet been run to completion on the final code, and the work is not merged.
 
 - calculus.md §10 C-14: the JSON step, part (i) of each reference interpreter (at most 90 lines; the rest of each file stays at most 460 lines).
 - `kernel/export.kc`: RD-1 … RD-13 and M-1 … M-7, now normative in SPECIFICATION.md §8.7, with a CONTRACT for every function (O-READ-1).
 - `src/shell/kc-driver.lisp` (split from `kc-bridge.lisp`): the driver of the KC reader and of the KC kernel. CLI `--reader cl|kc`; `--certify` reads the file again with the KC reader on the reference interpreter.
-- Exit criteria: `test/test-kc-reader.lisp` (the CL and KC readers agree on every fixture and on mutated exports, a negative case for each RD rule, the verdicts agree with both readers, every fixture certifies, the Python JSON step agrees); `make kc-diff` (JSON step and `read-export` on three paths); `make kc-reader-diff` on the arena corpus; the `kc-read-*` and `kc-json-*` mutants are killed.
+
+Exit criteria (executable, to run before the merge):
+
+- `make test` prints "0 failures, 0 errors", including `test/test-kc-reader.lisp`: the CL and KC readers agree on every fixture and on mutated exports, a negative case for each RD rule, the verdicts agree with both readers, every fixture certifies, the Python JSON step agrees (`kc-reader-*`), and `tcb-kc-reference-interpreter-size` (the part (i) budget).
+- `make kc-diff`: the JSON step and `read-export` agree on the three paths.
+- `make kc-reader-diff ARENA_DIR=corpus/arena`: the CL and KC readers agree on the arena corpus.
+- `make mutants`: every `kc-read-*`, `kc-json-*` and `certify-*` mutant is killed.
+- `make traceability` gives no diff; `make tcb-size` matches SOUNDNESS.md §2.4.
+- Arena with `--certify`: results recorded in README.md *Status*.
 
 Next:
 
-1. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6), starting with O-READ-1 (the reader is first-order and has no binders).
-2. A memory bound for the hash-consing table that does not walk a large live value again after each clear (SOUNDNESS.md R-KC-8).
+1. Verify and merge WP-R (the exit criteria above).
+2. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6). O-READ-1 can come first: it depends only on O-ENV-1 (the reader is first-order and has no binders).
+3. A memory bound for the hash-consing table that does not walk a large live value again after each clear (SOUNDNESS.md R-KC-8).
 
 ## M0 Specification and architecture: DONE
 

@@ -1,6 +1,6 @@
 # Correctness argument: the KC kernel implements Lean's type theory
 
-Status: structure defined 2026-12-01; the KC kernel (M1+M2, M3, M2-LIT literals and I-NESTED nested inductive types) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
+Status: structure defined 2026-12-01; the KC kernel (M1+M2, M3, M2-LIT literals and I-NESTED nested inductive types), the KC export reader `kernel/export.kc` (ARCHITECTURE.md ADR-024) and their contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
 
 | # | Specification | Document |
 |---|---|---|
@@ -19,6 +19,8 @@ Goal: one competent person can read all three documents and the KC kernel, and c
 > then `⟦E⟧ ⊢ ⟦d⟧ ok` holds in the type theory of SPECIFICATION.md, and `⟦E'⟧ = ⟦E⟧, ⟦d⟧`.
 
 `⟦·⟧` is the *decoding* function from KC values to mathematical objects (§2). The theorem says nothing about abort results; those never produce ACCEPTED (calculus.md §5).
+
+For an export file, each d is the `decl` of a `(Check name names decl)` item of `(read-export lines)`, where `lines` are the values that the JSON step gives for the bytes of the file. O-READ-1 and the assumption A-JSON (§5) state that d is the declaration that the file denotes (SPECIFICATION.md §8.7).
 
 **Completeness is not claimed.** The kernel may reject or abort on valid input, like every Lean kernel, because conversion is undecidable.
 
@@ -76,7 +78,7 @@ The contract column names the KC functions whose CONTRACT headers state the obli
 | O-LVL-2 | `level-instantiate` decodes to semantic substitution | `kernel/level.kc`: level-instantiate; `kernel/subst.kc`: instantiate-levels, levels-instantiate | open |
 | O-SUB-1 | `instantiate` decodes to capture-avoiding substitution (for a closed value, ENC-2) | `kernel/subst.kc`: instantiate, instantiate-at, open-body | open |
 | O-SUB-2 | `abstract` is inverse to opening with a fresh level variable | `kernel/subst.kc`: abstract, abstract-at | open; tested |
-| O-ENV-1 | the environment tree keeps ENC-5 (search order, AVL balance), and `env-lookup` finds exactly the inserted constants | `kernel/env.kc`: env-insert, env-lookup, rebalance, rotate-left, rotate-right; `kernel/name.kc`: name-compare | open |
+| O-ENV-1 | the environment tree keeps ENC-5 (search order, AVL balance), and `env-lookup` finds exactly the inserted constants | `kernel/env.kc`: env-insert, env-lookup, tree-insert, tree-lookup, rebalance, rotate-left, rotate-right; `kernel/name.kc`: name-compare | open |
 | O-RED-1 | each `whnf` step is a reduction of SPEC §5 | `kernel/reduce.kc`: head-step, whnf-core, delta-info, unfold, whnf | open |
 | O-CONV-1 | `defeq` returning True implies Γ ⊢ a ≡ b (SPEC §6), given the precondition that a and b are well typed | `kernel/defeq.kc`: defeq, defeq-reduce, binder-defeq, lazy-delta, delta-step, structural, structural-rest, app-congruence?, proof-irrel?, proposition?, eta? | open |
 | O-INF-1 | `infer` returning T implies Γ ⊢ e : T (SPEC §4) | `kernel/infer.kc`: infer, infer-sort, infer-const, infer-pi, infer-lam, infer-app, infer-let, ensure-sort, ensure-pi, ensure-defeq, check-expr | open |
@@ -107,7 +109,7 @@ These are listed so that nothing is assumed implicitly:
 
 ## 6. Plan
 
-1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel and for M3 (`kernel/*.kc`, including `inductive.kc` and `quot.kc`, 2026-12-01).
-2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations.
+1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel and for M3 (`kernel/*.kc`, including `inductive.kc` and `quot.kc`, 2026-12-01), and for the export reader (`kernel/export.kc`, O-READ-1, ADR-024).
+2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations. O-READ-1 depends only on O-ENV-1 (the index tables): the reader is first-order and has no binders, so its proof can come first.
 3. Write each proof as prose in `doc/proofs/O-*.md`, so a person can check it.
 4. Later, consider mechanising the obligations (for example in Lean itself, by encoding KC). Mechanising in Lean adds Lean to the trust chain of the *argument*, not of the checker.
