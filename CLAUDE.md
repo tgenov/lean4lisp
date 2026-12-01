@@ -43,3 +43,8 @@ make mutants         # when you change kernel code: every mutant must be killed;
 | Test framework | `test/framework.lisp`. Write `(deftest name () ...)`. Use `check` and `check-signals`. |
 | Property tests | Write them with `for-all`. Replay a failure with `L4L_SEED=<n> L4L_TEST=<name> make test`. |
 | Generators | `test/gen.lisp`. They build well-typed terms by construction; that discipline is the oracle. |
+
+## Git
+
+- Commits are signed through 1Password. If signing fails, stop and report. Never use `--no-gpg-sign` and never change the git configuration.
+- Work on the `dev` branch or on a worktree branch. Do not push.
