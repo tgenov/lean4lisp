@@ -92,10 +92,10 @@ For a CERTIFIED result, you trust these items. You do **not** trust the CL kerne
 | 1 | The rules (SPECIFICATION.md §3–§7) | — |
 | 2 | The KC kernel `kernel/*.kc`, with its encoding `kernel/encoding.md` and the contracts in each file (CORRECTNESS.md) | 14 files, about 2 600 code lines (inductive.kc about 670, nested.kc about 400, literal.kc about 330) |
 | 3 | The KC semantics (calculus.md §1–§4, §10) | about 3 pages |
-| 4 | One reference interpreter: `kc/ref/interp.lisp` (the one that `--certify` runs), including its sharing strategies (ADR-016, part (g)) | about 380 code lines |
+| 4 | One reference interpreter: `kc/ref/interp.lisp` (the one that `--certify` runs), including its sharing strategies (ADR-016, part (g)) | about 340 code lines (interp.py: about 400) |
 | 5 | Its host: SBCL's integers, recursion and memory, the operating system, the hardware | — |
-| 6 | The input translation, **still written in Common Lisp**: `src/shell/json.lisp` and `src/shell/export.lisp` (or the test reader `surface.lisp`), then `src/shell/kc-bridge.lisp`, which maps the reader's structures (including inductive blocks with all their claims, and quotient records) to KC values | about 690 code lines |
-| 7 | The verdict mapping `src/shell/verdict.lisp` (calculus.md §5 table, V-1) and the exit code path of `cli.lisp` | about 160 code lines, plus about 40 in cli.lisp |
+| 6 | The input translation, **still written in Common Lisp**: `src/shell/json.lisp` and `src/shell/export.lisp` (or the test reader `surface.lisp`), then `src/shell/kc-bridge.lisp`, which maps the reader's structures (including inductive blocks with all their claims, and quotient records) to KC values, passes the trust mode and runs the check again on `(NeedExtension)` (ADR-017) | about 720 code lines |
+| 7 | The verdict mapping `src/shell/verdict.lisp` (calculus.md §5 table, V-1) and the exit code path of `cli.lisp` | about 200 code lines, plus about 40 in cli.lisp |
 
 Item 6 is a CL dependency of the trust chain: until the reader is ported to KC (`kernel/export.kc`, calculus.md §9 item 6b), a reader bug can make the KC kernel check a term that is not the term in the file (R-READ-1, R-BRIDGE-1). Item 7 is the same code as in §2.1.
 

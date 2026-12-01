@@ -6,9 +6,9 @@
 ; There are no binder names and no binder info, so alpha-equivalence is the
 ; primitive equal (SPECIFICATION.md §2.4).
 ;
-; Literals are represented, so that the input translation can pass them.
-; Inference and conversion abort with (Unsupported) on them
-; (SPECIFICATION.md §4.8).  Projections are supported (§4.9).
+; Literals (NatLit, StrLit) are abbreviations of their expansions
+; (SPECIFICATION.md §4.8); kernel/literal.kc types, reduces and compares
+; them.  Projections are supported (§4.9).
 
 (data Expr
   (BVar index)
@@ -130,7 +130,7 @@
 ;; CONTRACT  literal?
 ;;   pre:  e an expression
 ;;   post: (True) iff e is a NatLit or StrLit node
-;;   rule: SPEC §4.8 (literals: unsupported)
+;;   rule: T-NATLIT, T-STRLIT, C-NATLIT, C-STRLIT (a literal node)
 ;;   uses: none
 (define (literal? e)
   (match e
