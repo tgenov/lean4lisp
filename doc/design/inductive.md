@@ -2,6 +2,8 @@
 
 Status: design for Milestone 3, 2026-12-01. It is normative for the implementation. Where it differs from SPECIFICATION.md, update the specification in the same change.
 
+Implementations: `kernel/inductive.kc` and `kernel/quot.kc` (the KC kernel; encoding in `kernel/encoding.md` §5, §6, ENC-8), and `src/kernel/inductive.lisp`, `src/kernel/quot.lisp` (the CL prototype, used as the differential oracle). Both follow this document and check in the same order.
+
 Governing principle: **the export file is untrusted**. The kernel derives every fact it can from the inductive types and the constructor types. Then it compares the derived facts with the redundant data in the export. Any mismatch gives REJECTED.
 
 ## 1. Kernel input
