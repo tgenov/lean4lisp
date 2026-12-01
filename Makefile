@@ -4,7 +4,7 @@
 
 SBCL ?= sbcl
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean
+.PHONY: all build test exe rules tcb-size traceability mutants clean kc-test kc-diff kc-bench
 
 all: test
 
@@ -31,3 +31,15 @@ traceability:
 
 mutants:
 	python3 scripts/mutants.py
+
+# KC (doc/design/calculus.md): Lisp tests of the KC paths, then the level benchmark.
+kc-test:
+	L4L_TEST=kc $(SBCL) --script scripts/test.lisp
+	$(SBCL) --script kc/test/level-bench.lisp 200 1
+
+# Differential test: CL reference, Python reference, compiled path.
+kc-diff:
+	scripts/kc-diff.sh
+
+kc-bench:
+	$(SBCL) --script kc/test/level-bench.lisp 200 1

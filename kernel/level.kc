@@ -1,0 +1,181 @@
+; kernel/level.kc -- universe levels and the level decision procedure, in KC.
+;
+; This is a port of src/kernel/level.lisp (SPECIFICATION.md §3.2, ADR-004).
+;
+; Syntax:     l ::= (Zero) | (Succ l) | (Max l l) | (IMax l l) | (Param name)
+; Semantics:  a valuation V maps each parameter to a natural number.
+;   [Zero] = 0, [Succ l] = [l]+1, [Max a b] = max([a],[b]),
+;   [IMax a b] = 0 if [b] = 0, else max([a],[b]),  [Param p] = V(p).
+; Judgments:  a <= b  iff  [a] <= [b] for every valuation V.
+;             a == b  iff  a <= b and b <= a.
+;
+; Names are data (calculus.md §6): (Anon), (Str prefix codepoints),
+; (Num prefix n).  Name equality is equal.
+;
+; Decision procedure (the same three steps as level.lisp):
+; Step 1 (case split).  Let P be the parameters that occur in the right
+;   argument of some IMax on either side.  For each p in P, split the
+;   valuations into V(p) = 0 (substitute Zero) and V(p) >= 1 (substitute
+;   (Succ (Param p))).  This is a bijection of valuations.  After the split,
+;   each right argument of an IMax is "definitely zero" or "definitely
+;   positive" by syntax (lemma L-ZERO), so IMax can be removed.
+; Step 2 (normal form).  An IMax-free level denotes max(c, p1+k1, ..., pn+kn).
+;   We write it (MkNF c offsets), offsets = a list of (MkPair p k).
+; Step 3 (comparison).  max(c, pi+ki) <= max(d, qj+mj) for all valuations iff
+;   (a) c <= max(d, m1, ..., mm), and
+;   (b) for each pi+ki there is qj = pi with mj >= ki.
+
+(data Name (Anon) (Str prefix codepoints) (Num prefix n))
+(data Level (Zero) (Succ of) (Max lhs rhs) (IMax lhs rhs) (Param name))
+(data Pair (MkPair fst snd))
+(data Option (None) (Some val))
+(data NF (MkNF const offsets))
+(data KernelError (Reject) (Malformed) (Unsupported))
+
+; ------------------------------------------------------------------
+; General helpers
+
+(define (not b) (if b (False) (True)))
+(define (int<= a b) (not (< b a)))
+(define (int-max a b) (if (< a b) b a))
+
+(define (length xs)
+  (match xs ((Nil) 0) ((Cons h t) (+ 1 (length t)))))
+
+(define (member? x xs)
+  (match xs
+    ((Nil) (False))
+    ((Cons h t) (or (equal x h) (member? x t)))))
+
+(define (adjoin x xs) (if (member? x xs) xs (Cons x xs)))
+
+; The value paired with key k in a list of (MkPair key value).
+(define (lookup k alist)
+  (match alist
+    ((Nil) (None))
+    ((Cons e rest) (match e ((MkPair key v) (if (equal k key) (Some v) (lookup k rest)))))))
+
+; ------------------------------------------------------------------
+; Syntactic operations
+
+; Replace parameters by levels.  subst is a list of (MkPair name level).
+(define (level-instantiate l subst)
+  (match l
+    ((Zero) l)
+    ((Succ a) (Succ (level-instantiate a subst)))
+    ((Max a b) (Max (level-instantiate a subst) (level-instantiate b subst)))
+    ((IMax a b) (IMax (level-instantiate a subst) (level-instantiate b subst)))
+    ((Param n) (match (lookup n subst) ((None) l) ((Some v) v)))))
+
+; The parameter names in l (no duplicates), added to acc.
+(define (level-params-of l acc)
+  (match l
+    ((Zero) acc)
+    ((Succ a) (level-params-of a acc))
+    ((Max a b) (level-params-of b (level-params-of a acc)))
+    ((IMax a b) (level-params-of b (level-params-of a acc)))
+    ((Param n) (adjoin n acc))))
+
+; ------------------------------------------------------------------
+; Decision procedure
+
+; For a level whose parameters all occur under Succ: True if [l] = 0 for
+; every valuation, False if [l] >= 1 for every valuation.  A bare parameter
+; here is a kernel bug, so it aborts with an internal tag.
+(define (definitely-zero? l)
+  (match l
+    ((Zero) (True))
+    ((Succ a) (False))
+    ((Max a b) (and (definitely-zero? a) (definitely-zero? b)))
+    ((IMax a b) (definitely-zero? b))
+    ((Param n) (abort (MatchFailure) l))))
+
+; The parameters that occur in the right argument of some IMax in l.
+(define (imax-rhs-params l acc)
+  (match l
+    ((Zero) acc)
+    ((Succ a) (imax-rhs-params a acc))
+    ((Max a b) (imax-rhs-params b (imax-rhs-params a acc)))
+    ((IMax a b) (imax-rhs-params a (level-params-of b acc)))
+    ((Param n) acc)))
+
+(define (shift-offsets os k)
+  (match os
+    ((Nil) (Nil))
+    ((Cons e rest) (match e ((MkPair p m) (Cons (MkPair p (+ m k)) (shift-offsets rest k)))))))
+
+(define (nf-shift nf k)
+  (match nf ((MkNF c os) (MkNF (+ c k) (shift-offsets os k)))))
+
+; Add the entry (MkPair p k) to offsets: keep the larger offset for p.
+(define (insert-offset p k os)
+  (match os
+    ((Nil) (list (MkPair p k)))
+    ((Cons e rest)
+     (match e
+       ((MkPair q m) (if (equal p q)
+                         (Cons (MkPair q (int-max m k)) rest)
+                         (Cons e (insert-offset p k rest))))))))
+
+(define (merge-offsets os acc)
+  (match os
+    ((Nil) acc)
+    ((Cons e rest) (match e ((MkPair p k) (merge-offsets rest (insert-offset p k acc)))))))
+
+(define (nf-max a b)
+  (match a
+    ((MkNF c1 os1) (match b ((MkNF c2 os2) (MkNF (int-max c1 c2) (merge-offsets os2 os1)))))))
+
+; Normal form of l.  Every parameter of an IMax right argument must already
+; be substituted away (step 1).
+(define (normal-form l)
+  (match l
+    ((Zero) (MkNF 0 (Nil)))
+    ((Succ a) (nf-shift (normal-form a) 1))
+    ((Max a b) (nf-max (normal-form a) (normal-form b)))
+    ((IMax a b) (if (definitely-zero? b)
+                    (MkNF 0 (Nil))
+                    (nf-max (normal-form a) (normal-form b))))
+    ((Param n) (MkNF 0 (list (MkPair n 0))))))
+
+(define (max-offset os acc)
+  (match os
+    ((Nil) acc)
+    ((Cons e rest) (match e ((MkPair p m) (max-offset rest (int-max acc m)))))))
+
+; Condition (b): every pi+ki of os is covered by some qj+mj of qs.
+(define (covered? os qs)
+  (match os
+    ((Nil) (True))
+    ((Cons e rest)
+     (match e
+       ((MkPair p k) (and (match (lookup p qs) ((None) (False)) ((Some m) (int<= k m)))
+                          (covered? rest qs)))))))
+
+(define (nf<= a b)
+  (match a
+    ((MkNF c os) (match b ((MkNF d qs) (and (int<= c (max-offset qs d)) (covered? os qs)))))))
+
+; Maximum number of parameters to case-split on.  Above it the procedure
+; aborts with (Unsupported) (verdict UNKNOWN), never a guess.
+(define (level-split-limit) 16)
+
+(define (level-split ps a b)
+  (match ps
+    ((Nil) (nf<= (normal-form a) (normal-form b)))
+    ((Cons p rest)
+     (let* ((zero (list (MkPair p (Zero))))
+            (succ (list (MkPair p (Succ (Param p))))))
+       (and (level-split rest (level-instantiate a zero) (level-instantiate b zero))
+            (level-split rest (level-instantiate a succ) (level-instantiate b succ)))))))
+
+; Decide [a] <= [b] for every valuation.
+(define (level<= a b)
+  (let ps (imax-rhs-params b (imax-rhs-params a (Nil)))
+    (if (< (level-split-limit) (length ps))
+        (abort (Unsupported) (length ps))
+        (level-split ps a b))))
+
+; Decide [a] = [b] for every valuation.
+(define (level-equiv a b)
+  (or (equal a b) (and (level<= a b) (level<= b a))))

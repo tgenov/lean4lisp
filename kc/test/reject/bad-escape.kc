@@ -1,0 +1,3 @@
+; reject/bad-escape.kc -- the static check must reject this program.
+;;@ (main) => (static-error)
+(define (main) "a\nb")

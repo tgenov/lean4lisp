@@ -332,6 +332,40 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - Nix is not installed on the development machine, so the flake has not been run there. CI must build through Nix for the flake to be verified.
   - Until then, the reproducibility claim covers the `--script` discipline and the pinned SBCL version (2.6.11 in development).
 
+### ADR-015 KC is the trusted path; the CL kernel becomes a prototype and oracle
+
+- **Status:** Accepted (2026-12-01). Implementation in progress.
+- **Context:**
+  - To trust the CL kernel, a reader must know Common Lisp well: its reader, conditions, the safety policy, `EQ` and struct identity. SOUNDNESS.md lists several risks of this kind (R-CL-*).
+  - The mission is to minimise the intellectual burden of trust. Each fact about the host language that the reader must know adds to that burden.
+- **Decision:**
+  - The canonical kernel is a program in KC, a small first-order calculus with data, pattern matching, closures and integers. `doc/design/calculus.md` specifies KC in about two pages of rules, plus clarifications (§10) and a result format (§11).
+  - Two independent reference interpreters implement KC: `kc/ref/interp.lisp` (a small CL subset) and `kc/ref/interp.py` (Python standard library only). They have 398 and 425 lines (target 400). Each lists, in its header, the machine transition for each rule.
+  - `kc/compile.lisp` compiles KC to CL for speed. It is not trusted. Differential tests (`make kc-diff`) compare all three paths byte for byte.
+  - The CL kernel in `src/kernel/` stays. It becomes a prototype and a differential oracle for the KC kernel. For example, `kc-level-agrees-with-cl-kernel` compares `level<=` in `kernel/level.kc` with `src/kernel/level.lisp`.
+- **Status of the implementation:**
+  - Done: the KC interpreters, the compiler, the differential harness, and the port of the level decision procedure (`kernel/level.kc`).
+  - Not done: the rest of the kernel in KC, the JSON input mapping, and `lean4lisp check --certify`. Until they exist, every verdict still comes from the CL kernel, and the TCB is still the one in SOUNDNESS.md.
+- **Consequences:**
+  - The certified-path TCB is `kernel/*.kc` plus one reference interpreter. `make tcb-size` reports it separately.
+  - Measured cost (200 random `level<=` comparisons, `make kc-bench`): KC compiled is about 4 times slower than the CL kernel, the CL reference interpreter about 65 times, and the Python reference interpreter about 280 times. These levels are small (depth 4, three parameters). So the reference interpreters are for certification runs, not for the fast path.
+  - KC has no mutation and no host identity. The kernel must use de Bruijn levels for fresh variables and names as data (calculus.md §6).
+
+### ADR-016 Sharing as an interpreter strategy: hash-consing and `define-memo`
+
+- **Status:** Accepted as a rule. Not implemented yet (calculus.md C-13).
+- **Context:**
+  - Real exports share subterms heavily (ADR-010). Without sharing, some kernel functions take exponential time.
+  - In the CL prototype, caches keyed by object identity or by a partial key are a known source of bugs. The arena bug class `open-term-cache-context` is an example: a cache key that omits the context depth.
+- **Decision:**
+  - Sharing is a strategy of an interpreter, not part of the KC semantics. KC values have no identity, so hash-consing and memoisation cannot change a value result.
+  - A function declared with `define-memo` may be memoised. The memo key is the **complete argument tuple**, compared with structural equality (`equal`), never with host object identity. Context information, such as the de Bruijn depth, is an argument, so it is always part of the key.
+  - Each strategy in a reference interpreter must be at most 50 lines and documented in the interpreter's header (calculus.md §7).
+- **Consequences:**
+  - The bug class "cache key omits context" is excluded by construction.
+  - A memo hit costs a different amount of fuel from a full evaluation. So an `OutOfFuel` result can differ between strategies, but a value result cannot (calculus.md §4). The differential tests must run with memoisation off on all paths, or exclude `OutOfFuel` results from the comparison.
+  - Today `define-memo` has exactly the meaning and the fuel cost of `define` on all three paths.
+
 ## 4. Mathematical semantics versus evaluation strategy
 
 The checker separates **what is true** from **how we search for it**.

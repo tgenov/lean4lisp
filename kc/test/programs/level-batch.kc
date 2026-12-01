@@ -1,0 +1,7 @@
+; level-batch.kc -- level<= on a list of (MkPair a b).  The benchmark uses it.
+;;@include kernel/level.kc
+;;@ (level<=-batch (list (MkPair (Zero) (Succ (Zero))) (MkPair (Succ (Zero)) (Zero)))) => (value (Cons (True) (Cons (False) (Nil))))
+(define (level<=-batch pairs)
+  (match pairs
+    ((Nil) (Nil))
+    ((Cons p rest) (match p ((MkPair a b) (Cons (level<= a b) (level<=-batch rest)))))))

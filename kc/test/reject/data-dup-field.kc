@@ -1,0 +1,3 @@
+; reject/data-dup-field.kc -- the static check must reject this program.
+;;@ (main) => (static-error)
+(data T (C a a)) (define (main) 1)

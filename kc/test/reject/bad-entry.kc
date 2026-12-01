@@ -1,0 +1,12 @@
+; reject/bad-entry.kc -- bad entry calls (C-10, C-11).
+;;@ (main 1) => (static-error)
+;;@ (nosuch) => (static-error)
+;;@ (+ 1 2) => (static-error)
+;;@ (f (Foo)) => (static-error)
+;;@ (f (Cons 1)) => (static-error)
+;;@ (f (f 1)) => (static-error)
+;;@ (f x) => (static-error)
+;;@ (f (lambda (x) x)) => (static-error)
+;;@ (f "ok") => (value (Cons 111 (Cons 107 (Nil))))
+(define (main) 1)
+(define (f x) x)
