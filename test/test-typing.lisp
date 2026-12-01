@@ -187,7 +187,7 @@
                               (resource-exhausted () :exhausted))))
       ;; ... and the cache did not record a NIL: with enough fuel it is T.
       (check (eq t (defeq-p lhs rhs)))
-      ;; A repeated query is answered by the cache: it needs no fuel.
+      ;; A repeated query is answered by the cache: it needs one unit of fuel.
       (check (eq t (let ((*fuel* 2)) (defeq-p lhs rhs)))))
     ;; Without the cache the same query needs fuel.
     (with-checking-context (env '())

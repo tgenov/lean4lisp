@@ -389,7 +389,9 @@ not change during a check.  Only a normal return is stored."
            (let ((,table (,accessor ,cache)))
              (multiple-value-bind (,val ,hit) (gethash ,e ,table)
                (if ,hit
-                   ,val
+                   ;; A hit costs one unit of fuel, so fuel still bounds the
+                   ;; work of a declaration (ADR-008).
+                   (progn (tick) ,val)
                    (let ((,val (progn ,@body)))
                      ;; [PERF] Under memory pressure (half of the heap budget
                      ;; of the declaration, ADR-021) the caches of the

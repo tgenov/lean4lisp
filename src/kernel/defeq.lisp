@@ -171,7 +171,7 @@ table from B to the result [PERF]."
   "T if A and B are definitionally equal (see the file header)."
   (let ((cached (%cache-get a b)))
     (if cached
-        (eq cached :equal)
+        (progn (tick) (eq cached :equal))   ; a hit costs one unit of fuel
         (progn
           (tick)
           (let ((result (with-depth (%defeq-p a b))))

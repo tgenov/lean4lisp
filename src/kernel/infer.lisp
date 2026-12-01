@@ -214,7 +214,7 @@ The type of E is stored in *INFER-CACHE* under the key E, by EQ identity.
     (if (and cache (eq (car cache) *level-params*))
         (multiple-value-bind (type hit) (gethash e (cdr cache))
           (if hit
-              type
+              (progn (tick) type)       ; a hit costs one unit of fuel
               (setf (gethash e (cdr cache))
                     (progn (tick) (with-depth (%infer-type e))))))
         (progn (tick) (with-depth (%infer-type e))))))
