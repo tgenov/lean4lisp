@@ -12,10 +12,11 @@
 ;;   pre:  s a scope; e satisfies ENC-3 in s (it may contain loose bound
 ;;         variables: then the result is an abort (Malformed))
 ;;   post: on result T: E; Δ; Γ ⊢ e : T, and T satisfies ENC-2 and ENC-3
-;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET, T-PROJ
-;;         (O-INF-1); SPEC §4.8 (literals: Unsupported)
+;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET, T-PROJ,
+;;         T-NATLIT, T-STRLIT (O-INF-1)
 ;;   uses: infer-sort, infer-const, infer-app, infer-lam, infer-pi,
-;;         infer-let, infer-proj, scope-local, local-type
+;;         infer-let, infer-proj, scope-local, local-type, nat-shape?,
+;;         str-shape?, nat-type, scope-env
 (define-memo (infer s e)
   (match e
     ((BVar i) (abort (Malformed) "loose bound variable"))
@@ -26,8 +27,12 @@
     ((Lam d b) (infer-lam s d b))
     ((Pi d b) (infer-pi s d b))
     ((Let t v b) (infer-let s t v b))
-    ((NatLit n) (abort (Unsupported) "literal: Nat literals are not supported yet"))
-    ((StrLit cs) (abort (Unsupported) "literal: String literals are not supported yet"))
+    ((NatLit n) (if (nat-shape? (scope-env s))                   ; T-NATLIT
+                    (nat-type)
+                    (abort (Reject) "a Nat literal needs the inductive type Nat with the shape NAT-SHAPE")))
+    ((StrLit cs) (if (str-shape? (scope-env s))                  ; T-STRLIT
+                     (Const (Str (Anon) "String") (Nil))
+                     (abort (Reject) "a string literal needs the constants of STR-SHAPE")))
     ((Proj sn i x) (infer-proj s sn i x))))
 
 ; ------------------------------------------------------------------

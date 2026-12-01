@@ -2,7 +2,10 @@
 ;;;; against the CL prototype kernel (src/kernel, the differential oracle).
 ;;;;
 ;;;; For every input, each declaration must get the same verdict status and
-;;;; category from the CL kernel and from the KC kernel.  Messages may differ.
+;;;; category from the CL kernel and from the KC kernel, and an ACCEPTED
+;;;; declaration the same axioms and extension IDs.  Messages may differ.
+;;;; There is no allowance: since the KC port of M2-LIT and I-NESTED, every
+;;;; other difference fails.
 ;;;; A result in category :resource on either side is excluded from the
 ;;;; comparison and counted (calculus.md §8, item 2): the two kernels count
 ;;;; fuel in different units.
@@ -15,7 +18,8 @@
 ;;;;      own environment or fuel are white-box tests: excluded and counted;
 ;;;;   2. declarations that the tests build directly (bad input values);
 ;;;;   3. generated well-typed and ill-typed terms (test/gen.lisp);
-;;;;   4. the NDJSON fixtures in test/data/export.
+;;;;   4. the NDJSON fixtures in test/data/export (also in the mode assume).
+;;;; Literal inputs run in the three trust modes validated, assume and off.
 ;;;; The compiled KC path runs everything.  The KC reference interpreter runs
 ;;;; a deterministic subset (it is about two orders of magnitude slower).
 
@@ -25,78 +29,49 @@
 
 (defun resource-verdict-p (v) (eq (verdict-category v) :resource))
 
-(defstruct (diff-stats (:conc-name ds-)) (compared 0) (excluded 0) (kc-subset 0))
+(defstruct (diff-stats (:conc-name ds-)) (compared 0) (excluded 0))
 
-(defvar *kc-subset-total* 0
-  "The number of literal-rooted KC subset verdicts in this test run.")
-
-(defun dependency-names (v)
-  "The names in the message of an UNKNOWN [dependency] verdict (verdict.lisp:
-\"... not accepted: N1, N2\")."
-  (let* ((m (verdict-message v)) (i (search "not accepted: " m)))
-    (and i (split-string (subseq m (+ i (length "not accepted: "))) ", "))))
-
-(defun split-string (s sep)
-  (loop with start = 0
-        for i = (search sep s :start2 start)
-        collect (subseq s start i)
-        while i do (setf start (+ i (length sep)))))
-
-(defun kc-literal-subset-p (v tainted)
-  "The KC kernel is a subset of the CL kernel only for literals (M2-LIT)
-and nested inductives (I-NESTED):
-CL may decide a declaration that KC declines because it uses a Nat or
-String literal.  Allowed: a KC UNKNOWN [unsupported] whose message names
-a literal (every KC literal abort starts with \"literal:\"), and a KC
-UNKNOWN [dependency] whose failed dependencies are all such declarations
-(TAINTED, a table of names).  Any other difference is a failure."
-  (and (eq (verdict-status v) :unknown)
-       (case (verdict-category v)
-         ;; Nested inductives (I-NESTED) are decided by the CL kernel but
-         ;; not yet by the KC kernel (ROADMAP: KC port of I-NESTED).
-         (:unsupported (and (or (search "literal:" (verdict-message v))
-                                (search "nested inductive occurrence" (verdict-message v)))
-                            t))
-         (:dependency (let ((ns (dependency-names v)))
-                        ;; A constructor or recursor (Tree.rec, Tree.node)
-                        ;; is declared by the item named by its prefix.
-                        (and ns (every (lambda (n)
-                                         (or (gethash n tainted)
-                                             (let ((dot (position #\. n :from-end t)))
-                                               (and dot (gethash (subseq n 0 dot) tainted)))))
-                                       ns))))
-         (t nil))))
+(defun assumption-key (v)
+  "The axioms and the extension IDs of an ACCEPTED verdict, as sorted
+strings (the two kernels may list them in different orders)."
+  (list (cl:sort (mapcar #'name-to-string (verdict-axioms v)) #'string<)
+        (cl:sort (copy-list (verdict-extensions v)) #'string<)))
 
 (defun compare-verdict-lists (label cl-verdicts kc-verdicts stats engine)
   "Check that the two verdict lists agree declaration by declaration."
   (check (= (length cl-verdicts) (length kc-verdicts))
          "~A: ~D CL verdicts, ~D ~A verdicts" label (length cl-verdicts) (length kc-verdicts) engine)
-  (loop with tainted = (make-hash-table :test 'equal)
-        for a in cl-verdicts for b in kc-verdicts
-        do (when (and (kc-literal-subset-p b tainted) (verdict-name b))
-             (setf (gethash (name-to-string (verdict-name b)) tainted) t))
-           (cond
+  (loop for a in cl-verdicts for b in kc-verdicts
+        do (cond
              ((or (resource-verdict-p a) (resource-verdict-p b))
               (incf (ds-excluded stats)))
-             ((and (kc-literal-subset-p b tainted) (not (equal (verdict-key a) (verdict-key b))))
-              (incf *kc-subset-total*)
-              (incf (ds-kc-subset stats)))
              (t
-                 (incf (ds-compared stats))
-                 (check (equal (verdict-key a) (verdict-key b))
-                        "~A: ~A: CL ~S, ~A ~S~%    CL: ~A~%    KC: ~A"
-                        label (and (verdict-name a) (name-to-string (verdict-name a)))
-                        (verdict-key a) engine (verdict-key b)
-                        (verdict-message a) (verdict-message b))))))
+              (incf (ds-compared stats))
+              (check (equal (verdict-key a) (verdict-key b))
+                     "~A: ~A: CL ~S, ~A ~S~%    CL: ~A~%    KC: ~A"
+                     label (and (verdict-name a) (name-to-string (verdict-name a)))
+                     (verdict-key a) engine (verdict-key b)
+                     (verdict-message a) (verdict-message b))
+              (when (eq (verdict-status a) :accepted)
+                (check (equal (assumption-key a) (assumption-key b))
+                       "~A: ~A: CL assumes ~S, ~A assumes ~S"
+                       label (and (verdict-name a) (name-to-string (verdict-name a)))
+                       (assumption-key a) engine (assumption-key b)))))))
 
-(defun run-engines (decl-list &key (policy (make-axiom-policy)) (engines '(:kc)))
+(defun run-engines (decl-list &key (policy (make-axiom-policy)) (engines '(:kc)) (mode :validated)
+                                   (fuel +default-fuel+))
   "Verdicts of the CL kernel and of each KC engine on DECL-LIST, each from
-an empty environment.  Return (cl-verdicts (engine . verdicts) ...)."
-  (cons (check-all decl-list :env (make-empty-environment) :policy policy)
-        (mapcar (lambda (e) (cons e (check-all decl-list :policy policy :engine e))) engines)))
+an empty environment, in the trust mode MODE.  Return (cl-verdicts (engine
+. verdicts) ...)."
+  (cons (check-all decl-list :env (make-empty-environment) :policy policy :nat-extension mode :fuel fuel)
+        (mapcar (lambda (e) (cons e (check-all decl-list :policy policy :engine e :nat-extension mode
+                                                         :fuel fuel)))
+                engines)))
 
-(defun diff-decls (label decl-list stats &key (policy (make-axiom-policy)) (engines '(:kc)))
-  (destructuring-bind (cl &rest others) (run-engines decl-list :policy policy :engines engines)
+(defun diff-decls (label decl-list stats &key (policy (make-axiom-policy)) (engines '(:kc))
+                                              (mode :validated) (fuel +default-fuel+))
+  (destructuring-bind (cl &rest others)
+      (run-engines decl-list :policy policy :engines engines :mode mode :fuel fuel)
     (dolist (o others)
       (compare-verdict-lists label cl (cdr o) stats (car o)))))
 
@@ -220,17 +195,22 @@ Return the KC result and the KC value of the constant."
                (if (third c) "must unfold" "must not unfold"))))))
 
 ;;; ------------------------------------------------------------------
-;;; 1c. Inductive types, projections, quotients (M3): every input of the
-;;; M3 tests (test-inductive, test-structure, test-quot), recorded by
-;;; wrappers around their helpers, replayed from an empty environment.
+;;; 1c. Inductive types, projections, quotients (M3), nested inductive
+;;; types (I-NESTED) and literals (M2-LIT): every input of these tests
+;;; (test-inductive, test-structure, test-quot, test-nested, test-literal),
+;;; recorded by wrappers around their helpers, replayed from an empty
+;;; environment.
+;;;   IND-ENV: the setup sources of an environment;
 ;;;   IND-ENV/IND-VERDICT: the setup sources of an environment plus the
 ;;;     checked source;
+;;;   IND-ENV/LIT-VERDICTS: the same, with the policy of the test; replayed
+;;;     in the three trust modes;
 ;;;   CHECK-ONE in an empty environment with an inductive item: the forged
 ;;;     claims of the I-EXPORT tests (one item).
 
 (defparameter *m3-test-prefixes*
   '("INDUCTIVE-" "IOTA-" "PROJ-" "STRUCTURE-" "UNIT-ETA" "R-IND-" "R-K-" "R-PROP-" "QUOT-"
-    "DECL-THEOREMS-UNFOLD"))
+    "DECL-THEOREMS-UNFOLD" "NESTED-" "R-NEST-" "LITERAL-" "R-LIT-"))
 
 (defun empty-environment-p (env)
   (and (zerop (lean4lisp.kernel::env-size env)) (null (lean4lisp.kernel::environment-parent env))))
@@ -243,7 +223,17 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                         (lambda (f &rest sources)
                           (let ((env (apply f sources)))
                             (setf (gethash env env-sources) sources)
+                            (push (list :sources sources) inputs)
                             env)))
+    (sb-int:encapsulate 'lit-verdicts 'record-m3
+                        (lambda (f env src &rest keys)
+                          (multiple-value-bind (srcs found) (gethash env env-sources)
+                            (when (and found (not (getf keys :fuel)))
+                              (push (list :lit (append srcs (list src))
+                                          (getf keys :policy (make-axiom-policy))
+                                          (getf keys :mode :validated))
+                                    inputs)))
+                          (apply f env src keys)))
     (sb-int:encapsulate 'ind-verdict 'record-m3
                         (lambda (f env src)
                           (multiple-value-bind (srcs found) (gethash env env-sources)
@@ -263,6 +253,7 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                (when (some (lambda (p) (eql 0 (search p name))) *m3-test-prefixes*)
                  (handler-case (funcall (cdr entry)) (serious-condition () nil))))))
       (sb-int:unencapsulate 'ind-env 'record-m3)
+      (sb-int:unencapsulate 'lit-verdicts 'record-m3)
       (sb-int:unencapsulate 'ind-verdict 'record-m3)
       (sb-int:unencapsulate 'check-one 'record-m3))
     (remove-duplicates (nreverse inputs) :test #'equal :from-end t)))
@@ -270,23 +261,41 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
 (defvar *m3-corpus* nil)
 (defun m3-corpus () (or *m3-corpus* (setf *m3-corpus* (record-m3-corpus))))
 
+(defparameter *literal-other-mode-fuel* 20000
+  "CL fuel of a literal input replayed in a mode that is not its own.")
+
 (defun m3-input-decls (input)
-  (if (eq (first input) :sources)
-      (loop for src in (second input) append (decls src))
-      (second input)))
+  (if (eq (first input) :items)
+      (second input)
+      (loop for src in (second input) append (decls src))))
 
 (deftest kc-kernel-m3-corpus-agrees ()
-  ;; Every recorded M3 input: CL kernel vs compiled KC kernel; every
-  ;; fourth input also on the KC reference interpreter.
-  (let ((stats (make-diff-stats)) (inputs (m3-corpus)) (i 0))
+  ;; Every recorded input: CL kernel vs compiled KC kernel; every fourth
+  ;; input also on the KC reference interpreter.  A literal input runs in
+  ;; the three trust modes, with the policy of its test.
+  (let ((stats (make-diff-stats)) (inputs (m3-corpus)) (i 0) (lit 0))
     (check (> (length inputs) 60) "only ~D M3 inputs recorded" (length inputs))
     (dolist (input inputs)
-      (diff-decls (format nil "M3 input ~D" i) (m3-input-decls input) stats
-                  :engines (if (zerop (mod i 4)) '(:kc :kc-ref) '(:kc)))
+      (let ((engines (if (zerop (mod i 4)) '(:kc :kc-ref) '(:kc))))
+        (if (eq (first input) :lit)
+            ;; The mode of the test with the normal fuel; the two other modes
+            ;; on the compiled engine only, with little fuel
+            ;; (*literal-other-mode-fuel*): an input that
+            ;; computes on literals in the mode assume can take very long
+            ;; unary steps in the modes validated and off.  A resource
+            ;; verdict is excluded from the comparison.
+            (dolist (mode '(:validated :assume :off))
+              (incf lit)
+              (let ((own (eq mode (fourth input))))
+                (diff-decls (format nil "literal input ~D (~(~A~))" i mode) (m3-input-decls input) stats
+                            :engines (if own engines '(:kc)) :mode mode :policy (third input)
+                            :fuel (if own +default-fuel+ *literal-other-mode-fuel*))))
+            (diff-decls (format nil "M3 input ~D" i) (m3-input-decls input) stats :engines engines)))
       (incf i))
     (check (> (ds-compared stats) 1000))
-    (format t "~&  kc-kernel-m3-corpus: ~D inputs, ~D verdicts compared, ~D resource excluded, ~D kc-subset~%"
-            (length inputs) (ds-compared stats) (ds-excluded stats) (ds-kc-subset stats))))
+    (check (> lit 50) "only ~D literal runs" lit)
+    (format t "~&  kc-kernel-m3-corpus: ~D inputs (~D literal runs), ~D verdicts compared, ~D resource excluded~%"
+            (length inputs) lit (ds-compared stats) (ds-excluded stats))))
 
 (deftest kc-kernel-quot-forgeries-agree ()
   ;; Q-INIT on forged quotient records (as quot-forged-records), on every
@@ -332,13 +341,103 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
     "(theorem t () (pi ((h (And True True)))
         ((const Eq 1) Nat ((const And.rec 1) True True (fun ((x (And True True))) Nat)
                             (fun ((l True) (r True)) Nat.zero) h) Nat.zero))
-       (fun ((h (And True True))) ((const Eq.refl 1) Nat Nat.zero)))"))
+       (fun ((h (And True True))) ((const Eq.refl 1) Nat Nat.zero)))"
+    ;; I-NESTED, R-IOTA-ETA: the auxiliary recursor T.rec_1 has the major
+    ;; premise type Box (the nested inductive J), so structure eta on a
+    ;; variable major premise of type Box T lets iota fire.
+    "(inductive () 1 ((Box (-> Type Type) ((Box.mk (pi ((a Type) (x a)) (Box a)))))))
+     (inductive () 0 ((T Type ((T.mk (-> (Box T) T))))))
+     (theorem t () (pi ((b (Box T)))
+        ((const Eq 1) Nat ((const T.rec_1 1) (fun ((t T)) Nat) (fun ((c (Box T))) Nat)
+                             (fun ((c (Box T)) (ih Nat)) ih) (fun ((x T) (ih Nat)) Nat.zero) b)
+                      Nat.zero))
+       (fun ((b (Box T))) ((const Eq.refl 1) Nat Nat.zero)))"))
 
 (deftest kc-kernel-m3-targeted-inputs-agree ()
   (let ((stats (make-diff-stats))
         (prelude (loop for src in (list *ind-nat* *ind-eq* *ind-misc*) append (decls src))))
     (dolist (src *m3-targeted-corpus*)
       (diff-decls src (append prelude (decls src)) stats :engines '(:kc :kc-ref)))
+    (check (plusp (ds-compared stats)))))
+
+;;; Nested inductive types: forged claims of the fixture lean-nested.ndjson
+;;; (as nested-export-forgeries), and the unchanged records, on every engine.
+(defun nested-fixture-prefix (type-name)
+  "The items of lean-nested.ndjson before TYPE-NAME."
+  (loop for item in (read-export-file "inductive/lean-nested.ndjson")
+        until (equal (name-to-string (input-name item)) type-name)
+        collect item))
+
+(deftest kc-kernel-nested-fixture-accepted ()
+  ;; Every declaration of lean-nested.ndjson is ACCEPTED on both KC engines.
+  ;; The differential tests exclude resource verdicts, so a defect that only
+  ;; makes the translation loop to its bound (OutOfFuel) needs this check.
+  (let ((path (asdf:system-relative-pathname "lean4lisp" "test/data/export/inductive/lean-nested.ndjson")))
+    (dolist (e '(:kc :kc-ref))
+      (dolist (v (export-verdicts path e))
+        (check (eq (verdict-status v) :accepted) "~A: ~A ~A ~A" e
+               (and (verdict-name v) (name-to-string (verdict-name v)))
+               (verdict-key v) (verdict-message v))))))
+
+(deftest kc-kernel-nested-forgeries-agree ()
+  (let ((stats (make-diff-stats)))
+    (flet ((run (type-name item)
+             (diff-decls (format nil "nested ~A" type-name)
+                         (append (nested-fixture-prefix type-name) (list item))
+                         stats :engines '(:kc :kc-ref))))
+      (let ((atree (nested-fixture-item "ATree"))
+            (tree (nested-fixture-item "Tree")))
+        (run "ATree" atree)
+        (run "ATree" (forge-nested atree :types (lambda (tc) (copy-type-claim tc :num-nested 1))))
+        (run "ATree" (forge-nested atree :types (lambda (tc) (copy-type-claim tc :is-rec nil))))
+        (run "ATree" (forge-nested atree :recs (lambda (recs) (remove (rec-claim-named recs "ATree.rec_2") recs))))
+        (run "ATree" (forge-nested atree :recs
+                                   (lambda (recs)
+                                     (let ((r1 (rec-claim-named recs "ATree.rec_1"))
+                                           (r2 (rec-claim-named recs "ATree.rec_2")))
+                                       (substitute (copy-rec-claim r1 :type (lean4lisp.kernel::rec-claim-type r2))
+                                                   r1 recs)))))
+        (run "ATree" (forge-nested atree :recs
+                                   (lambda (recs)
+                                     (let ((r1 (rec-claim-named recs "ATree.rec_1")))
+                                       (substitute (copy-rec-claim r1 :all (list (nm "ATree") (nm "List")))
+                                                   r1 recs)))))
+        (run "Tree" tree)
+        (run "Tree" (forge-nested tree :recs
+                                  (lambda (recs)
+                                    (let* ((r1 (rec-claim-named recs "Tree.rec_1"))
+                                           (rules (lean4lisp.kernel::rec-claim-rules r1)))
+                                      (substitute (copy-rec-claim r1 :rules (list (first rules)
+                                                                                  (list (first (second rules)) 2
+                                                                                        (third (first rules)))))
+                                                  r1 recs)))))
+        (run "Tree" (forge-nested tree :recs
+                                  (lambda (recs)
+                                    (let* ((r1 (rec-claim-named recs "Tree.rec_1"))
+                                           (rules (lean4lisp.kernel::rec-claim-rules r1)))
+                                      (substitute (copy-rec-claim r1 :rules (reverse rules)) r1 recs)))))))
+    (check (>= (ds-compared stats) 20))))
+
+;;; Targeted literal inputs: each separates one KC literal check that the
+;;; recorded literal tests do not separate (found by scripts/mutants.py).
+(defparameter *literal-targeted-corpus*
+  '(;; C-NATLIT against Nat.succ x with x stuck: natLit 3 ≢ Nat.succ a.
+    "(axiom a () Nat)
+     (theorem t () ((const Eq 1) Nat 3 (Nat.succ a)) ((const Eq.refl 1) Nat 3))"
+    ;; ... and natLit 3 ≡ Nat.succ b when b ≡ natLit 2.
+    "(def b () Nat 2)
+     (theorem t () ((const Eq 1) Nat 3 (Nat.succ b)) ((const Eq.refl 1) Nat 3))"
+    ;; R-NATOP size guard on a result just above B = 2^22 bits: cheap to
+    ;; compute without the guard, so a missing guard changes the verdict.
+    "(theorem t () ((const Eq 1) Nat (Nat.pow 2 4194305) (Nat.mul 2 (Nat.pow 2 4194304)))
+       ((const Eq.refl 1) Nat (Nat.pow 2 4194305)))"))
+
+(deftest kc-kernel-literal-targeted-inputs-agree ()
+  (let ((stats (make-diff-stats))
+        (prelude (loop for src in (list *lit-nat-bool-eq* *lit-add* *lit-ops*) append (decls src))))
+    (dolist (src *literal-targeted-corpus*)
+      (dolist (mode '(:validated :assume))
+        (diff-decls src (append prelude (decls src)) stats :engines '(:kc :kc-ref) :mode mode)))
     (check (plusp (ds-compared stats)))))
 
 ;;; ------------------------------------------------------------------
@@ -362,7 +461,7 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                      (make-axiom-decl (nm "u") (list (nm "u") 7) (ex "Prop"))))
       (diff-decls (format nil "direct ~A" (name-to-string (decl-name d)))
                   (append (fixture-decls) (list d)) stats :engines '(:kc :kc-ref)))
-    (check (= (+ (ds-compared stats) (ds-kc-subset stats)) (* 2 12 11)))))
+    (check (= (ds-compared stats) (* 2 12 11)))))
 
 ;;; ------------------------------------------------------------------
 ;;; 3. Generated terms
@@ -400,25 +499,25 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                                              :name :wild :type "ndjson")
                               (asdf:system-relative-pathname "lean4lisp" "test/data/export/"))))
 
-(defun export-verdicts (path engine)
+(defun export-verdicts (path engine &optional (mode :validated))
   (with-open-file (in path :external-format :utf-8)
-    (values (check-input (lambda () (read-export in)) :engine engine))))
+    (values (check-input (lambda () (read-export in)) :engine engine :nat-extension mode))))
 
 (deftest kc-kernel-export-fixtures-agree ()
-  ;; Also the kc-subset report: the KC kernel may decline only literal
-  ;; inputs that the CL kernel decides (KC-LITERAL-SUBSET-P).  Every other
-  ;; difference fails COMPARE-VERDICT-LISTS, here and in every other
-  ;; differential test.
+  ;; Every fixture on both KC engines in the mode validated, and on the
+  ;; compiled engine in the mode assume.  Any difference fails.
   (let ((stats (make-diff-stats)) (paths (export-fixture-paths)))
     (check (> (length paths) 10))
     (dolist (p paths)
-      (let ((cl (handler-case (export-verdicts p :cl) (serious-condition () :error))))
-        (unless (eq cl :error)            ; unreadable fixtures are reader tests
-          (dolist (e '(:kc :kc-ref))
-            (compare-verdict-lists (file-namestring p) cl (export-verdicts p e) stats e)))))
+      (dolist (run '((:validated :kc :kc-ref) (:assume :kc)))
+        (let ((cl (handler-case (export-verdicts p :cl (first run)) (serious-condition () :error))))
+          (unless (eq cl :error)            ; unreadable fixtures are reader tests
+            (dolist (e (rest run))
+              (compare-verdict-lists (format nil "~A (~(~A~))" (file-namestring p) (first run))
+                                     cl (export-verdicts p e (first run)) stats e))))))
     (check (plusp (ds-compared stats)))
-    (format t "~&  kc-kernel-export-fixtures: ~D files, ~D verdicts compared, ~D kc-subset (literal-rooted only)~%"
-            (length paths) (ds-compared stats) (ds-kc-subset stats))))
+    (format t "~&  kc-kernel-export-fixtures: ~D files, ~D verdicts compared~%"
+            (length paths) (ds-compared stats))))
 
 ;;; ------------------------------------------------------------------
 ;;; Engine plumbing

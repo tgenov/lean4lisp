@@ -446,6 +446,23 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Experiment:** (1) `nat-reduce` returned NIL for every term with a free variable; (2) only lazy delta skipped the fold on such terms. Both made `perf/let-fold` ACCEPTED in 0.04 s. Both made `Init` decline declarations that were ACCEPTED before (`Char.ofOrdinal_ordinal._proof_1_5` in mode `assume`: structural `Nat.sub` and `Nat.pow` on numerals near 10^4 exhausted the fuel, because the open terms were no longer folded).
 - **Decision:** keep folding open terms. `Init` outranks one perf test. A future attempt needs a cheaper unfolding path for open numerals first (for example, binary representations or a fold that stops at let-bound locals only).
 
+### ADR-023 KC literals: the trust mode is part of the environment; extension IDs are found by a new run
+
+- **Status:** Accepted and implemented 2026-12-01 (`kernel/literal.kc`, `kernel/env.kc`, `src/shell/kc-bridge.lisp`; kernel/encoding.md §5).
+- **Context:**
+  - R-NATOP has three trust modes (SPECIFICATION.md §5.3). NATOP-VALID must check equations with every acceleration off, in the same run.
+  - In mode `assume` the CL kernel records each extension ID that a check uses in a dynamic variable. The KC kernel is pure: it has no state to record into, and it cannot catch an abort.
+  - An over-approximation (every unvalidated operation in the dependency closure) is sound, but it changes verdicts under an extension policy, so the two kernels would disagree.
+- **Decision:**
+  - The environment value is `(Env tree mode)`. The mode is part of every scope, so it is part of every memo key (ADR-016). NATOP-VALID uses `(Env tree' (NatOff))`.
+  - The mode `assume` is `(NatAssume allowed)`. R-NATOP uses an unvalidated operation only if its ID `(Ext op)` is in `allowed`; otherwise it aborts with tag `(NeedExtension)` and the ID. Every constant checked in this mode records all of `allowed` in its assumption set.
+  - The driver starts with an empty `allowed` and, on `(NeedExtension)`, runs the check again with the ID added.
+- **Consequences:**
+  - Soundness of the report does not depend on the driver loop: a constant records every ID that its check may have used.
+  - The list is exact: KC is deterministic, so each new run is the same as the previous one up to the abort, where the new ID now fires. So the final list is the set of IDs that fire in the run, the same set as the CL kernel's.
+  - Cost: at most one extra run per distinct operation (14), and only in mode `assume`.
+  - The calculus has one more abort tag (calculus.md §5). It never reaches the verdict layer.
+
 ## 4. Mathematical semantics versus evaluation strategy
 
 The checker separates **what is true** from **how we search for it**.

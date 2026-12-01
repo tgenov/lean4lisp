@@ -166,12 +166,30 @@
 ;; CONTRACT  lazy-delta
 ;;   pre:  a, b well typed in s, and no head step applies to them
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
+;;   rule: C-APP, C-CONST, C-RED (R-DELTA, R-NATOP, C-NATLIT)
+;;   uses: nat-step, delta-step
+;; Before each delta step, R-NATOP and the succ folding of C-NATLIT are
+;; tried on both sides, as in the reference kernel; otherwise delta would
+;; unfold Nat.add on two literals (SPEC §5.3, "Where").
+(define (lazy-delta s a b)
+  (let* ((ra (nat-step s a)) (rb (nat-step s b)))
+    (match ra
+      ((Some a1) (match rb
+                   ((Some b1) (defeq s a1 b1))                   ; C-RED
+                   ((None) (defeq s a1 b))))                     ; C-RED
+      ((None) (match rb
+                ((Some b1) (defeq s a b1))                       ; C-RED
+                ((None) (delta-step s a b)))))))
+
+;; CONTRACT  delta-step
+;;   pre:  as lazy-delta; nat-step applies to neither side
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-APP, C-CONST, C-RED (R-DELTA)
 ;;   uses: delta-info, same-head-const?, levels-equiv?, app-congruence?,
 ;;         unfold, defeq, structural
 ;; Unfold the side with the greater definitional height first; on equal
 ;; heights unfold both [PERF].  The order affects only performance.
-(define (lazy-delta s a b)
+(define (delta-step s a b)
   (match (delta-info s a)
     ((None)
      (match (delta-info s b)
@@ -192,8 +210,7 @@
 
 ;; CONTRACT  structural
 ;;   pre:  a, b well typed in s and in weak-head normal form
-;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b.  Aborts (Unsupported) if a
-;;         literal is reached (SPEC §6.1).
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-SORT, C-PI, C-LAM, C-CONST, C-PROJ, C-APP
 ;;   uses: level-equiv, binder-defeq, levels-equiv?, app-congruence?, defeq,
 ;;         structural-rest
@@ -230,8 +247,8 @@
 ;; CONTRACT  structural-rest
 ;;   pre:  as structural; the same-shape cases did not answer (True)
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
-;;   rule: C-ETA, C-ETA-STRUCT, C-UNIT
-;;   uses: eta?, literal?, eta-struct?, unit-like?
+;;   rule: C-ETA, C-NATLIT, C-STRLIT, C-ETA-STRUCT, C-UNIT
+;;   uses: eta?, literal?, literal-defeq, eta-struct?, unit-like?
 (define (structural-rest s a b)
   (match a
     ((Lam da ba) (match b
@@ -240,8 +257,7 @@
     (_ (match b
          ((Lam db bb) (eta? s bb db a))                         ; C-ETA
          (_ (cond
-              ((or (literal? a) (literal? b))
-               (abort (Unsupported) "literal: conversion on literals is not implemented"))
+              ((or (literal? a) (literal? b)) (literal-defeq s a b))  ; C-NATLIT, C-STRLIT
               (else (or (eta-struct? s a b)                     ; C-ETA-STRUCT
                         (or (eta-struct? s b a)                 ; C-ETA-STRUCT
                             (unit-like? s a b))))))))))         ; C-UNIT

@@ -47,6 +47,10 @@ jobs:
 
   mutants:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v5
       - name: Install SBCL, ripgrep, fd
@@ -55,6 +59,8 @@ jobs:
           sudo apt-get install -y sbcl ripgrep fd-find
           sudo ln -sf "$(command -v fdfind)" /usr/local/bin/fd
       - name: Curated mutation testing (every mutant must be killed)
+        env:
+          L4L_MUTANT_SHARD: ${{ matrix.shard }}/4
         run: make mutants
 
   nix:
@@ -65,7 +71,7 @@ jobs:
       - name: Nix flake check (runs the test suite)
         run: nix flake check -L
       - name: Upload flake.lock (commit it if the repository has none)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: flake-lock
           path: flake.lock

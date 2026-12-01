@@ -15,6 +15,10 @@
 ;   D-UPARAMS  the universe parameters are names, pairwise distinct
 ;   (p)        the number of parameters is a natural number      (Malformed)
 ;   I-CLOSED   types and constructor types are closed            (Malformed)
+;   I-NESTED   a block with nested occurrences is translated to a mutual
+;              block (kernel/nested.kc); the names I_1.rec_k are fresh; the
+;              checks below run on the translated block; finish-nested
+;              translates the recursors back and checks them again
 ;   I-TYPE     each type is a type; its telescope (whnf at each step) has
 ;              ≥ p binders and ends in a sort
 ;   I-MUTUAL   the parameters and the result levels agree
@@ -22,7 +26,9 @@
 ;   I-CTOR     each constructor type is a type; manifest Π parameters that
 ;              are definitionally equal to the parameters of the block
 ;   I-UNIV     field universes are ≤ the result level (unless it is 0)
-;   I-POS      strict positivity of every field; I-NESTED → (Unsupported)
+;   I-POS      strict positivity of every field; an occurrence in a
+;              parameter argument of an inductive of E that the translation
+;              did not replace (only whnf exposes it) → (Unsupported)
 ;   I-RESULT   the result is syntactically I_k params idx
 ;   -- block-wide isRec and isReflexive; env2 = E + types + constructors --
 ;   I-ELIM     the elimination universe;  I-K  the K flag
@@ -71,24 +77,44 @@
 ;;   pre:  env built by check-declaration (ENC-5, ENC-6); the other
 ;;         arguments any values (unvalidated input)
 ;;   post: on result (Ok env'): the block (us, p, types) satisfies every
-;;         check of SPEC §7.7 in ⟦env⟧, the claims (if any) equal the derived
-;;         data, and env' = env plus the types (InductiveK), the
-;;         constructors (CtorK) and the generated recursors (RecK) of the
-;;         block (O-IND-1 … O-IND-5)
-;;   rule: I-FRESH, D-UPARAMS, I-CLOSED, I-TYPE, I-MUTUAL, I-CTOR, I-UNIV,
-;;         I-POS, I-NESTED, I-RESULT, I-ELIM, I-K, I-REC, I-EXPORT
-;;   uses: type-names, ctor-names-of-types, rec-name, check-block-fresh,
-;;         check-uparams, check-num-params, check-block-closed, check-types,
-;;         stage-types, check-ctors, block-rec?, block-reflexive?,
-;;         block-axioms, stage-ctors, large-elim?, k-like?, elim-name,
-;;         generate-recursors, stage-recs, self-check, compare-claims
+;;         check of SPEC §7.7 in ⟦env⟧ (for a nested block: its translation
+;;         does, SPEC §7.7.1), the claims (if any) equal the derived data,
+;;         and env' = env plus the types (InductiveK), the constructors
+;;         (CtorK) and the generated recursors (RecK) of the block
+;;         (O-IND-1 … O-IND-5, O-NEST)
+;;   rule: I-FRESH, D-UPARAMS, I-CLOSED, I-NESTED
+;;   uses: type-names, ctor-names-of-types, map-rec-names, append,
+;;         check-block-fresh, check-uparams, check-num-params,
+;;         check-block-closed, nested-translate, check-nested-fresh,
+;;         check-block
 (define (check-inductive env us p types claims)
   (let* ((names (type-names types))
          (all-names (append names (append (ctor-names-of-types types) (map-rec-names names))))
          (fresh (check-block-fresh env types all-names))                ; I-FRESH
          (good-us (check-uparams us))                                   ; D-UPARAMS
          (good-p (check-num-params p))
-         (closed (check-block-closed types))                            ; I-CLOSED
+         (closed (check-block-closed types)))                           ; I-CLOSED
+    (match (nested-translate env us p types)                            ; I-NESTED
+      ((None) (check-block env us p types claims (None)))
+      ((Some tr) (seq (check-nested-fresh env tr all-names 1)           ; I-FRESH (I_1.rec_k)
+                      (match tr ((Translation sp origs auxes ttypes bodies)
+                                 (check-block env us p ttypes claims (Some tr)))))))))
+
+;; CONTRACT  check-block
+;;   pre:  as check-inductive, after I-FRESH, D-UPARAMS and I-CLOSED;
+;;         types the block to check: the input types, or the translated
+;;         block of nest = (Some tr) (kernel/nested.kc)
+;;   post: on result (Ok env'): types satisfies I-TYPE … I-REC; for nest =
+;;         (None), the claims equal the derived data and env' = env plus
+;;         the block; for (Some tr), env' is finish-nested
+;;   rule: I-TYPE, I-MUTUAL, I-CTOR, I-UNIV, I-POS, I-RESULT, I-ELIM, I-K,
+;;         I-REC, I-EXPORT
+;;   uses: type-names, check-types, stage-types, check-ctors, with-ctors,
+;;         block-rec?, block-reflexive?, block-axioms, stage-ctors,
+;;         large-elim?, k-like?, elim-name, generate-recursors, stage-recs,
+;;         self-check, compare-claims, finish-nested
+(define (check-block env us p types claims nest)
+  (let* ((names (type-names types))
          (blk0 (check-types (Scope env us (empty-context)) us p names types)) ; I-TYPE, I-MUTUAL
          (env1 (stage-types env blk0 (False) (False) (Nil)))
          (blk (with-ctors blk0 (check-ctors env1 blk0)))                ; I-CTOR … I-RESULT
@@ -101,9 +127,11 @@
          (elim (elim-name blk claims large))                            ; I-EXPORT (level name)
          (gens (generate-recursors env2 blk elim k axioms))             ; I-REC
          (env3 (stage-recs env2 gens))
-         (sane (self-check env3 gens))
-         (exported (compare-claims env3 blk claims gens is-rec is-refl k))) ; I-EXPORT
-    (Ok env3)))
+         (sane (self-check env3 gens)))
+    (match nest
+      ((None) (seq (compare-claims env3 blk claims gens is-rec is-refl k 0) ; I-EXPORT
+                   (Ok env3)))
+      ((Some tr) (finish-nested env tr blk gens is-rec is-refl k claims)))))
 
 ; ------------------------------------------------------------------
 ; Names
@@ -337,7 +365,7 @@
        ((TypeInfo n ty tele nidx cs)
         (stage-type-list
          (env-insert env n (Constant n (InductiveK p nidx names (ctor-names cs) is-rec is-refl lvl)
-                                     us ty (None) 0 (NoHint) axioms))
+                                     us ty (None) 0 (NoHint) axioms (False)))
          us p names lvl rest is-rec is-refl axioms))))))
 
 ;; CONTRACT  stage-ctors
@@ -362,7 +390,7 @@
      (match c
        ((CtorInfo n ty owner cidx ctele nf lvls pos idx)
         (stage-ctor-list
-         (env-insert env n (Constant n (CtorK (nth names owner) cidx p nf) us ty (None) 0 (NoHint) axioms))
+         (env-insert env n (Constant n (CtorK (nth names owner) cidx p nf) us ty (None) 0 (NoHint) axioms (False)))
          us p names rest axioms))))))
 
 ;; CONTRACT  stage-recs
@@ -391,30 +419,31 @@
 ;;   post: the union of the axiom sets of those constants (ENC-7)
 ;;   rule: SPEC §9.5 (axiom tracking: every constant of the block has the
 ;;         axioms of the constants used in its types)
-;;   uses: block-constants, remove-names, axioms-of-names
+;;   uses: block-constants, remove-names, axioms-of-names,
+;;         allowed-assumptions
 (define (block-axioms env types names)
-  (axioms-of-names env (remove-names (block-constants types (Nil)) names) (Nil)))
+  (allowed-assumptions env (axioms-of-names env (remove-names (block-constants types (Nil)) names) (Nil))))
 
 ;; CONTRACT  block-constants
 ;;   pre:  types a list of (IndType …); acc a list of names, no duplicates
 ;;   post: acc plus the constants of every type and constructor type
 ;;   rule: SPEC §9.5
-;;   uses: expr-constants, ctors-constants
+;;   uses: expr-dependencies, ctors-constants
 (define (block-constants types acc)
   (match types
     ((Nil) acc)
     ((Cons t rest)
-     (match t ((IndType n ty cs) (block-constants rest (ctors-constants cs (expr-constants ty acc))))))))
+     (match t ((IndType n ty cs) (block-constants rest (ctors-constants cs (expr-dependencies ty acc))))))))
 
 ;; CONTRACT  ctors-constants
 ;;   pre:  ctors a list of (IndCtor …); acc as block-constants
 ;;   post: acc plus the constants of every constructor type
 ;;   rule: SPEC §9.5
-;;   uses: expr-constants
+;;   uses: expr-dependencies
 (define (ctors-constants ctors acc)
   (match ctors
     ((Nil) acc)
-    ((Cons c rest) (match c ((IndCtor n ty) (ctors-constants rest (expr-constants ty acc)))))))
+    ((Cons c rest) (match c ((IndCtor n ty) (ctors-constants rest (expr-dependencies ty acc)))))))
 
 ;; CONTRACT  remove-names
 ;;   pre:  xs, names lists of names
@@ -539,7 +568,10 @@
 ;;         (Rec n j): ty ~>* Π (ys : Y), I_j.{us} ps idx with whnf before
 ;;         each binder, n = nys + |ys|, no block type in any Y, and the
 ;;         occurrence passed block-occurrence.  A non-positive occurrence
-;;         aborts (Reject); a nested occurrence aborts (Unsupported).
+;;         aborts (Reject).  An occurrence in a parameter argument of an
+;;         inductive of E aborts (Unsupported): the translation of
+;;         kernel/nested.kc replaced every such occurrence that is manifest,
+;;         so only whnf exposes this one (SPEC §7.7 I-NESTED).
 ;;   rule: I-POS, I-NESTED
 ;;   uses: whnf, mentions?, scope-push, scope-depth, open-body,
 ;;         block-occurrence, nested?
@@ -557,19 +589,25 @@
              (_ (match (block-occurrence blk w)
                   ((Some occ) (match occ ((MkPair j idx) (Rec nys j))))
                   ((None)
-                   (if (nested? s w)
-                       (abort (Unsupported) "nested inductive occurrence (not supported yet)")    ; I-NESTED
+                   (if (nested? s w names)
+                       (abort (Unsupported) "a nested occurrence that only reduction exposes")    ; I-NESTED
                        (abort (Reject) "non-positive occurrence of a block type in a field")))))))))))
 
 ;; CONTRACT  nested?
-;;   pre:  s a scope
-;;   post: (True) iff the head of e is an inductive type of E
+;;   pre:  s a scope; names the block type names
+;;   post: (True) iff e = J.{ls} As …, J an inductive type of E (not of
+;;         the block), and a block type occurs in the first nparams(J)
+;;         arguments As
 ;;   rule: I-NESTED
-;;   uses: app-head, lookup-kind
-(define (nested? s e)
+;;   uses: app-head, app-args, lookup-kind, take, all?, mentions?
+(define (nested? s e names)
   (match (app-head e)
     ((Const n ls) (match (lookup-kind (scope-env s) n)
-                    ((Some k) (match k ((InductiveK p ni all cs r rf l) (True)) (_ (False))))
+                    ((Some k) (match k
+                                ((InductiveK p ni all cs r rf l)
+                                 (not (all? (lambda (a) (not (mentions? a names)))
+                                            (take p (app-args e)))))
+                                (_ (False))))
                     ((None) (False))))
     (_ (False))))
 
@@ -988,7 +1026,7 @@
                (GenRec (Constant (rec-name n)
                                  (RecK n p nidx (length types) (length ctors)
                                        (gen-rules sn blk mine rec-us) k)
-                                 rec-us rtype (None) 0 (NoHint) axioms)
+                                 rec-us rtype (None) 0 (NoHint) axioms (False))
                        (rule-types sn blk mine)))))))))))
 
 ;; CONTRACT  ctors-of
@@ -1138,18 +1176,19 @@
 ; I-EXPORT: the claims equal the derived data
 
 ;; CONTRACT  compare-claims
-;;   pre:  env3 as self-check; claims a ClaimSet
+;;   pre:  env3 as self-check; claims a ClaimSet; nnested the number of
+;;         auxiliary types of a nested block (0 otherwise)
 ;;   post: on return: (NoClaims), or every claim equals the derived datum
 ;;         (design §6): the type claims, the constructor claims, the
 ;;         recursor claims (types and rhs: syntactically equal, or well
 ;;         typed and then definitionally equal)
 ;;   rule: I-EXPORT (O-IND-5)
 ;;   uses: compare-types, compare-ctors, compare-recs
-(define (compare-claims env3 blk claims gens is-rec is-refl k)
+(define (compare-claims env3 blk claims gens is-rec is-refl k nnested)
   (match claims
     ((NoClaims) (True))
     ((Claims tcs ccs rcs)
-     (seq (compare-types blk tcs is-rec is-refl)
+     (seq (compare-types blk tcs is-rec is-refl nnested)
           (seq (compare-ctors blk ccs)
                (compare-recs env3 blk rcs gens k))))))
 
@@ -1165,14 +1204,15 @@
 ;;   pre:  blk checked; tcs any value
 ;;   post: on return: tcs has one TypeClaim per type, in order, and each
 ;;         has the name, level parameters, type, numParams, numIndices, all,
-;;         ctors, numNested = 0, isRec and isReflexive of the derived type
+;;         ctors, numNested (nnested), isRec and isReflexive of the derived
+;;         type
 ;;   rule: I-EXPORT
 ;;   uses: length, compare-type-list
-(define (compare-types blk tcs is-rec is-refl)
+(define (compare-types blk tcs is-rec is-refl nnested)
   (match blk
     ((Block us p names pctx lvl types ctors)
      (if (and (list? tcs) (= (length tcs) (length types)))
-         (compare-type-list blk tcs types is-rec is-refl)
+         (compare-type-list blk tcs types is-rec is-refl nnested)
          (abort (Reject) "export data mismatch: number of types")))))
 
 ;; CONTRACT  compare-type-list
@@ -1180,7 +1220,7 @@
 ;;   post: as compare-types, pairwise
 ;;   rule: I-EXPORT
 ;;   uses: claim=, ctor-names, checks
-(define (compare-type-list blk tcs types is-rec is-refl)
+(define (compare-type-list blk tcs types is-rec is-refl nnested)
   (match blk
     ((Block us p names pctx lvl all-types ctors)
      (match tcs
@@ -1199,10 +1239,10 @@
                                     (claim= "numIndices of a type" cni nidx)
                                     (claim= "all of a type" cl-all names)
                                     (claim= "ctors of a type" cctors (ctor-names cs))
-                                    (claim= "numNested of a type" cnested 0)
+                                    (claim= "numNested of a type" cnested nnested)
                                     (claim= "isRec of a type" crec is-rec)
                                     (claim= "isReflexive of a type" crefl is-refl)))
-                      (compare-type-list blk rest more is-rec is-refl)))))))))))))
+                      (compare-type-list blk rest more is-rec is-refl nnested)))))))))))))
 
 ;; CONTRACT  checks
 ;;   pre:  xs the results of checks that abort on failure

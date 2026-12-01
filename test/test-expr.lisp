@@ -157,3 +157,20 @@ makes a walker create its memo table (+MEMO-THRESHOLD+, ADR-018)."
                             (mk-app (mk-app (%memo-pad (ex "a0") 80) (ex "(f a0)")) (ex "(f b0)")))))
     (check (expr-equal (mk-app (mk-app (%memo-pad (ex "a0") 80) s) s)
                        (mk-app (mk-app (%memo-pad (ex "a0") 80) (ex "(f a0)")) (ex "(f a0)"))))))
+
+(deftest expr-equal-memo-keys-both-nodes ()
+  ;; The memo of EXPR-EQUAL must key on both nodes.  P and Q are equal
+  ;; copies (not EQ) with more than +MEMO-THRESHOLD+ compound nodes, so the
+  ;; table exists and holds P -> Q.  R differs from P only in one universe
+  ;; level, which the structural hash ignores (ADR-020), so only the memo
+  ;; key can tell R from Q.
+  (labels ((chain (lvl n)
+             (let ((e (mk-const (nm "c") (list lvl))))
+               (dotimes (i n e) (setf e (mk-app (mk-const (nm "f") '()) e))))))
+    (let* ((u (mk-param (nm "u"))) (v (mk-param (nm "v")))
+           (p (chain u 100)) (q (chain u 100)) (r (chain v 100))
+           (g (mk-const (nm "g") '())))
+      (check (not (eq p q)))
+      (check (= (lean4lisp.kernel::expr-hash p) (lean4lisp.kernel::expr-hash r)))
+      (check (expr-equal (mk-app* g p p) (mk-app* g q q)))
+      (check (not (expr-equal (mk-app* g p p) (mk-app* g q r)))))))

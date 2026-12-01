@@ -95,9 +95,9 @@ Integers cannot be matched by patterns. Test them with `=` and `<`.
 - Nat-literal multiplication, power and shift;
 - the arena tests `nat-shift-huge` and `pow` exhaustion.
 
-Above the guard the kernel aborts with `(Unsupported)`.
+Above the guard the kernel aborts with `(Unsupported)`. The guard is `natop-guard?` in `kernel/literal.kc` (the bounds of SPECIFICATION.md §5.3). It needs the bit length of an operand; `bit-length` computes it with repeated squaring (about 2 log₂ L multiplications and divisions for L bits), never bit by bit.
 
-Bitwise and other Nat-literal operations (land, lor, xor, shifts, gcd, log2, pow) are not primitives. The kernel defines them in KC from the primitives above. The accelerator may implement them natively under §8.
+Bitwise and other Nat-literal operations (land, lor, xor, shifts, gcd, pow) are not primitives. The kernel defines them in KC from the primitives above (`kernel/literal.kc`: `bitwise` by divide and conquer on the high and low halves, `nat-gcd`, `nat-pow` by square and multiply). The accelerator may implement them natively under §8; today it does not.
 
 ## 4. Big-step semantics
 
@@ -150,8 +150,9 @@ The kernel is a KC program with one entry point:
 (check-declaration env decl)  ⇓  ⟨Ok env'⟩ | abort(tag, payload)
 ```
 
-- `env` and `decl` are KC values. Their encoding is defined in `kernel/encoding.md` (names, levels, expressions, declarations as constructed values).
-- `tag` is one of `(Reject)`, `(Malformed)`, `(Unsupported)`, `(OutOfFuel)`, `(MatchFailure)`, `(TypeError)`.
+- `env` and `decl` are KC values. Their encoding is defined in `kernel/encoding.md` (names, levels, expressions, declarations as constructed values). `env` = `(Env tree mode)` carries the trust mode of the accelerated Nat operations (SPECIFICATION.md §5.3; encoding.md §5). The driver sets the mode for each declaration.
+- `tag` is one of `(Reject)`, `(Malformed)`, `(Unsupported)`, `(OutOfFuel)`, `(MatchFailure)`, `(TypeError)`, `(NeedExtension)`.
+- `(NeedExtension)` occurs only in the mode `(NatAssume allowed)`: an unvalidated operation is needed and its extension ID (the payload) is not in `allowed`. The driver runs the check again with the ID added (encoding.md §5). It is not a verdict; if it reached the verdict layer, it would map to UNKNOWN [internal].
 
 The driver (the verdict layer) calls the entry point once per declaration and threads env. The verdict mapping:
 
@@ -197,7 +198,41 @@ Two independent reference interpreters are planned:
 | `kc/ref/interp.lisp` | in a small subset of Common Lisp (no macros, no CLOS, no conditions except at the top) |
 | `kc/ref/interp.py` | in Python 3 with the standard library only; shows that the kernel does not depend on Lisp |
 
-Each must stay small enough to read in one sitting: target ≤ 400 lines including comments.
+Each must stay small enough to read in one sitting: ≤ 460 lines including comments, and ≤ 50 lines for the strategy part, counted between its start and end marker lines. `test/test-tcb.lisp` enforces both limits and checks that the header of each file states the measured counts.
+
+**Budget history.** The first target was ≤ 400 lines. The M3 port took the files to 491 (Lisp) and 512 (Python) lines. A simplification pass then took them to 430 and 455 lines and kept every check:
+- one hand-written reader (Lisp) or one token expression (Python) for C-1;
+- one post-order walk for S-1;
+- a table for the integer primitives;
+- the printer of §11 also prints results.
+
+The strategy part went from 69 and 74 lines to 50 in each file. We cannot reach 400 lines without one of these:
+- removing a check;
+- removing the header text that §7 requires;
+- removing nearly all blank lines between definitions.
+
+Measured lines per part, after the pass:
+
+| Part | interp.lisp | interp.py |
+|---|---|---|
+| header: correspondence (§7) | 23 | 25 |
+| header: strategy text (§7) | 10 | 11 |
+| header: other (parts, size, values) | 16 | 14 |
+| package or imports, constants, value types | 14 | 29 |
+| (a) reader, C-1 | 44 | 33 |
+| (b) desugaring | 40 | 40 |
+| (c) static check, §2 and §10 | 98 | 94 |
+| (d) machine, entry call | 73 | 75 |
+| (e) primitives | 31 | 33 |
+| (f) printer, run boundary | 29 | 15 |
+| (g) strategies, with markers | 52 | 52 |
+| (h) command line | (in `src/shell/cli.lisp`) | 34 |
+| total | 430 | 455 |
+
+- Python with no blank lines at all would still have 417 lines. Its command line (34 lines) has no equivalent in the Lisp file.
+- The Lisp file has 30 blank lines. To reach 400, it must lose nearly all of them, or lose code that the checks need.
+
+So the budget is now 460 lines for each file, and 50 lines for each strategy part.
 
 ## 8. Accelerated path and equivalence
 

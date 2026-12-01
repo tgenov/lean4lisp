@@ -12,9 +12,11 @@
 ;                                          if (def c.{us} : T := v) ∈ E or
 ;                                          (theorem c.{us} : T := v) ∈ E
 ; head-step applies one of the first six at the head of an application
-; spine.  whnf-core iterates head-step.  whnf adds R-DELTA.  R-PROJ, R-IOTA
-; and R-QUOT reduce their major premise with whnf (so with delta), as the
-; reference kernel does.
+; spine.  whnf-core iterates head-step.  whnf adds the succ folding of
+; C-NATLIT and R-NATOP (nat-step), then R-DELTA.  R-PROJ, R-IOTA and R-QUOT
+; reduce their major premise with whnf (so with delta), as the reference
+; kernel does.  A literal major premise is first replaced by its expansion
+; (C-NATLIT: one step; C-STRLIT: the whnf of the expansion).
 ;
 ; Termination is not guaranteed in Lean's type theory (SOUNDNESS.md R-T-1).
 ; KC fuel bounds every run: when it runs out the result is OutOfFuel
@@ -78,14 +80,13 @@
 ;;   pre:  (Proj sn i x) satisfies ENC-2 and ENC-3 in s
 ;;   post: (Some b_i) if whnf x = c ps b_0 … b_{n-1}, c a constructor of
 ;;         the type sn with n fields, fully applied, and i < n; then
-;;         proj sn i x ~> b_i.  Else (None).  A literal major premise
-;;         aborts (Unsupported) (SPEC §4.8).
-;;   rule: R-PROJ (O-RED-1)
-;;   uses: whnf, literal?, app-head, app-args, lookup-kind, nth, length
+;;         proj sn i x ~> b_i.  Else (None).  A string literal major
+;;         premise is first replaced by the whnf of its expansion (C-STRLIT).
+;;   rule: R-PROJ, C-STRLIT (O-RED-1)
+;;   uses: whnf-expanded, scope-env, app-head, app-args, lookup-kind, nth,
+;;         length
 (define (proj-step s sn i x)
-  (let w (whnf s x)
-    (if (literal? w)
-        (abort (Unsupported) "literal: a projection of a literal is not supported yet")
+  (let w (whnf-expanded s x)
         (match (app-head w)
           ((Const c ls)
            (match (lookup-kind (scope-env s) c)
@@ -99,7 +100,7 @@
                        (None))))
                 (_ (None))))
              ((None) (None))))
-          (_ (None))))))
+          (_ (None)))))
 
 ; ------------------------------------------------------------------
 ; R-IOTA, R-IOTA-K, R-IOTA-ETA, R-QUOT
@@ -135,16 +136,25 @@
 ;;         (kflag) or R-IOTA-ETA (not a constructor application);
 ;;         e' = rhs_c'[ls/us] a_0 … a_{pre-1} fields a_{mi+1} …, with the
 ;;         generated rule rhs of the constructor c' of the major premise.
-;;         (None) if no rule applies.  A literal major aborts (Unsupported).
-;;   rule: R-IOTA, R-IOTA-K, R-IOTA-ETA (O-RED-1)
-;;   uses: whnf, literal?, k-major, eta-major, find-rule, app-head,
-;;         app-args, apply-args, instantiate-levels, zip-pairs, take, drop
+;;         The fields start after the parameters of the CONSTRUCTOR c' (its
+;;         CtorK count): for the recursor I_1.rec_k of a nested block, c' is
+;;         a constructor of the nested inductive J, whose parameter count is
+;;         not np (SPEC §7.7.1).  A literal major premise is first replaced
+;;         by its expansion (C-NATLIT one step, C-STRLIT the whnf).  (None)
+;;         if no rule applies.
+;;   rule: R-IOTA, R-IOTA-K, R-IOTA-ETA, C-NATLIT, C-STRLIT (O-RED-1)
+;;   uses: whnf-expanded, nat-lit-expand, scope-env, k-major, eta-major,
+;;         find-rule, ctor-num-params, app-head, app-args, apply-args,
+;;         instantiate-levels, zip-pairs, take, drop
 (define (iota-step s c ls args induct np mi pre rules kflag)
   (if (< mi (length args))
-      (let* ((m0 (whnf s (nth args mi)))
-             (m1 (if (literal? m0)
-                     (abort (Unsupported) "literal: iota on a literal major premise is not supported yet")
-                     (if kflag (k-major s induct np m0) m0)))
+      (let* ((w (whnf-expanded s (nth args mi)))
+             (m0 (match w
+                   ((NatLit n) (match (nat-lit-expand (scope-env s) n)
+                                 ((Some e) e)
+                                 ((None) w)))
+                   (_ w)))
+             (m1 (if kflag (k-major s induct np m0) m0))
              (major (eta-major s induct m1)))
         (match (app-head major)
           ((Const cn cls)
@@ -152,18 +162,29 @@
              ((Some r)
               (match r
                 ((Rule ctor nf rhs)
-                 (let margs (app-args major)
-                   (if (= (length margs) (+ np nf))
+                 (let* ((margs (app-args major))
+                        (cnp (ctor-num-params s cn)))
+                   (if (= (length margs) (+ cnp nf))
                        (Some (apply-args
                               (apply-args
                                (apply-args (instantiate-levels rhs (rec-level-subst s c ls))
                                            (take pre args))
-                               (drop np margs))
+                               (drop cnp margs))
                               (drop (+ mi 1) args)))
                        (None))))))
              ((None) (None))))
           (_ (None))))
       (None)))
+
+;; CONTRACT  ctor-num-params
+;;   pre:  cn has a rule in a recursor of E, so it is a constructor of E
+;;   post: the number of parameters of the constructor cn (its CtorK data).
+;;         A name that is not a constructor is a kernel bug: internal abort.
+;;   rule: R-IOTA (the fields start after the constructor's parameters)
+;;   uses: lookup-kind, scope-env
+(define (ctor-num-params s cn)
+  (match (lookup-kind (scope-env s) cn)
+    ((Some k) (match k ((CtorK i ci np nf) np)))))
 
 ;; CONTRACT  rec-level-subst
 ;;   pre:  c.{ls} is a recursor of E with universe parameters us
@@ -359,13 +380,31 @@
 
 ;; CONTRACT  whnf
 ;;   pre:  as head-step
-;;   post: e' with e ~>* e' by the rules of head-step and R-DELTA, and no
-;;         step of these applies at the head of e'
-;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT, R-DELTA
-;;         (O-RED-1)
-;;   uses: whnf-core, delta-info, unfold
+;;   post: e' with e ~>* e' by the rules of head-step, the succ folding of
+;;         C-NATLIT, R-NATOP and R-DELTA, and no step of these applies at
+;;         the head of e'.  nat-step comes after whnf-core and before delta
+;;         (SPEC §5.3, "Where").
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT, C-NATLIT,
+;;         R-NATOP, R-DELTA (O-RED-1)
+;;   uses: whnf-core, nat-step, delta-info, unfold
 (define-memo (whnf s e)
   (let e1 (whnf-core s e)
-    (match (delta-info s e1)
-      ((Some c) (whnf s (unfold c e1)))
-      ((None) e1))))
+    (match (nat-step s e1)
+      ((Some r) (whnf s r))
+      ((None) (match (delta-info s e1)
+                ((Some c) (whnf s (unfold c e1)))
+                ((None) e1))))))
+
+;; CONTRACT  whnf-expanded
+;;   pre:  as head-step
+;;   post: whnf e; if that is a string literal and STR-SHAPE holds, the
+;;         whnf of its expansion instead (C-STRLIT)
+;;   rule: C-STRLIT (a string literal major premise is its expansion)
+;;   uses: whnf, str-lit-expand, scope-env
+(define (whnf-expanded s e)
+  (let w (whnf s e)
+    (match w
+      ((StrLit cs) (match (str-lit-expand (scope-env s) cs)
+                     ((Some x) (whnf s x))
+                     ((None) w)))
+      (_ w))))

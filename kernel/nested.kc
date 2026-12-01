@@ -1,0 +1,896 @@
+; kernel/nested.kc -- nested inductive types: translation to a mutual block
+; and back (SPECIFICATION.md §7.7 I-NESTED, §7.7.1; design
+; doc/design/inductive.md §9).  The correctness of the translation is an
+; [ASSUMPTION] outside the published metatheory (SOUNDNESS.md R-META).
+;
+; A field type such as `List Tree` is a NESTED OCCURRENCE: a subterm
+; J.{ls} As idx where J is an inductive type of E, As are its first
+; nparams(J) arguments, and a type of the block occurs in As.  The kernel
+; follows the reference kernel (Lean v4.36.0, elim_nested_inductive):
+;
+;   1. TRANSLATE.  Each distinct occurrence J.{ls} As (syntactic equality)
+;      becomes an auxiliary type `aux ps` of the block (ps = the block
+;      parameters).  A new occurrence of J creates one auxiliary type for
+;      EACH member J' of J's block, in block order: type Π ps, T_J'[ls][As],
+;      constructors Π ps, C[ls][As] for each constructor C of J'.  Order: a
+;      worklist, first the constructors of the original types in block
+;      order, then those of each auxiliary type in creation order; in one
+;      constructor type, top-down, function before argument, binder domain
+;      before body.
+;   2. CHECK.  kernel/inductive.kc checks the translated block, a plain
+;      mutual block, with all rules I-TYPE … I-REC (check-block).
+;   3. TRANSLATE BACK.  In the generated recursor types, rule types and
+;      rules: aux ps' rest ↦ J.{ls} As[ps'] rest; aux.c ps' rest ↦
+;      J.c.{ls} As[ps'] rest; aux.rec ↦ I_1.rec_k (I_1 the first type of the
+;      block, k the position of the auxiliary type, from 1).
+;
+; The parameters are always the locals of levels 0 … p-1 (ENC-8).  So the
+; key J.{ls} As, stored with (FVar 0) … (FVar p-1), is valid without
+; substitution wherever the parameters are opened at levels 0 … p-1: in
+; the constructor bodies and in the generated objects with their p
+; parameter binders opened.
+;
+; Defence in depth (checks after the translation back, SPEC §7.7.1):
+;   - each original constructor type is a type with the parameters of the
+;     block (I-CTOR on the original; R-NEST-1);
+;   - the translation back of each translated constructor body is the
+;     original body (an internal abort if not);
+;   - no auxiliary name remains in a translated-back object (internal);
+;   - the self-check of I-REC, in an environment with only the original
+;     types, constructors and the translated-back recursors (internal).
+
+(data AuxData (Aux name key jname type ctors))      ; ctors: a list of AuxCtor
+(data AuxCtorData (AuxCtor name jctor body))
+(data NestScope (NestCtx env us p names reserved first))
+(data NestedData (Translation pscope origs auxes types bodies))
+
+;; CONTRACT  max-auxes
+;;   pre:  none
+;;   post: 256, the largest number of auxiliary types of one block
+;;   rule: I-NESTED (resource bound: OutOfFuel above it)
+;;   uses: none
+(define (max-auxes) 256)
+
+; ------------------------------------------------------------------
+; Translation
+
+;; CONTRACT  nested-translate
+;;   pre:  env an environment; us, p, types passed I-FRESH, D-UPARAMS,
+;;         the parameter count check and I-CLOSED
+;;   post: (None) if the block has no nested occurrence, or if the first
+;;         type or a constructor type does not start with p manifest Π
+;;         binders (then the block is checked as it is, and I-POS meets a
+;;         nested occurrence as Unsupported).  Else (Some (Translation sp
+;;         types auxes types' bodies)): sp the scope of the p parameters
+;;         (from the first type), auxes the auxiliary types in creation
+;;         order, types' the translated block (the original types with
+;;         translated constructor types, then the auxiliary types), bodies
+;;         the pairs (original body, translated body) of the original
+;;         constructors, opened with the parameters.
+;;   rule: I-NESTED
+;;   uses: param-scope, original-bodies, translate-types, translate-auxes,
+;;         translated-types, type-names, ctor-names-of-types, append,
+;;         body-pairs
+(define (nested-translate env us p types)
+  (match types
+    ((Cons t0 rest)
+     (match t0
+       ((IndType n0 ty0 cs0)
+        (match (param-scope (Scope env us (empty-context)) ty0 0 p)
+          ((None) (None))
+          ((Some sp)
+           (match (original-bodies types p)
+             ((None) (None))
+             ((Some origs)
+              (let cx (NestCtx env us p (type-names types) (ctor-names-of-types types) n0)
+                (match (translate-types cx (Nil) origs)
+                  ((MkPair st1 torigs)
+                   (match (translate-auxes cx st1 0 (Nil))
+                     ((MkPair auxes taux)
+                      (if (equal auxes (Nil))
+                          (None)
+                          (Some (Translation sp types auxes
+                                             (append (translated-types sp types torigs)
+                                                     (translated-auxes sp auxes taux))
+                                             (body-pairs origs torigs))))))))))))))))))
+
+;; CONTRACT  param-scope
+;;   pre:  s a scope of depth i (the parameters 0 … i-1); ty the rest of
+;;         the first type of the block
+;;   post: (Some s') with s' = s plus the parameters i … p-1, the binder
+;;         types of the first p manifest Π binders of the first type
+;;         (opened, no reduction); (None) if there are fewer
+;;   rule: I-NESTED (the parameters ps, opened from the first type)
+;;   uses: scope-push, open-body
+(define (param-scope s ty i p)
+  (if (= i p)
+      (Some s)
+      (match ty
+        ((Pi d b) (param-scope (scope-push s (LocalDecl d)) (open-body b i) (+ i 1) p))
+        (_ (None)))))
+
+;; CONTRACT  strip-params
+;;   pre:  e an expression; vals a list of expressions with no loose bound
+;;         variable (ENC-2)
+;;   post: (Some b) if e = Π x_1 … x_n, b' with n = |vals| manifest Π
+;;         binders and b = b'[vals]; else (None)
+;;   rule: I-NESTED (T[ls][As]: the parameter binders instantiated)
+;;   uses: instantiate
+(define (strip-params e vals)
+  (match vals
+    ((Nil) (Some e))
+    ((Cons v rest)
+     (match e
+       ((Pi d b) (strip-params (instantiate b v) rest))
+       (_ (None))))))
+
+;; CONTRACT  original-bodies
+;;   pre:  types the input types; p ≥ 0
+;;   post: (Some origs), origs = for each type the list of (MkPair c body)
+;;         of its constructors, body the constructor type with the p
+;;         parameter binders opened with (FVar 0) … (FVar p-1); (None) if a
+;;         constructor type has fewer than p manifest Π binders
+;;   rule: I-NESTED
+;;   uses: original-ctor-bodies
+(define (original-bodies types p)
+  (match types
+    ((Nil) (Some (Nil)))
+    ((Cons t rest)
+     (match t
+       ((IndType n ty cs)
+        (match (original-ctor-bodies cs p)
+          ((None) (None))
+          ((Some bs) (match (original-bodies rest p)
+                       ((None) (None))
+                       ((Some more) (Some (Cons bs more)))))))))))
+
+;; CONTRACT  original-ctor-bodies
+;;   pre:  cs a list of (IndCtor name type)
+;;   post: as original-bodies, for the constructors cs
+;;   rule: I-NESTED
+;;   uses: strip-params, fvar-range
+(define (original-ctor-bodies cs p)
+  (match cs
+    ((Nil) (Some (Nil)))
+    ((Cons c rest)
+     (match c
+       ((IndCtor n ty)
+        (match (strip-params ty (fvar-range 0 p))
+          ((None) (None))
+          ((Some b) (match (original-ctor-bodies rest p)
+                      ((None) (None))
+                      ((Some more) (Some (Cons (MkPair n b) more)))))))))))
+
+;; CONTRACT  translate-types
+;;   pre:  cx the translation context; st the auxiliary types so far;
+;;         origs as original-bodies returns
+;;   post: (MkPair st' ts): ts the translated constructor lists (each a
+;;         list of (MkPair c body')), st' the auxiliary types after them
+;;   rule: I-NESTED
+;;   uses: translate-ctors
+(define (translate-types cx st origs)
+  (match origs
+    ((Nil) (MkPair st (Nil)))
+    ((Cons cs rest)
+     (match (translate-ctors cx st cs)
+       ((MkPair st1 tcs) (match (translate-types cx st1 rest)
+                           ((MkPair st2 more) (MkPair st2 (Cons tcs more)))))))))
+
+;; CONTRACT  translate-ctors
+;;   pre:  cs a list of (MkPair c body), body opened with the parameters
+;;   post: (MkPair st' tcs), tcs the list of (MkPair c body') with every
+;;         outermost nested occurrence of body replaced (walk)
+;;   rule: I-NESTED
+;;   uses: walk
+(define (translate-ctors cx st cs)
+  (match cs
+    ((Nil) (MkPair st (Nil)))
+    ((Cons c rest)
+     (match c
+       ((MkPair n b)
+        (match (walk cx st b)
+          ((MkPair st1 b1) (match (translate-ctors cx st1 rest)
+                             ((MkPair st2 more) (MkPair st2 (Cons (MkPair n b1) more)))))))))))
+
+;; CONTRACT  translate-auxes
+;;   pre:  st the auxiliary types; the constructors of the first i are
+;;         translated, in acc (in order)
+;;   post: (MkPair st' acc'): the worklist is processed to its end; acc' has
+;;         the translated constructor lists of all auxiliary types of st'
+;;   rule: I-NESTED (worklist order)
+;;   uses: nth, length, aux-ctor-bodies, translate-ctors, append
+(define (translate-auxes cx st i acc)
+  (if (< i (length st))
+      (match (translate-ctors cx st (aux-ctor-bodies (nth st i)))
+        ((MkPair st1 tcs) (translate-auxes cx st1 (+ i 1) (append acc (list tcs)))))
+      (MkPair st acc)))
+
+;; CONTRACT  aux-ctor-bodies
+;;   pre:  a an auxiliary type
+;;   post: the list of (MkPair c body) of its constructors (untranslated)
+;;   rule: I-NESTED
+;;   uses: none
+(define (aux-ctor-bodies a)
+  (match a
+    ((Aux n key j ty cs)
+     (map-list (lambda (c) (match c ((AuxCtor cn jc b) (MkPair cn b)))) cs))))
+
+;; CONTRACT  map-list
+;;   pre:  f a closure of one argument
+;;   post: the list of (f x) for x in xs, in order
+;;   rule: none (helper)
+;;   uses: none
+(define (map-list f xs)
+  (match xs ((Nil) (Nil)) ((Cons x rest) (Cons (call f x) (map-list f rest)))))
+
+;; CONTRACT  walk
+;;   pre:  e an expression in the context of the parameters (and of the
+;;         binders above it); st the auxiliary types so far
+;;   post: (MkPair st' e'), e' = e with each outermost nested occurrence
+;;         replaced by aux.{us} ps idx, top-down, function before argument,
+;;         binder domain before body; st' extends st by the new auxiliary
+;;         types
+;;   rule: I-NESTED
+;;   uses: occurrence, walk2
+(define (walk cx st e)
+  (match (occurrence cx st e)
+    ((Some r) r)
+    ((None)
+     (match e
+       ((App f a) (walk2 cx st f a (lambda (x y) (App x y))))
+       ((Lam d b) (walk2 cx st d b (lambda (x y) (Lam x y))))
+       ((Pi d b) (walk2 cx st d b (lambda (x y) (Pi x y))))
+       ((Let t v b) (match (walk2 cx st t v (lambda (x y) (MkPair x y)))
+                      ((MkPair st1 tv)
+                       (match tv
+                         ((MkPair t1 v1) (match (walk cx st1 b)
+                                           ((MkPair st2 b1) (MkPair st2 (Let t1 v1 b1)))))))))
+       ((Proj sn i x) (match (walk cx st x) ((MkPair st1 x1) (MkPair st1 (Proj sn i x1)))))
+       (_ (MkPair st e))))))
+
+;; CONTRACT  walk2
+;;   pre:  as walk; mk a closure of two arguments
+;;   post: (MkPair st'' (mk x' y')) with x walked first, then y
+;;   rule: I-NESTED (order: left to right)
+;;   uses: walk
+(define (walk2 cx st x y mk)
+  (match (walk cx st x)
+    ((MkPair st1 x1) (match (walk cx st1 y)
+                       ((MkPair st2 y1) (MkPair st2 (call mk x1 y1)))))))
+
+;; CONTRACT  occurrence
+;;   pre:  as walk
+;;   post: (Some (MkPair st' e')) if e = J.{ls} As idx is a nested
+;;         occurrence: J an inductive type of E, |As| = nparams(J), and a
+;;         block type or an auxiliary type occurs in As; then e' = aux.{us}
+;;         ps idx for the auxiliary type of J.{ls} As (created if new).
+;;         (None) if e is not a nested occurrence.  Aborts (Reject) if As
+;;         mentions a field (a loose bound variable) [LEAN] or if |ls| is
+;;         not the universe arity of J.
+;;   rule: I-NESTED
+;;   uses: app-head, app-args, lookup-kind, take, drop, length, int<=,
+;;         all?, mentions?, block-and-aux-names, bvars-below?, env-lookup,
+;;         constant-uparams, apply-args, find-aux, make-auxes, aux-app
+(define (occurrence cx st e)
+  (match cx
+    ((NestCtx env us p names reserved first)
+     (match (app-head e)
+       ((Const j ls)
+        (match (lookup-kind env j)
+          ((Some k)
+           (match k
+             ((InductiveK np nidx all ctors is-rec is-refl lvl)
+              (let args (app-args e)
+                (if (and (int<= np (length args))
+                         (not (all? (lambda (a) (not (mentions? a (block-and-aux-names cx st))))
+                                    (take np args))))
+                    (let pargs (take np args)
+                      (cond
+                        ((not (all? (lambda (a) (bvars-below? a 0)) pargs))
+                         (abort (Reject) "a parameter argument of a nested occurrence mentions a field"))
+                        ((not (= (length ls) (match (env-lookup env j) ((Some c) (length (constant-uparams c))))))
+                         (abort (Reject) "a nested occurrence has the wrong number of universe levels"))
+                        (else
+                         (let* ((key (apply-args (Const j ls) pargs))
+                                (st1 (match (find-aux key st) ((Some a) st) ((None) (make-auxes cx st j ls pargs)))))
+                           (match (find-aux key st1)
+                             ((Some a) (Some (MkPair st1 (aux-app cx a (drop np args))))))))))
+                    (None))))
+             (_ (None))))
+          ((None) (None))))
+       (_ (None))))))
+
+;; CONTRACT  block-and-aux-names
+;;   pre:  cx, st as walk
+;;   post: the names of the original types and of the auxiliary types
+;;   rule: I-NESTED (a block type or an auxiliary type occurs in As)
+;;   uses: append, aux-names
+(define (block-and-aux-names cx st)
+  (match cx ((NestCtx env us p names reserved first) (append names (aux-names st)))))
+
+;; CONTRACT  aux-names
+;;   pre:  st a list of auxiliary types
+;;   post: their names, in order
+;;   rule: none (accessor)
+;;   uses: map-list
+(define (aux-names st) (map-list (lambda (a) (match a ((Aux n key j ty cs) n))) st))
+
+;; CONTRACT  find-aux
+;;   pre:  st a list of auxiliary types
+;;   post: (Some a) for the auxiliary type a of st with the key key, else
+;;         (None)
+;;   rule: I-NESTED (equal occurrences share one auxiliary type)
+;;   uses: none
+(define (find-aux key st)
+  (match st
+    ((Nil) (None))
+    ((Cons a rest) (match a ((Aux n k j ty cs) (if (equal k key) (Some a) (find-aux key rest)))))))
+
+;; CONTRACT  aux-app
+;;   pre:  a an auxiliary type; idx a list of expressions
+;;   post: aux.{us} (FVar 0) … (FVar p-1) idx
+;;   rule: I-NESTED (the replacement aux.{us} ps idx)
+;;   uses: apply-args, params-as-levels, append, fvar-range
+(define (aux-app cx a idx)
+  (match cx
+    ((NestCtx env us p names reserved first)
+     (match a
+       ((Aux n key j ty cs) (apply-args (Const n (params-as-levels us)) (append (fvar-range 0 p) idx)))))))
+
+;; CONTRACT  make-auxes
+;;   pre:  J.{ls} As a new nested occurrence (occurrence); st the auxiliary
+;;         types so far
+;;   post: st plus one auxiliary type for each member J' of J's block, in
+;;         block order, with the key J'.{ls} As.  Aborts (OutOfFuel) above
+;;         (max-auxes) auxiliary types (a resource bound: UNKNOWN).
+;;   rule: I-NESTED
+;;   uses: length, int<=, max-auxes, env-lookup, constant-kind,
+;;         constant-uparams, zip-pairs, make-aux-list
+(define (make-auxes cx st j ls pargs)
+  (match cx
+    ((NestCtx env us p names reserved first)
+     (if (int<= (max-auxes) (length st))
+         (abort (OutOfFuel) (max-auxes))
+         (match (env-lookup env j)
+           ((Some c)
+            (match (constant-kind c)
+              ((InductiveK np nidx all ctors is-rec is-refl lvl)
+               (make-aux-list cx st all (zip-pairs (constant-uparams c) ls) ls pargs)))))))))
+
+;; CONTRACT  make-aux-list
+;;   pre:  members the block of J; subst the universe substitution us_J := ls
+;;   post: st plus the auxiliary types of members, in order: for J', the type
+;;         T_J'[ls][As] (its first nparams binders instantiated by As) and
+;;         its constructors C[ls][As].  Aborts (Unsupported) if one of these
+;;         types lacks manifest parameter binders; an inconsistent block of
+;;         J is a kernel bug (internal abort).
+;;   rule: I-NESTED
+;;   uses: env-lookup, constant-kind, constant-type, instantiate-levels,
+;;         strip-params, fresh-aux-name, aux-ctors, apply-args, append,
+;;         length
+(define (make-aux-list cx st members subst ls pargs)
+  (match members
+    ((Nil) st)
+    ((Cons jn rest)
+     (match (env-lookup (nest-env cx) jn)
+       ((Some ji)
+        (match (constant-kind ji)
+          ((InductiveK np nidx all ctors is-rec is-refl lvl)
+           (if (= np (length pargs))
+               (let* ((n (fresh-aux-name cx st (length ctors) 1))
+                      (acs (aux-ctors cx n ctors 0 subst pargs)))
+                 (match (strip-params (instantiate-levels (constant-type ji) subst) pargs)
+                   ((None) (abort (Unsupported) "nested occurrence: the type of the nested inductive has no manifest parameters"))
+                   ((Some ty)
+                    (make-aux-list cx (append st (list (Aux n (apply-args (Const jn ls) pargs) jn ty acs)))
+                                   rest subst ls pargs))))
+               (abort (MatchFailure) jn)))
+          (_ (abort (MatchFailure) jn))))
+       ((None) (abort (MatchFailure) jn))))))
+
+;; CONTRACT  nest-env
+;;   pre:  cx a translation context
+;;   post: its environment E
+;;   rule: none (accessor)
+;;   uses: none
+(define (nest-env cx) (match cx ((NestCtx env us p names reserved first) env)))
+
+;; CONTRACT  aux-ctors
+;;   pre:  n the name of a new auxiliary type; ctors the constructors of J'
+;;         from position i on
+;;   post: the list of (AuxCtor n.i C C-body): C-body is the type of C with
+;;         subst applied and its parameter binders instantiated by pargs.
+;;         Aborts (Unsupported) if it lacks the manifest parameter binders.
+;;   rule: I-NESTED
+;;   uses: env-lookup, constant-type, instantiate-levels, strip-params
+(define (aux-ctors cx n ctors i subst pargs)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (match (match (env-lookup (nest-env cx) c)
+              ((Some ci) (strip-params (instantiate-levels (constant-type ci) subst) pargs))
+              ((None) (None)))
+       ((None) (abort (Unsupported) "nested occurrence: a constructor of the nested inductive has no manifest parameters"))
+       ((Some b) (Cons (AuxCtor (Num n i) c b) (aux-ctors cx n rest (+ i 1) subst pargs)))))))
+
+;; CONTRACT  fresh-aux-name
+;;   pre:  st the auxiliary types so far; nc the number of constructors
+;;   post: the name I_1.aux_k for the least k' ≥ k such that the name, its
+;;         recursor name and its constructor names n.0 … n.(nc-1) are not
+;;         in E, not names of the block and not auxiliary names
+;;   rule: I-NESTED (the auxiliary names are internal and fresh)
+;;   uses: int-digits, append, rec-name, aux-ctor-names, all?, env-lookup,
+;;         member?, taken-names
+(define (fresh-aux-name cx st nc k)
+  (match cx
+    ((NestCtx env us p names reserved first)
+     (let* ((n (Str first (append "aux_" (int-digits k))))
+            (taken (taken-names cx st)))
+       (if (all? (lambda (x) (and (match (env-lookup env x) ((None) (True)) ((Some c) (False)))
+                                  (not (member? x taken))))
+                 (Cons n (Cons (rec-name n) (aux-ctor-names n 0 nc))))
+           n
+           (fresh-aux-name cx st nc (+ k 1)))))))
+
+;; CONTRACT  aux-ctor-names
+;;   pre:  0 ≤ i ≤ nc
+;;   post: the names n.i … n.(nc-1)
+;;   rule: I-NESTED
+;;   uses: none
+(define (aux-ctor-names n i nc)
+  (if (< i nc) (Cons (Num n i) (aux-ctor-names n (+ i 1) nc)) (Nil)))
+
+;; CONTRACT  taken-names
+;;   pre:  cx, st as walk
+;;   post: the names of the block (types and constructors) and of the
+;;         auxiliary types and their constructors
+;;   rule: I-NESTED
+;;   uses: append, aux-names, all-aux-ctor-names
+(define (taken-names cx st)
+  (match cx
+    ((NestCtx env us p names reserved first)
+     (append names (append reserved (append (aux-names st) (all-aux-ctor-names st)))))))
+
+;; CONTRACT  all-aux-ctor-names
+;;   pre:  st a list of auxiliary types
+;;   post: the names of all their constructors
+;;   rule: none (accessor)
+;;   uses: append, map-list
+(define (all-aux-ctor-names st)
+  (match st
+    ((Nil) (Nil))
+    ((Cons a rest)
+     (match a
+       ((Aux n key j ty cs)
+        (append (map-list (lambda (c) (match c ((AuxCtor cn jc b) cn))) cs) (all-aux-ctor-names rest)))))))
+
+;; CONTRACT  translated-types
+;;   pre:  sp the parameter scope; types the input types; tcs their
+;;         translated constructor lists
+;;   post: the input types with the constructor types Π ps, body'
+;;   rule: I-NESTED (the translated block)
+;;   uses: close-ctors
+(define (translated-types sp types tcs)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest)
+     (match t
+       ((IndType n ty cs)
+        (match tcs
+          ((Cons tc more) (Cons (IndType n ty (close-ctors sp tc)) (translated-types sp rest more)))))))))
+
+;; CONTRACT  translated-auxes
+;;   pre:  sp the parameter scope; auxes the auxiliary types; tcs their
+;;         translated constructor lists
+;;   post: the auxiliary types as input types: aux : Π ps, T_J'[ls][As],
+;;         with the constructors Π ps, body'
+;;   rule: I-NESTED (the translated block)
+;;   uses: close-pis, close-ctors
+(define (translated-auxes sp auxes tcs)
+  (match auxes
+    ((Nil) (Nil))
+    ((Cons a rest)
+     (match a
+       ((Aux n key j ty cs)
+        (match tcs
+          ((Cons tc more)
+           (Cons (IndType n (close-pis sp 0 ty) (close-ctors sp tc)) (translated-auxes sp rest more)))))))))
+
+;; CONTRACT  close-ctors
+;;   pre:  tcs a list of (MkPair c body'), body' opened with the parameters
+;;   post: the list of (IndCtor c (Π ps, body'))
+;;   rule: I-NESTED
+;;   uses: close-pis
+(define (close-ctors sp tcs)
+  (map-list (lambda (tc) (match tc ((MkPair n b) (IndCtor n (close-pis sp 0 b))))) tcs))
+
+;; CONTRACT  body-pairs
+;;   pre:  origs, tcs as translate-types
+;;   post: the list of (MkPair body body') for every original constructor,
+;;         in block order
+;;   rule: I-NESTED (the translation back is checked on them)
+;;   uses: append
+(define (body-pairs origs tcs)
+  (match origs
+    ((Nil) (Nil))
+    ((Cons cs rest)
+     (match tcs
+       ((Cons tc more)
+        (append (map2 (lambda (x y) (match x ((MkPair n b) (match y ((MkPair m b1) (MkPair b b1)))))) cs tc)
+                (body-pairs rest more)))))))
+
+;; CONTRACT  map2
+;;   pre:  f a closure of two arguments; xs, ys lists of the same length
+;;   post: the list of (f x y) for the pairs of elements, in order
+;;   rule: none (helper)
+;;   uses: none
+(define (map2 f xs ys)
+  (match xs
+    ((Nil) (Nil))
+    ((Cons x rest) (match ys ((Cons y more) (Cons (call f x y) (map2 f rest more)))))))
+
+; ------------------------------------------------------------------
+; Translation back
+
+;; CONTRACT  restore-open
+;;   pre:  tr a translation; e an expression in which the parameters are
+;;         (FVar 0) … (FVar p-1)
+;;   post: e with aux ps rest ↦ J.{ls} As rest, aux.c ps rest ↦ J.c.{ls} As
+;;         rest, and aux.rec ↦ I_1.rec_k.  An auxiliary type or constructor
+;;         that is not applied to exactly the parameters is a kernel bug:
+;;         internal abort.
+;;   rule: I-NESTED (translation back)
+;;   uses: app-head, aux-of-type, aux-of-ctor, restore-app, restore-node
+(define (restore-open tr e)
+  (match (app-head e)
+    ((Const n ls)
+     (match (aux-of-type n (tr-auxes tr))
+       ((Some a) (match a ((Aux an key j ty cs) (restore-app tr key key e))))
+       ((None) (match (aux-of-ctor n (tr-auxes tr))
+                 ((Some pr) (match pr
+                              ((MkPair key jc)
+                               (restore-app tr key (apply-args (Const jc (head-levels key))
+                                                               (app-args key))
+                                            e))))
+                 ((None) (restore-node tr e))))))
+    (_ (restore-node tr e))))
+
+;; CONTRACT  restore-app
+;;   pre:  e = h (FVar 0) … (FVar p-1) rest, h an auxiliary type or
+;;         constructor; key its key J.{ls} As; head its image
+;;   post: head (restore-open rest); an internal abort if e does not have
+;;         the parameters as its first p arguments
+;;   rule: I-NESTED (translation back)
+;;   uses: app-args, take, drop, fvar-range, apply-args, map-list,
+;;         restore-open, tr-p
+(define (restore-app tr key head e)
+  (let* ((p (tr-p tr)) (args (app-args e)))
+    (if (equal (take p args) (fvar-range 0 p))
+        (apply-args head (map-list (lambda (x) (restore-open tr x)) (drop p args)))
+        (abort (MatchFailure) key))))
+
+;; CONTRACT  restore-node
+;;   pre:  as restore-open; the head of e is not an auxiliary type or
+;;         constructor
+;;   post: e with its parts translated back; aux_k.rec ↦ I_1.rec_k
+;;   rule: I-NESTED (translation back)
+;;   uses: aux-rec-index, rec-k-name, tr-first, restore-open
+(define (restore-node tr e)
+  (match e
+    ((Const n ls) (match (aux-rec-index n (tr-auxes tr) 1)
+                    ((Some k) (Const (rec-k-name (tr-first tr) k) ls))
+                    ((None) e)))
+    ((App f a) (App (restore-open tr f) (restore-open tr a)))
+    ((Lam d b) (Lam (restore-open tr d) (restore-open tr b)))
+    ((Pi d b) (Pi (restore-open tr d) (restore-open tr b)))
+    ((Let t v b) (Let (restore-open tr t) (restore-open tr v) (restore-open tr b)))
+    ((Proj sn i x) (Proj sn i (restore-open tr x)))
+    (_ e)))
+
+;; CONTRACT  restore-closed
+;;   pre:  e closed, with at least p - i leading Π or λ binders (the block
+;;         parameters i … p-1); the parameters 0 … i-1 are open
+;;   post: e translated back (restore-open under the parameter binders),
+;;         with the same binder kinds and domains.  A missing binder, or an
+;;         auxiliary name in the result, is a kernel bug: internal abort.
+;;   rule: I-NESTED (translation back; no auxiliary name remains)
+;;   uses: tr-p, restore-open, abstract, open-body, mentions?, tr-aux-names
+(define (restore-closed tr e i)
+  (let r (if (= i (tr-p tr))
+             (restore-open tr e)
+             (match e
+               ((Pi d b) (Pi d (abstract (restore-closed tr (open-body b i) (+ i 1)) i)))
+               ((Lam d b) (Lam d (abstract (restore-closed tr (open-body b i) (+ i 1)) i)))
+               (_ (abort (MatchFailure) e))))
+    (if (and (= i 0) (mentions? r (tr-aux-names tr))) (abort (MatchFailure) r) r)))
+
+;; CONTRACT  rec-k-name
+;;   pre:  first a name; k ≥ 1
+;;   post: the name first.rec_k
+;;   rule: I-NESTED (the k-th auxiliary recursor is named after the first
+;;         type of the block)
+;;   uses: append, int-digits
+(define (rec-k-name first k) (Str first (append "rec_" (int-digits k))))
+
+;; CONTRACT  aux-of-type
+;;   pre:  auxes a list of auxiliary types
+;;   post: (Some a) if n is the name of a of auxes, else (None)
+;;   rule: I-NESTED
+;;   uses: none
+(define (aux-of-type n auxes)
+  (match auxes
+    ((Nil) (None))
+    ((Cons a rest) (match a ((Aux an key j ty cs) (if (equal an n) (Some a) (aux-of-type n rest)))))))
+
+;; CONTRACT  aux-of-ctor
+;;   pre:  auxes a list of auxiliary types
+;;   post: (Some (MkPair key jc)) if n is the name of a constructor of the
+;;         auxiliary type with key key, jc the constructor of J it copies;
+;;         else (None)
+;;   rule: I-NESTED
+;;   uses: aux-ctor-of
+(define (aux-of-ctor n auxes)
+  (match auxes
+    ((Nil) (None))
+    ((Cons a rest)
+     (match a
+       ((Aux an key j ty cs) (match (aux-ctor-of n cs)
+                               ((Some jc) (Some (MkPair key jc)))
+                               ((None) (aux-of-ctor n rest))))))))
+
+;; CONTRACT  aux-ctor-of
+;;   pre:  cs a list of AuxCtor
+;;   post: (Some jc) if n is the name of an element (AuxCtor n jc b), else
+;;         (None)
+;;   rule: I-NESTED
+;;   uses: none
+(define (aux-ctor-of n cs)
+  (match cs
+    ((Nil) (None))
+    ((Cons c rest) (match c ((AuxCtor cn jc b) (if (equal cn n) (Some jc) (aux-ctor-of n rest)))))))
+
+;; CONTRACT  aux-rec-index
+;;   pre:  auxes a list of auxiliary types; k the position of the first
+;;   post: (Some k') if n is the recursor name of the auxiliary type at
+;;         position k' (from 1), else (None)
+;;   rule: I-NESTED (aux.rec ↦ I_1.rec_k)
+;;   uses: rec-name
+(define (aux-rec-index n auxes k)
+  (match auxes
+    ((Nil) (None))
+    ((Cons a rest) (match a ((Aux an key j ty cs)
+                             (if (equal (rec-name an) n) (Some k) (aux-rec-index n rest (+ k 1))))))))
+
+;; CONTRACT  tr-auxes
+;;   pre:  tr a translation
+;;   post: its auxiliary types
+;;   rule: none (accessor)
+;;   uses: none
+(define (tr-auxes tr) (match tr ((Translation sp origs auxes types bodies) auxes)))
+
+;; CONTRACT  tr-p
+;;   pre:  tr a translation
+;;   post: the number of parameters p (the depth of its parameter scope)
+;;   rule: none (accessor)
+;;   uses: scope-depth
+(define (tr-p tr) (match tr ((Translation sp origs auxes types bodies) (scope-depth sp))))
+
+;; CONTRACT  tr-first
+;;   pre:  tr a translation
+;;   post: the name of the first type of the block
+;;   rule: none (accessor)
+;;   uses: none
+(define (tr-first tr)
+  (match tr ((Translation sp origs auxes types bodies)
+             (match origs ((Cons t rest) (match t ((IndType n ty cs) n)))))))
+
+;; CONTRACT  tr-aux-names
+;;   pre:  tr a translation
+;;   post: every internal name: the auxiliary types, their recursors and
+;;         their constructors
+;;   rule: I-NESTED (no auxiliary name remains)
+;;   uses: aux-names, all-aux-ctor-names, map-list, rec-name, append
+(define (tr-aux-names tr)
+  (let ns (aux-names (tr-auxes tr))
+    (append ns (append (map-list (lambda (n) (rec-name n)) ns) (all-aux-ctor-names (tr-auxes tr))))))
+
+; ------------------------------------------------------------------
+; The checks after the translation back
+
+;; CONTRACT  check-nested-fresh
+;;   pre:  tr a translation; all-names the names of the block
+;;   post: on return: each name I_1.rec_k (k = 1 … number of auxiliary
+;;         types) is not in E and not a name of the block
+;;   rule: I-FRESH (the names I_1.rec_k)
+;;   uses: env-lookup, member?, rec-k-name, tr-first, length, tr-auxes
+(define (check-nested-fresh env tr all-names k)
+  (if (< (length (tr-auxes tr)) k)
+      (True)
+      (let n (rec-k-name (tr-first tr) k)
+        (if (or (match (env-lookup env n) ((Some c) (True)) ((None) (False))) (member? n all-names))
+            (abort (Reject) "the name of an auxiliary recursor is already declared")
+            (check-nested-fresh env tr all-names (+ k 1))))))
+
+;; CONTRACT  finish-nested
+;;   pre:  every check of the translated block blk passed (check-block);
+;;         gens its generated recursors; is-rec, is-refl, k its flags
+;;   post: on result (Ok env'): env' = env plus the original types (with
+;;         the flags of the translated block), the original constructors
+;;         and the translated-back recursors, never an auxiliary constant;
+;;         each original constructor type passed I-CTOR, the translation
+;;         back is invertible on the constructor bodies, the recursors
+;;         passed the self-check in env', and the claims (if any) equal the
+;;         derived data of the original block (I-EXPORT, numNested = the
+;;         number of auxiliary types)
+;;   rule: I-NESTED, I-CTOR, I-REC, I-EXPORT
+;;   uses: type-names, block-axioms, original-view, stage-types,
+;;         stage-ctors, check-original-ctors, check-bodies, restore-gens,
+;;         stage-recs, self-check, compare-claims, length, tr-auxes, seq
+(define (finish-nested env tr blk gens is-rec is-refl k claims)
+  (match tr
+    ((Translation sp origs auxes types bodies)
+     (let* ((names (type-names origs))
+            (axioms (block-axioms env origs names))
+            (oblk (original-view blk origs))
+            (env4 (stage-ctors (stage-types env oblk is-rec is-refl axioms) oblk axioms))
+            (ctors-ok (check-original-ctors env4 oblk sp origs))   ; I-CTOR (R-NEST-1)
+            (bodies-ok (check-bodies tr bodies))
+            (ogens (restore-gens tr gens 0 (length origs) axioms))
+            (env5 (stage-recs env4 ogens))
+            (sane (self-check env5 ogens))
+            (exported (compare-claims env5 oblk claims ogens is-rec is-refl k (length auxes))))
+       (Ok env5)))))
+
+;; CONTRACT  original-view
+;;   pre:  blk the checked translated block; origs the input types
+;;   post: blk with the original names, types and constructor types: the
+;;         first |origs| TypeInfos with the original name, type and
+;;         constructors, and the CtorInfos of the original constructors
+;;         (the first ones) with the original names and types.  The derived
+;;         data (index counts, owners, field counts) are those of the
+;;         translated block, which has the same constructors.
+;;   rule: I-NESTED, I-EXPORT (the claims are about the original block)
+;;   uses: type-names, original-type-infos, original-ctor-infos,
+;;         ctor-specs
+(define (original-view blk origs)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (Block us p (type-names origs) pctx lvl (original-type-infos types origs)
+            (original-ctor-infos ctors (ctor-specs origs))))))
+
+;; CONTRACT  original-type-infos
+;;   pre:  types the TypeInfos of the translated block; origs the input
+;;         types (a prefix of the block)
+;;   post: one TypeInfo per element of origs, with its name, type and
+;;         constructors and the telescope and index count of types
+;;   rule: I-NESTED
+;;   uses: none
+(define (original-type-infos types origs)
+  (match origs
+    ((Nil) (Nil))
+    ((Cons o rest)
+     (match o
+       ((IndType on oty ocs)
+        (match types
+          ((Cons t more)
+           (match t
+             ((TypeInfo n ty tele nidx cs)
+              (Cons (TypeInfo on oty tele nidx ocs) (original-type-infos more rest)))))))))))
+
+;; CONTRACT  original-ctor-infos
+;;   pre:  ctors the CtorInfos of the translated block; ocs the original
+;;         constructors (IndCtor …) in block order, a prefix of ctors
+;;   post: one CtorInfo per element of ocs, with its name and type and the
+;;         derived data of ctors
+;;   rule: I-NESTED
+;;   uses: none
+(define (original-ctor-infos ctors ocs)
+  (match ocs
+    ((Nil) (Nil))
+    ((Cons oc rest)
+     (match oc
+       ((IndCtor on oty)
+        (match ctors
+          ((Cons c more)
+           (match c
+             ((CtorInfo n ty owner cidx ctele nf lvls poss idx)
+              (Cons (CtorInfo on oty owner cidx ctele nf lvls poss idx)
+                    (original-ctor-infos more rest)))))))))))
+
+;; CONTRACT  ctor-specs
+;;   pre:  types a list of (IndType …)
+;;   post: all their constructors (IndCtor …), in block order
+;;   rule: none (accessor)
+;;   uses: append
+(define (ctor-specs types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest) (match t ((IndType n ty cs) (append cs (ctor-specs rest)))))))
+
+;; CONTRACT  check-original-ctors
+;;   pre:  env4 = E plus the original types and constructors; sp the
+;;         parameter scope of the translation
+;;   post: on return: each original constructor type C satisfies us; · ⊢ C
+;;         : Sort s in env4, and its first p binders are manifest Πs whose
+;;         types are definitionally equal to the parameter types.  The
+;;         translation can drop an argument of As, so the translated block
+;;         alone does not show this (R-NEST-1).
+;;   rule: I-CTOR, I-NESTED (SPEC §7.7.1, checks after the translation back)
+;;   uses: ensure-sort, infer, ctor-params, scope-ctx, ctor-specs, all?
+(define (check-original-ctors env4 oblk sp origs)
+  (match oblk
+    ((Block us p names pctx lvl types ctors)
+     (all? (lambda (c)
+             (match c
+               ((IndCtor n ty)
+                (let* ((s1 (Scope env4 us (empty-context)))
+                       (u (ensure-sort s1 (infer s1 ty)))
+                       (body (ctor-params s1 ty 0 p (Scope env4 us (scope-ctx sp)))))
+                  (True)))))
+           (ctor-specs origs)))))
+
+;; CONTRACT  check-bodies
+;;   pre:  tr a translation; bodies the pairs (body, body') of the original
+;;         constructors
+;;   post: on return: restore-open body' = body for every pair; else a
+;;         kernel bug: internal abort
+;;   rule: I-NESTED (defence in depth: the translation is invertible)
+;;   uses: all?, restore-open
+(define (check-bodies tr bodies)
+  (if (all? (lambda (pr) (match pr ((MkPair b b1) (equal (restore-open tr b1) b)))) bodies)
+      (True)
+      (abort (MatchFailure) "nested: the translation of a constructor is not invertible")))
+
+;; CONTRACT  restore-gens
+;;   pre:  gens the GenRecs of the translated block, from block position j
+;;         on; m the number of original types; axioms of the original block
+;;   post: the translated-back GenRecs: for j < m the recursor I_j.rec, for
+;;         j ≥ m the recursor I_1.rec_(j-m+1) of the auxiliary type, whose
+;;         major premise type is J and whose rules are for J's constructors;
+;;         types, rule rhs and rule types translated back
+;;   rule: I-NESTED (translation back), I-REC
+;;   uses: restore-gen
+(define (restore-gens tr gens j m axioms)
+  (match gens
+    ((Nil) (Nil))
+    ((Cons g rest) (Cons (restore-gen tr g j m axioms) (restore-gens tr rest (+ j 1) m axioms)))))
+
+;; CONTRACT  restore-gen
+;;   pre:  as restore-gens, for one GenRec at block position j
+;;   post: its translated-back GenRec
+;;   rule: I-NESTED (translation back), I-REC
+;;   uses: constant-kind, constant-name, constant-uparams, constant-type,
+;;         int<=, nth, rec-k-name, tr-first, tr-auxes, restore-closed,
+;;         restore-rules, map-list
+(define (restore-gen tr g j m axioms)
+  (match g
+    ((GenRec c rts)
+     (match (constant-kind c)
+       ((RecK induct np nidx nmot nmin rules kflag)
+        (let* ((aux (int<= m j))
+               (name (if aux (rec-k-name (tr-first tr) (+ 1 (- j m))) (constant-name c)))
+               (ind (if aux (match (nth (tr-auxes tr) (- j m)) ((Aux an key jn ty cs) jn)) induct)))
+          (GenRec (Constant name (RecK ind np nidx nmot nmin (restore-rules tr rules aux) kflag)
+                            (constant-uparams c) (restore-closed tr (constant-type c) 0)
+                            (None) 0 (NoHint) axioms (False))
+                  (map-list (lambda (rt) (restore-closed tr rt 0)) rts))))))))
+
+;; CONTRACT  restore-rules
+;;   pre:  rules the rules of a generated recursor; aux (True) for the
+;;         recursor of an auxiliary type
+;;   post: the rules with the rhs translated back; for an auxiliary type,
+;;         each constructor replaced by the constructor of J it copies (an
+;;         unknown one is a kernel bug: internal abort)
+;;   rule: I-NESTED (the rules of I_1.rec_k are for J's constructors)
+;;   uses: map-list, aux-of-ctor, tr-auxes, restore-closed
+(define (restore-rules tr rules aux)
+  (map-list (lambda (r)
+              (match r
+                ((Rule ctor nf rhs)
+                 (Rule (if aux
+                           (match (aux-of-ctor ctor (tr-auxes tr))
+                             ((Some pr) (match pr ((MkPair key jc) jc)))
+                             ((None) (abort (MatchFailure) ctor)))
+                           ctor)
+                       nf (restore-closed tr rhs 0)))))
+            rules))

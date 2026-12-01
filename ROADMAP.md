@@ -14,7 +14,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Stage 5 done: nested inductives through the auxiliary mutual translation (`src/kernel/nested.lisp`, SPEC §7.7.1, [ASSUMPTION]). The arena `init-prelude` and the full `Init.Core` export are accepted. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Started 2026-12-01: performance stage for real modules (ADR-017 to ADR-021; ADR-022 rejected): conversion loops and the reference order with hints, inference and reduction caches, structural hash, resource limits sized to the machine, incremental output. `Init.Data.Nat.Gcd` is ACCEPTED. Results: doc/research/arena-corpus.md, "Performance stage". |
-| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. To do: the export reader in KC, literals, nested inductives, proofs of the contracts. |
+| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. M2-LIT and I-NESTED done (2026-12-01): `kernel/literal.kc`, `kernel/nested.kc`, the trust modes in the environment (ADR-023); the differential tests have no allowance any more. To do: the export reader in KC, proofs of the contracts. |
 
 ## KC port (ARCHITECTURE.md ADR-015)
 
@@ -55,15 +55,29 @@ Deliverables:
 Exit criteria (executable):
 
 - `kc-kernel-m3-corpus-agrees`: every input of the M3 tests (165 inputs, 1871 verdicts) gives the same verdict on the CL and KC kernels; `kc-kernel-quot-forgeries-agree`; the export fixtures.
-- The kc-subset (KC UNKNOWN where CL decides) is allowed only for literal-rooted cases; any other difference fails the differential tests. Today the count is 0.
+- The kc-subset (KC UNKNOWN where CL decides) was allowed only for literal and nested cases. It is removed since the KC port of M2-LIT and I-NESTED (below).
 - `make mutants`: the M3 `kc-*` mutants are killed.
 - Arena: see README.md *Status*.
+
+### KC port of M2-LIT and I-NESTED (done 2026-12-01)
+
+Deliverables:
+
+- `kernel/literal.kc`: NAT-SHAPE, BOOL-SHAPE, STR-SHAPE, T-NATLIT, T-STRLIT, C-NATLIT (conversion, iota on a literal major premise, the succ folding), C-STRLIT (conversion, iota and projections), R-NATOP for the 14 operations with the size guard of calculus.md §3 (bit length by repeated squaring), bitwise operations, gcd and powers from the primitives, NATOP-VALID with the mode `(NatOff)`.
+- The environment is `(Env tree mode)`; constants carry an assumption list (axioms and `(Ext op)` extension IDs) and a validated flag (kernel/encoding.md §5). In mode `assume` the driver finds the extension IDs by new runs on `(NeedExtension)` (ARCHITECTURE.md ADR-023).
+- `kernel/nested.kc`: the translation of a nested block to a mutual block (auxiliary types in worklist order, one per member of a nested mutual J, recursors `I_1.rec_k` named after the first type) and back; `numNested`; block-wide flags of the translated block; I-CTOR on the original constructor types; self-check of the translated-back recursors; I-EXPORT matching the recursors by name. R-IOTA takes the field offset from the constructor's own parameter count.
+- `src/shell/kc-bridge.lisp` passes the trust mode and returns the axioms and the extension IDs to `verdict.lisp`.
+
+Exit criteria (executable):
+
+- The differential tests have **no allowance**: any difference in status or category, and any difference in the axioms or extension IDs of an accepted declaration, fails. The literal and nested test inputs are recorded and replayed (the literal ones in the modes validated, assume and off); the export fixtures run in the modes validated and assume; `kc-kernel-nested-forgeries-agree`.
+- `make mutants`: the M2-LIT and I-NESTED `kc-*` mutants are killed; the equivalent ones are in `EQUIVALENT` with a justification.
+- Arena and `--certify`: see README.md *Status*.
 
 Next:
 
 1. The export reader in KC (`kernel/export.kc`, calculus.md §9 item 6b), so the CL reader leaves the certified trust chain.
 2. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6).
-3. Literals and nested inductives in KC, with the CL kernel as the oracle.
 
 ## M0 Specification and architecture: DONE
 

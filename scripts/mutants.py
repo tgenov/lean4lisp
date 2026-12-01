@@ -399,7 +399,7 @@ MUTANTS = [
     ("kc-iota-drops-extra-args", "kernel/reduce.kc",
      "(drop (+ mi 1) args)", "(Nil)"),
     ("kc-iota-wrong-field-offset", "kernel/reduce.kc",
-     "(drop np margs))", "margs)"),
+     "(drop cnp margs))", "margs)"),
     ("kc-iota-eta-disabled", "kernel/reduce.kc",
      "(major (eta-major s induct m1)))", "(major m1))"),
     ("kc-iota-eta-for-propositions", "kernel/reduce.kc",
@@ -457,6 +457,85 @@ MUTANTS = [
      "unless (or t (eq (verdict-status v) (verdict-status r))"),
     ("kc-bridge-pi-as-lam", "src/shell/kc-bridge.lisp",
      "(pi (kc-value \"Pi\"", "(pi (kc-value \"Lam\""),
+    # --- KC kernel, M2-LIT (kernel/literal.kc and its hooks).  Killed by
+    # kc-kernel-m3-corpus-agrees (the literal tests replayed in the three
+    # modes, axioms and extension IDs compared) and the export fixtures. ---
+    ("kc-natlit-no-shape-check", "kernel/infer.kc",
+     "((NatLit n) (if (nat-shape? (scope-env s))", "((NatLit n) (if (True)"),
+    ("kc-strlit-no-shape-check", "kernel/infer.kc",
+     "((StrLit cs) (if (str-shape? (scope-env s))", "((StrLit cs) (if (True)"),
+    ("kc-natop-trust-by-name", "kernel/literal.kc",
+     "(and (or validated (match allowed ((Some xs) (True)) ((None) (False))))",
+     "(and (or (True) (match allowed ((Some xs) (True)) ((None) (False))))"),
+    ("kc-natop-skip-type-check", "kernel/literal.kc",
+     "(and (typed-constant? env c (natop-type op) (True))", "(and (True)"),
+    ("kc-natop-skip-guard", "kernel/literal.kc",
+     "((not (natop-guard? op a b))", "((False)"),
+    ("kc-natop-assumed-use-not-recorded", "kernel/literal.kc",
+     "((NatAssume xs) (insert-all xs acc))", "((NatAssume xs) acc)"),
+    ("kc-natop-allowed-list-ignored", "kernel/literal.kc",
+     "(match allowed ((Some xs) (not (member? (Ext c) xs))) ((None) (True))))",
+     "(match allowed ((Some xs) (False)) ((None) (True))))"),
+    ("kc-natop-skip-validation", "kernel/literal.kc",
+     "(equations-hold? s eqs)))))))))))", "(True)))))))))))"),
+    ("kc-natop-validation-ignores-dependencies", "kernel/literal.kc",
+     "(and (validated-ops? env0 (natop-needs op))", "(and (True)"),
+    ("kc-natop-sub-not-truncated", "kernel/literal.kc",
+     "((OpSub) (if (< a b) 0 (- a b)))", "((OpSub) (- a b))"),
+    ("kc-natop-validation-keeps-mode", "kernel/literal.kc",
+     "(env0 (env-insert (env-with-mode env (NatOff)) name c))", "(env0 (env-insert env name c))"),
+    ("kc-natlit-compare-ignores-value", "kernel/literal.kc",
+     "((NatLit n) (= m n))", "((NatLit n) (True))"),
+    ("kc-strlit-compare-ignores-value", "kernel/literal.kc",
+     "((StrLit ds) (equal cs ds))", "((StrLit ds) (True))"),
+    ("kc-natlit-vs-succ-skips-argument", "kernel/literal.kc",
+     "((Cons x rest) (and (equal rest (Nil)) (defeq s (NatLit (- n 1)) x)))",
+     "((Cons x rest) (equal rest (Nil)))"),
+    ("kc-natlit-succ-fold-off-by-one", "kernel/literal.kc",
+     "((Some n) (Some (NatLit (+ n 1))))", "((Some n) (Some (NatLit n)))"),
+    ("kc-literal-constants-not-tracked", "kernel/literal.kc",
+     "(name-union (constants-of e) (name-union (literal-constants (literal-kinds e)) acc)))",
+     "(name-union (constants-of e) acc))"),
+    ("kc-iota-literal-major-not-expanded", "kernel/reduce.kc",
+     "((NatLit n) (match (nat-lit-expand (scope-env s) n)", "((NatLit n) (match (None)"),
+    ("kc-lazy-delta-no-natop", "kernel/defeq.kc",
+     "(let* ((ra (nat-step s a)) (rb (nat-step s b)))", "(let* ((ra (None)) (rb (None)))"),
+    ("kc-whnf-no-natop", "kernel/reduce.kc",
+     "    (match (nat-step s e1)\n      ((Some r) (whnf s r))",
+     "    (match (None)\n      ((Some r) (whnf s r))"),
+    ("kc-bridge-mode-ignored", "src/shell/kc-bridge.lisp",
+     "(:assume (kc-value \"NatAssume\" (lean4lisp.kc:kc-list allowed)))))",
+     "(:assume (kc-value \"NatValidated\"))))"),
+    # --- KC kernel, I-NESTED (kernel/nested.kc and its hooks).  Killed by
+    # kc-kernel-m3-corpus-agrees (the nested tests), the export fixtures
+    # (lean-nested.ndjson, nested-*) and kc-kernel-nested-forgeries-agree. ---
+    ("kc-nested-field-in-parameter-allowed", "kernel/nested.kc",
+     "((not (all? (lambda (a) (bvars-below? a 0)) pargs))", "((False)"),
+    ("kc-nested-level-count-not-checked", "kernel/nested.kc",
+     "((not (= (length ls) (match (env-lookup env j) ((Some c) (length (constant-uparams c))))))",
+     "((False)"),
+    ("kc-nested-occurrence-not-shared", "kernel/nested.kc",
+     "(st1 (match (find-aux key st) ((Some a) st) ((None) (make-auxes cx st j ls pargs)))))",
+     "(st1 (make-auxes cx st j ls pargs)))"),
+    ("kc-nested-one-aux-per-occurrence", "kernel/nested.kc",
+     "(make-aux-list cx st all (zip-pairs (constant-uparams c) ls) ls pargs)",
+     "(make-aux-list cx st (list j) (zip-pairs (constant-uparams c) ls) ls pargs)"),
+    ("kc-nested-rec-not-renamed", "kernel/nested.kc",
+     "(name (if aux (rec-k-name (tr-first tr) (+ 1 (- j m))) (constant-name c)))",
+     "(name (constant-name c))"),
+    ("kc-nested-induct-not-restored", "kernel/nested.kc",
+     "(ind (if aux (match (nth (tr-auxes tr) (- j m)) ((Aux an key jn ty cs) jn)) induct)))",
+     "(ind induct))"),
+    ("kc-nested-num-nested-not-compared", "kernel/inductive.kc",
+     "(claim= \"numNested of a type\" cnested nnested)",
+     "(claim= \"numNested of a type\" cnested cnested)"),
+    ("kc-nested-rec-fresh-not-checked", "kernel/nested.kc",
+     "(if (or (match (env-lookup env n) ((Some c) (True)) ((None) (False))) (member? n all-names))",
+     "(if (False)"),
+    ("kc-nested-whnf-occurrence-rejected", "kernel/inductive.kc",
+     "(if (nested? s w names)", "(if (False)"),
+    ("kc-iota-recursor-param-count", "kernel/reduce.kc",
+     "(cnp (ctor-num-params s cn)))", "(cnp np))"),
     # --- M2-LIT: literals (SPEC §4.8, §5.3, §6.1, §7.3 NATOP-VALID, §9.5) ---
     ("natop-skip-validation", "src/kernel/decl.lisp",
      "(natop-validate env plain :fuel fuel))", "(progn plain t))"),
@@ -519,6 +598,18 @@ EQUIVALENT = [
      "(is-prop (or (inductive-prop? (scope-env s) sn ls) (proposition? s st)))",
      "(is-prop (inductive-prop? (scope-env s) sn ls))",
      "for a structure-like S the sort of S ps is the declared level at ls, so inference adds nothing"),
+    ("kc-natop-off-mode-ignored", "kernel/literal.kc",
+     "((NatOff) (None))", "((NatOff) (match (natop-of c) ((Some op) (natop-step s op c ls (app-args e))) ((None) (None))))",
+     "in the mode off NATOP-VALID never runs (make-constant), so no constant is validated, and natop-step needs a validated constant or the mode NatAssume"),
+    ("kc-nested-original-ctors-not-checked", "kernel/nested.kc",
+     "(ctors-ok (check-original-ctors env4 oblk sp origs))", "(ctors-ok (True))",
+     "R-NEST-1: the self-check of the translated-back recursors applies the original constructors, so it rejects the same inputs (each of the two checks alone suffices)"),
+    ("kc-nested-self-check-skipped", "kernel/nested.kc",
+     "(sane (self-check env5 ogens))", "(sane (True))",
+     "R-NEST-1: check-original-ctors rejects the same inputs; otherwise the self-check is defence in depth against a kernel bug (an internal abort)"),
+    ("kc-nested-bodies-not-checked", "kernel/nested.kc",
+     "(bodies-ok (check-bodies tr bodies))", "(bodies-ok (True))",
+     "defence in depth: the translation back is the inverse of the translation by construction; a failure would be a kernel bug (an internal abort)"),
     ("kc-eta-struct-for-propositions", "kernel/defeq.kc",
      "(and (not (struct-prop? s ty))", "(and (True)",
      "C-PROOF-IRREL is tried first on every pair, and a data projection out of a proof does not type-check"),
@@ -536,16 +627,26 @@ def run_mutant(root, rel, old, new):
         open(path, "w", encoding="utf-8").write(text.replace(old, new))
         env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
                    XDG_CACHE_HOME=os.path.join(tmp, "cache"))
-        r = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script", "scripts/test.lisp"], cwd=dst,
-                           env=env, capture_output=True, text=True, timeout=900)
+        try:
+            r = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script", "scripts/test.lisp"], cwd=dst,
+                               env=env, capture_output=True, text=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            # The suite does not finish: a mutant that makes a test hang
+            # (for example a removed size guard) is detected.
+            return "killed"
         return "survived" if r.returncode == 0 else "killed"
 
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     only = sys.argv[1] if len(sys.argv) > 1 else ""
+    # L4L_MUTANT_SHARD="i/n" runs only the mutants whose position modulo n
+    # is i (CI runs n shards in parallel).  The default runs all of them.
+    shard, shards = map(int, os.environ.get("L4L_MUTANT_SHARD", "0/1").split("/"))
+    def mine(k):
+        return k % shards == shard
     failed = []
-    for name, rel, old, new in MUTANTS:
-        if only and only not in name:
+    for k, (name, rel, old, new) in enumerate(MUTANTS):
+        if (only and only not in name) or not mine(k):
             continue
         r = run_mutant(root, rel, old, new)
         if r == "stale":
@@ -556,8 +657,8 @@ def main():
             failed.append(name)
         else:
             print(f"killed   {name}")
-    for name, rel, old, new, why in EQUIVALENT:
-        if only and only not in name:
+    for k, (name, rel, old, new, why) in enumerate(EQUIVALENT, len(MUTANTS)):
+        if (only and only not in name) or not mine(k):
             continue
         r = run_mutant(root, rel, old, new)
         if r == "stale":

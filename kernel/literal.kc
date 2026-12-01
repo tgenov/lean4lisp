@@ -1,0 +1,795 @@
+; kernel/literal.kc -- Nat and String literals (SPECIFICATION.md §4.8, §5.3,
+; §6.1, §7.3; design doc/design/literals.md; proof doc/proofs/O-LIT.md).
+;
+; Principle: a literal is an ABBREVIATION.
+;   natLit n  abbreviates  Nat.succ (… (Nat.succ Nat.zero))           (n times)
+;   strLit s  abbreviates  String.ofList (List.cons.{0} Char (Char.ofNat
+;                          (natLit c₁)) (… (List.nil.{0} Char)))
+;                          (c₁ … cₖ the Unicode code points of s)
+; T-NATLIT and T-STRLIT give a literal the type of its expansion, after the
+; shape checks NAT-SHAPE and STR-SHAPE.  C-NATLIT and C-STRLIT replace a
+; literal by its expansion, one step at a time.  These rules add no
+; assumption (O-LIT-1).
+;
+; Accelerated operations (R-NATOP) compute `Nat.add 2 3 ~> 5` with KC
+; integers.  This is valid only if the environment's Nat.add computes
+; addition.  The kernel never trusts the name:
+;   - NATOP-VALID checks the defining equations when the operation is
+;     declared, by the core rules, with the mode (NatOff).  A validated
+;     operation adds no assumption (O-LIT-2).
+;   - In the mode (NatAssume allowed), an operation that is not validated
+;     accelerates too, but only if its extension ID (Ext Nat.op) is in
+;     allowed.  Otherwise the kernel aborts with (NeedExtension) and the
+;     ID as payload.  The driver then runs the check again with the ID
+;     added to allowed (kernel/encoding.md §5).  The checked constant
+;     records every ID of allowed in its assumption set, so the report is
+;     sound whatever the driver passes.
+;   - In the mode (NatValidated), an operation that is not validated unfolds
+;     by delta.  In the mode (NatOff), no operation accelerates.
+;
+; Every function here returns (None) or (False) ("no rule applies") when a
+; shape check fails.  (None) from a reduction leaves the term stuck; (False)
+; from conversion is "no derivation found".  Neither can cause (Ok …).
+;
+; Primitive cost (calculus.md §3).  Fuel counts calls, not the work of a
+; primitive.  So R-NATOP checks a size guard before it multiplies, divides
+; or shifts: every operand, and the estimated result, has at most
+; (max-bits) bits.  Above the guard it aborts (Unsupported).  The bit length
+; is computed with repeated squaring (bit-length), never bit by bit.
+; Bitwise operations, gcd and powers are defined here from the primitives.
+
+(data NatOp (OpAdd) (OpSub) (OpMul) (OpDiv) (OpMod) (OpGcd) (OpBeq) (OpBle)
+            (OpLand) (OpLor) (OpXor) (OpShiftLeft) (OpShiftRight) (OpPow))
+
+; ------------------------------------------------------------------
+; The constants that the literal rules use
+
+;; CONTRACT  nat-name
+;;   pre:  none
+;;   post: the name Nat
+;;   rule: NAT-SHAPE
+;;   uses: none
+(define (nat-name) (Str (Anon) "Nat"))
+
+;; CONTRACT  nat-type
+;;   pre:  none
+;;   post: the expression Nat (the constant, no universe levels)
+;;   rule: NAT-SHAPE, T-NATLIT
+;;   uses: nat-name
+(define (nat-type) (Const (nat-name) (Nil)))
+
+;; CONTRACT  nat-zero
+;;   pre:  none
+;;   post: the expression Nat.zero
+;;   rule: C-NATLIT
+;;   uses: nm2
+(define (nat-zero) (Const (nm2 "Nat" "zero") (Nil)))
+
+;; CONTRACT  nat-succ
+;;   pre:  e an expression
+;;   post: the expression Nat.succ e
+;;   rule: C-NATLIT
+;;   uses: nm2
+(define (nat-succ e) (App (Const (nm2 "Nat" "succ") (Nil)) e))
+
+;; CONTRACT  bool-value
+;;   pre:  b a Bool
+;;   post: the expression Bool.true if b is (True), else Bool.false
+;;   rule: R-NATOP (results of beq, ble)
+;;   uses: nm2
+(define (bool-value b) (Const (if b (nm2 "Bool" "true") (nm2 "Bool" "false")) (Nil)))
+
+;; CONTRACT  type-1
+;;   pre:  none
+;;   post: the expression Sort 1
+;;   rule: NAT-SHAPE, BOOL-SHAPE, STR-SHAPE
+;;   uses: none
+(define (type-1) (Sort (Succ (Zero))))
+
+;; CONTRACT  list-of
+;;   pre:  u a level; a an expression
+;;   post: the expression List.{u} a
+;;   rule: STR-SHAPE
+;;   uses: none
+(define (list-of u a) (App (Const (Str (Anon) "List") (list u)) a))
+
+; ------------------------------------------------------------------
+; Shape checks (NAT-SHAPE, BOOL-SHAPE, STR-SHAPE)
+;
+; The checks read only checked constants of E.  E is monotone (ENV-2) and a
+; name is declared once (D-FRESH), so a shape that holds once holds for the
+; rest of the run.  They run at each use; there is no cache beyond KC memo.
+
+;; CONTRACT  typed-constant?
+;;   pre:  env an environment
+;;   post: (True) iff name is a constant of env with no universe parameters
+;;         and the type ty (syntactic equality), and, if def-only is
+;;         (True), of kind DefK
+;;   rule: NAT-SHAPE, STR-SHAPE, R-NATOP (the exact type)
+;;   uses: env-lookup, constant-uparams, constant-type, definition?
+(define (typed-constant? env name ty def-only)
+  (match (env-lookup env name)
+    ((Some c) (and (equal (constant-uparams c) (Nil))
+                   (and (equal (constant-type c) ty)
+                        (or (not def-only) (definition? c)))))
+    ((None) (False))))
+
+;; CONTRACT  enumeration-shape?
+;;   pre:  env an environment; ctypes a list of the same length as
+;;         cnames
+;;   post: (True) iff name is an inductive type of env, alone in its block,
+;;         of type Sort 1, with no universe parameters, parameters or
+;;         indices, and with exactly the constructors ctor-names, in this
+;;         order, of the types ctypes (no universe parameters)
+;;   rule: NAT-SHAPE, BOOL-SHAPE
+;;   uses: typed-constant?, env-lookup, constant-kind, ctor-shapes?
+(define (enumeration-shape? env name cnames ctypes)
+  (and (typed-constant? env name (type-1) (False))
+       (match (env-lookup env name)
+         ((Some c)
+          (match (constant-kind c)
+            ((InductiveK p nidx all ctors is-rec is-refl lvl)
+             (and (= p 0)
+                  (and (= nidx 0)
+                       (and (equal all (list name))
+                            (and (equal ctors cnames)
+                                 (ctor-shapes? env cnames ctypes))))))
+            (_ (False)))))))
+
+;; CONTRACT  ctor-shapes?
+;;   pre:  names, types lists of the same length
+;;   post: (True) iff each name is a constructor constant of env with no
+;;         universe parameters and the corresponding type
+;;   rule: NAT-SHAPE, BOOL-SHAPE
+;;   uses: typed-constant?, lookup-kind
+(define (ctor-shapes? env names types)
+  (match names
+    ((Nil) (True))
+    ((Cons n rest)
+     (match types
+       ((Cons ty more)
+        (and (typed-constant? env n ty (False))
+             (and (match (lookup-kind env n) ((Some k) (match k ((CtorK i ci np nf) (True)) (_ (False)))))
+                  (ctor-shapes? env rest more))))))))
+
+;; CONTRACT  nat-shape?
+;;   pre:  env an environment
+;;   post: (True) iff NAT-SHAPE holds in env: Nat : Sort 1 is an inductive
+;;         type alone in its block, with no universe parameters, parameters
+;;         or indices, and exactly the constructors Nat.zero : Nat and
+;;         Nat.succ : Nat → Nat, in this order
+;;   rule: NAT-SHAPE
+;;   uses: enumeration-shape?, nat-name, nat-type, nm2
+(define-memo (nat-shape? env)
+  (enumeration-shape? env (nat-name) (list (nm2 "Nat" "zero") (nm2 "Nat" "succ"))
+                      (list (nat-type) (Pi (nat-type) (nat-type)))))
+
+;; CONTRACT  bool-shape?
+;;   pre:  env an environment
+;;   post: (True) iff BOOL-SHAPE holds: as NAT-SHAPE for Bool with the
+;;         constructors Bool.false : Bool and Bool.true : Bool
+;;   rule: BOOL-SHAPE
+;;   uses: enumeration-shape?, nm2
+(define (bool-shape? env)
+  (let b (Const (Str (Anon) "Bool") (Nil))
+    (enumeration-shape? env (Str (Anon) "Bool") (list (nm2 "Bool" "false") (nm2 "Bool" "true"))
+                        (list b b))))
+
+;; CONTRACT  str-shape?
+;;   pre:  env an environment
+;;   post: (True) iff STR-SHAPE holds: NAT-SHAPE; Char : Sort 1;
+;;         Char.ofNat : Nat → Char; String.ofList : List.{0} Char → String;
+;;         List.nil.{u} : Π (α : Sort (u+1)), List.{u} α; List.cons.{u} :
+;;         Π (α : Sort (u+1)), α → List.{u} α → List.{u} α (syntactically,
+;;         u the constant's own parameter).  Then the expansion of every
+;;         string literal has the type String by T-CONST and T-APP.
+;;   rule: STR-SHAPE
+;;   uses: nat-shape?, typed-constant?, list-ctor-shape?, list-of, nm2
+(define-memo (str-shape? env)
+  (let char (Const (Str (Anon) "Char") (Nil))
+    (and (nat-shape? env)
+         (and (typed-constant? env (Str (Anon) "Char") (type-1) (False))
+              (and (typed-constant? env (nm2 "Char" "ofNat") (Pi (nat-type) char) (False))
+                   (and (typed-constant? env (nm2 "String" "ofList")
+                                         (Pi (list-of (Zero) char) (Const (Str (Anon) "String") (Nil)))
+                                         (False))
+                        (and (list-ctor-shape? env (nm2 "List" "nil")
+                                               (lambda (u) (Pi (Sort (Succ u)) (list-of u (BVar 0)))))
+                             (list-ctor-shape? env (nm2 "List" "cons")
+                                               (lambda (u) (Pi (Sort (Succ u))
+                                                               (Pi (BVar 0)
+                                                                   (Pi (list-of u (BVar 1))
+                                                                       (list-of u (BVar 2))))))))))))))
+
+;; CONTRACT  list-ctor-shape?
+;;   pre:  env an environment; mk a closure from a level to an expression
+;;   post: (True) iff name is a constant of env with exactly one universe
+;;         parameter u and the type (mk (Param u))
+;;   rule: STR-SHAPE
+;;   uses: env-lookup, constant-uparams, constant-type
+(define (list-ctor-shape? env name mk)
+  (match (env-lookup env name)
+    ((Some c) (match (constant-uparams c)
+                ((Cons u rest) (and (equal rest (Nil)) (equal (constant-type c) (call mk (Param u)))))
+                ((Nil) (False))))
+    ((None) (False))))
+
+; ------------------------------------------------------------------
+; Expansion (C-NATLIT, C-STRLIT)
+
+;; CONTRACT  nat-lit-expand
+;;   pre:  env an environment; n ≥ 0
+;;   post: (Some e) with natLit n ≡ e by C-NATLIT, one step: Nat.zero for
+;;         n = 0, else Nat.succ (natLit (n-1)); (None) if NAT-SHAPE does
+;;         not hold
+;;   rule: C-NATLIT
+;;   uses: nat-shape?, nat-zero, nat-succ
+(define (nat-lit-expand env n)
+  (cond ((not (nat-shape? env)) (None))
+        ((= n 0) (Some (nat-zero)))
+        (else (Some (nat-succ (NatLit (- n 1)))))))
+
+;; CONTRACT  str-lit-expand
+;;   pre:  env an environment; cs a list of code points
+;;   post: (Some e) with e the expansion of strLit cs (C-STRLIT); (None) if
+;;         STR-SHAPE does not hold
+;;   rule: C-STRLIT
+;;   uses: str-shape?, char-list, nm2
+(define (str-lit-expand env cs)
+  (if (str-shape? env)
+      (Some (App (Const (nm2 "String" "ofList") (Nil)) (char-list cs)))
+      (None)))
+
+;; CONTRACT  char-list
+;;   pre:  cs a list of code points
+;;   post: List.cons.{0} Char (Char.ofNat (natLit c₁)) (… (List.nil.{0}
+;;         Char)) for cs = (c₁ … cₖ)
+;;   rule: C-STRLIT
+;;   uses: nm2
+(define (char-list cs)
+  (let char (Const (Str (Anon) "Char") (Nil))
+    (match cs
+      ((Nil) (App (Const (nm2 "List" "nil") (list (Zero))) char))
+      ((Cons c rest)
+       (App (App (App (Const (nm2 "List" "cons") (list (Zero))) char)
+                 (App (Const (nm2 "Char" "ofNat") (Nil)) (NatLit c)))
+            (char-list rest))))))
+
+;; CONTRACT  whnf-nat-value
+;;   pre:  e well typed in s
+;;   post: (Some n) if whnf e is natLit n, or Nat.zero (n = 0); else (None)
+;;   rule: R-NATOP, C-NATLIT (premise whnf(a) = natLit n or Nat.zero)
+;;   uses: whnf, nm2
+(define (whnf-nat-value s e)
+  (match (whnf s e)
+    ((NatLit n) (Some n))
+    ((Const c ls) (if (equal c (nm2 "Nat" "zero")) (Some 0) (None)))
+    (_ (None))))
+
+; ------------------------------------------------------------------
+; Dependencies (axiom and extension tracking, SPEC §4.8, §9.5)
+
+;; CONTRACT  expr-dependencies
+;;   pre:  e an expression; acc strictly increasing (ENC-7)
+;;   post: acc united with the constants of e and the constants that the
+;;         literals of e abbreviate: Nat, Nat.zero, Nat.succ for any
+;;         literal; also Char, Char.ofNat, List.nil, List.cons and
+;;         String.ofList for a string literal
+;;   rule: T-NATLIT, T-STRLIT (the expansion counts for axiom tracking,
+;;         SPEC §9.5)
+;;   uses: name-union, constants-of, literal-kinds, literal-constants
+(define (expr-dependencies e acc)
+  (name-union (constants-of e) (name-union (literal-constants (literal-kinds e)) acc)))
+
+;; CONTRACT  literal-constants
+;;   pre:  k 0 (no literal), 1 (only Nat literals) or 2 (a string literal)
+;;   post: the strictly increasing list of the constants that these
+;;         literals abbreviate
+;;   rule: T-NATLIT, T-STRLIT
+;;   uses: name-insert, nm2, nat-name
+(define (literal-constants k)
+  (let nats (list (nat-name) (nm2 "Nat" "zero") (nm2 "Nat" "succ"))
+    (cond ((= k 0) (Nil))
+          ((= k 1) (names-sorted nats))
+          (else (names-sorted (append nats (list (Str (Anon) "Char") (nm2 "Char" "ofNat")
+                                                (nm2 "List" "nil") (nm2 "List" "cons")
+                                                (nm2 "String" "ofList"))))))))
+
+;; CONTRACT  names-sorted
+;;   pre:  xs a list of names
+;;   post: the strictly increasing list of the elements of xs (ENC-7)
+;;   rule: none (helper)
+;;   uses: name-insert
+(define (names-sorted xs)
+  (match xs ((Nil) (Nil)) ((Cons x rest) (name-insert x (names-sorted rest)))))
+
+;; CONTRACT  literal-kinds
+;;   pre:  e an expression
+;;   post: 2 if e contains a string literal, else 1 if it contains a Nat
+;;         literal, else 0
+;;   rule: T-NATLIT, T-STRLIT
+;;   uses: int-max
+(define-memo (literal-kinds e)
+  (match e
+    ((NatLit n) 1)
+    ((StrLit cs) 2)
+    ((App f a) (int-max (literal-kinds f) (literal-kinds a)))
+    ((Lam d b) (int-max (literal-kinds d) (literal-kinds b)))
+    ((Pi d b) (int-max (literal-kinds d) (literal-kinds b)))
+    ((Let t v b) (int-max (literal-kinds t) (int-max (literal-kinds v) (literal-kinds b))))
+    ((Proj sn i x) (literal-kinds x))
+    (_ 0)))
+
+; ------------------------------------------------------------------
+; Conversion (C-NATLIT, C-STRLIT)
+
+;; CONTRACT  literal-defeq
+;;   pre:  a, b well typed in s and in whnf; a or b is a literal
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b.  Two literals of the same kind:
+;;         (True) iff their values are equal.  A Nat literal against another
+;;         whnf: nat-lit-vs.  A string literal against another term: its
+;;         expansion, compared again (no rule folds an expansion back, so
+;;         this does not loop).  This answer is final: the caller tries no
+;;         other rule (SPEC §6.1, literals in step 4).
+;;   rule: C-NATLIT, C-STRLIT
+;;   uses: nat-lit-vs, str-vs
+(define (literal-defeq s a b)
+  (match a
+    ((NatLit m) (match b
+                  ((NatLit n) (= m n))
+                  (_ (nat-lit-vs s m b))))
+    ((StrLit cs) (match b
+                   ((StrLit ds) (equal cs ds))
+                   ((NatLit n) (nat-lit-vs s n a))
+                   (_ (str-vs s cs b (True)))))
+    (_ (match b
+         ((NatLit n) (nat-lit-vs s n a))
+         ((StrLit cs) (str-vs s cs a (False)))))))
+
+;; CONTRACT  str-vs
+;;   pre:  strLit cs and other well typed in s; first a Bool
+;;   post: (True) only if strLit cs ≡ other: the expansion x of the literal
+;;         (C-STRLIT) is definitionally equal to other (compared as x ≡
+;;         other if first, else other ≡ x).  (False) if STR-SHAPE fails.
+;;   rule: C-STRLIT
+;;   uses: str-lit-expand, defeq, scope-env
+(define (str-vs s cs other first)
+  (match (str-lit-expand (scope-env s) cs)
+    ((Some x) (if first (defeq s x other) (defeq s other x)))
+    ((None) (False))))
+
+;; CONTRACT  nat-lit-vs
+;;   pre:  other well typed in s, in whnf, not a literal; n ≥ 0
+;;   post: (True) only if natLit n ≡ other: NAT-SHAPE holds and other is
+;;         Nat.zero (n = 0), or other is Nat.succ x and natLit (n-1) ≡ x.
+;;         Any other whnf gives (False): a whnf of type Nat that is not a
+;;         constructor application is not a numeral (Nat is not a
+;;         structure and not a proposition).  The comparison does not build
+;;         Nat.succ (natLit (n-1)): the succ folding would turn it back.
+;;   rule: C-NATLIT
+;;   uses: nat-shape?, app-head, app-args, defeq, scope-env, nm2
+(define (nat-lit-vs s n other)
+  (and (nat-shape? (scope-env s))
+       (match (app-head other)
+         ((Const c ls)
+          (and (equal ls (Nil))
+               (let args (app-args other)
+                 (if (= n 0)
+                     (and (equal c (nm2 "Nat" "zero")) (equal args (Nil)))
+                     (and (equal c (nm2 "Nat" "succ"))
+                          (match args
+                            ((Cons x rest) (and (equal rest (Nil)) (defeq s (NatLit (- n 1)) x)))
+                            ((Nil) (False))))))))
+         (_ (False)))))
+
+; ------------------------------------------------------------------
+; R-NATOP and the succ folding of C-NATLIT
+
+;; CONTRACT  nat-step
+;;   pre:  e well typed in s and in whnf-core
+;;   post: (Some e') with e ~> e' by the succ folding of C-NATLIT
+;;         (Nat.succ a ~> natLit (n+1) when whnf a is natLit n or Nat.zero)
+;;         or by R-NATOP; else (None).  May abort (Unsupported) (size
+;;         guard) or (NeedExtension) (an unvalidated operation in the mode
+;;         NatAssume whose ID is not allowed).
+;;   rule: C-NATLIT, R-NATOP
+;;   uses: app-head, app-args, succ-step, natop-of, natop-step, env-mode,
+;;         scope-env, nm2
+(define (nat-step s e)
+  (match (app-head e)
+    ((Const c ls)
+     (if (equal c (nm2 "Nat" "succ"))
+         (succ-step s ls (app-args e))
+         (match (env-mode (scope-env s))
+           ((NatOff) (None))
+           (_ (match (natop-of c)
+                ((Some op) (natop-step s op c ls (app-args e)))
+                ((None) (None)))))))
+    (_ (None))))
+
+;; CONTRACT  succ-step
+;;   pre:  Nat.succ.{ls} applied to args is well typed in s
+;;   post: (Some (natLit (n+1))) if ls is empty, there is exactly one
+;;         argument a, NAT-SHAPE holds and whnf a is natLit n or Nat.zero;
+;;         else (None)
+;;   rule: C-NATLIT (the inverse of the expansion)
+;;   uses: nat-shape?, whnf-nat-value, scope-env
+(define (succ-step s ls args)
+  (match args
+    ((Cons a rest)
+     (if (and (equal ls (Nil)) (and (equal rest (Nil)) (nat-shape? (scope-env s))))
+         (match (whnf-nat-value s a)
+           ((Some n) (Some (NatLit (+ n 1))))
+           ((None) (None)))
+         (None)))
+    ((Nil) (None))))
+
+;; CONTRACT  natop-step
+;;   pre:  c.{ls} args well typed in s; op the operation of the name c
+;;   post: (Some r) with c.{ls} args ~> r by R-NATOP: exactly two
+;;         arguments; ls empty; c validated (NATOP-VALID) or the mode is
+;;         NatAssume; c is a definition of the exact type Nat → Nat → Nat
+;;         (→ Bool for beq, ble) with no universe parameters; NAT-SHAPE
+;;         (and BOOL-SHAPE); whnf of both arguments is a literal or
+;;         Nat.zero; the size guard holds; for an unvalidated c, (Ext c) is
+;;         in the allowed list.  Else (None), or an abort: (Unsupported)
+;;         if the guard fails, (NeedExtension) with payload (Ext c) if the
+;;         ID is not allowed.
+;;   rule: R-NATOP
+;;   uses: env-lookup, constant-validated?, env-mode, scope-env,
+;;         typed-constant?, natop-type, nat-shape?, bool-shape?,
+;;         natop-bool?, whnf-nat-value, natop-guard?, member?,
+;;         natop-compute
+(define (natop-step s op c ls args)
+  (let env (scope-env s)
+    (match (env-lookup env c)
+      ((None) (None))
+      ((Some info)
+       (let* ((validated (constant-validated? info))
+              (allowed (match (env-mode env) ((NatAssume xs) (Some xs)) (_ (None)))))
+         (if (and (= (length args) 2)
+                  (and (equal ls (Nil))
+                       (and (or validated (match allowed ((Some xs) (True)) ((None) (False))))
+                            (and (typed-constant? env c (natop-type op) (True))
+                                 (and (nat-shape? env)
+                                      (or (not (natop-bool? op)) (bool-shape? env)))))))
+             (match (whnf-nat-value s (nth args 0))
+               ((None) (None))
+               ((Some a)
+                (match (whnf-nat-value s (nth args 1))
+                  ((None) (None))
+                  ((Some b)
+                   (cond
+                     ((not (natop-guard? op a b))
+                      (abort (Unsupported) "R-NATOP: the operands exceed the size guard"))
+                     ((and (not validated)
+                           (match allowed ((Some xs) (not (member? (Ext c) xs))) ((None) (True))))
+                      (abort (NeedExtension) (Ext c)))
+                     (else (Some (natop-compute op a b))))))))
+             (None)))))))
+
+;; CONTRACT  natop-of
+;;   pre:  c a name
+;;   post: (Some op) if c is one of the 14 accelerated operations of Lean
+;;         v4.36.0 (Nat.add … Nat.pow); else (None).  Nat.log2, Nat.pred and
+;;         every other name are not accelerated.
+;;   rule: R-NATOP (the list of operations)
+;;   uses: natop-lookup, nat-name
+(define (natop-of c)
+  (match c
+    ((Str p cs) (if (equal p (Str (Anon) "Nat")) (natop-lookup cs) (None)))
+    (_ (None))))
+
+;; CONTRACT  natop-lookup
+;;   pre:  cs a list of code points
+;;   post: (Some op) for the operation named Nat.cs, else (None)
+;;   rule: R-NATOP
+;;   uses: none
+(define (natop-lookup cs)
+  (cond ((equal cs "add") (Some (OpAdd)))
+        ((equal cs "sub") (Some (OpSub)))
+        ((equal cs "mul") (Some (OpMul)))
+        ((equal cs "div") (Some (OpDiv)))
+        ((equal cs "mod") (Some (OpMod)))
+        ((equal cs "gcd") (Some (OpGcd)))
+        ((equal cs "beq") (Some (OpBeq)))
+        ((equal cs "ble") (Some (OpBle)))
+        ((equal cs "land") (Some (OpLand)))
+        ((equal cs "lor") (Some (OpLor)))
+        ((equal cs "xor") (Some (OpXor)))
+        ((equal cs "shiftLeft") (Some (OpShiftLeft)))
+        ((equal cs "shiftRight") (Some (OpShiftRight)))
+        ((equal cs "pow") (Some (OpPow)))
+        (else (None))))
+
+;; CONTRACT  natop-bool?
+;;   pre:  op a NatOp
+;;   post: (True) iff the result of op is a Bool (beq, ble)
+;;   rule: R-NATOP
+;;   uses: none
+(define (natop-bool? op)
+  (match op ((OpBeq) (True)) ((OpBle) (True)) (_ (False))))
+
+;; CONTRACT  natop-type
+;;   pre:  op a NatOp
+;;   post: Nat → Nat → Nat, or Nat → Nat → Bool for beq and ble
+;;   rule: R-NATOP (the reduct has the type of the redex), NATOP-VALID
+;;   uses: nat-type, natop-bool?
+(define (natop-type op)
+  (Pi (nat-type) (Pi (nat-type) (if (natop-bool? op) (Const (Str (Anon) "Bool") (Nil)) (nat-type)))))
+
+;; CONTRACT  natop-compute
+;;   pre:  a, b ≥ 0; the size guard holds
+;;   post: natLit (op(a, b)), or Bool.true / Bool.false for beq and ble,
+;;         with Lean's conventions: sub truncates at 0, a / 0 = 0, a % 0 = a
+;;   rule: R-NATOP (the function of each operation)
+;;   uses: bool-value, nat-gcd, bitwise, nat-pow, bit-length, int<=
+(define (natop-compute op a b)
+  (match op
+    ((OpBeq) (bool-value (= a b)))
+    ((OpBle) (bool-value (int<= a b)))
+    (_ (NatLit (match op
+                 ((OpAdd) (+ a b))
+                 ((OpSub) (if (< a b) 0 (- a b)))
+                 ((OpMul) (* a b))
+                 ((OpDiv) (if (= b 0) 0 (div a b)))
+                 ((OpMod) (if (= b 0) a (mod a b)))
+                 ((OpGcd) (nat-gcd a b))
+                 ((OpLand) (bitwise op a b))
+                 ((OpLor) (bitwise op a b))
+                 ((OpXor) (bitwise op a b))
+                 ((OpShiftLeft) (if (= a 0) 0 (* a (nat-pow 2 b))))
+                 ((OpShiftRight) (if (int<= (bit-length a) b) 0 (div a (nat-pow 2 b))))
+                 ((OpPow) (nat-pow a b)))))))
+
+; ------------------------------------------------------------------
+; Arithmetic from the primitives (calculus.md §3)
+
+;; CONTRACT  max-bits
+;;   pre:  none
+;;   post: B = 2^22, the size bound of R-NATOP in bits
+;;   rule: R-NATOP (size guard)
+;;   uses: none
+(define (max-bits) 4194304)
+
+;; CONTRACT  natop-guard?
+;;   pre:  a, b ≥ 0
+;;   post: (True) iff the size guard of SPEC §5.3 holds: add, sub, div,
+;;         mod, gcd, beq, ble, land, lor, xor: both operands have at most B
+;;         bits; mul: the sum of the lengths is at most B; pow: a ≤ 1, or
+;;         b = 0, or len(a) · b ≤ B; shiftLeft: a = 0, or len(a) + b ≤ B;
+;;         shiftRight: len(a) ≤ B
+;;   rule: R-NATOP (size guard; calculus.md §3 kernel obligation)
+;;   uses: bit-length, max-bits, int<=
+(define (natop-guard? op a b)
+  (match op
+    ((OpMul) (int<= (+ (bit-length a) (bit-length b)) (max-bits)))
+    ((OpPow) (or (int<= a 1) (or (= b 0) (int<= (* (bit-length a) b) (max-bits)))))
+    ((OpShiftLeft) (or (= a 0) (int<= (+ (bit-length a) b) (max-bits))))
+    ((OpShiftRight) (int<= (bit-length a) (max-bits)))
+    (_ (and (int<= (bit-length a) (max-bits)) (int<= (bit-length b) (max-bits))))))
+
+;; CONTRACT  bit-length
+;;   pre:  a ≥ 0
+;;   post: the number of bits of a: the least L with a < 2^L (0 for a = 0)
+;;   rule: R-NATOP (size guard)
+;;   uses: square-powers, bit-length-down
+;; Cost: about 2 log2(L) multiplications and divisions, never L steps.
+(define (bit-length a)
+  (if (< a 1) 0 (bit-length-down a (square-powers a 1 2 (Nil)) 0)))
+
+;; CONTRACT  square-powers
+;;   pre:  a ≥ 1; pk = 2^k, k a power of 2; acc the pairs for the smaller k
+;;   post: the list (MkPair k_j 2^k_j) for k_j = 2^j, j = J-1 … 0 (the
+;;         largest first), where J is the least number with a < 2^(2^J)
+;;   rule: R-NATOP (size guard)
+;;   uses: none
+(define (square-powers a k pk acc)
+  (if (< a pk) acc (square-powers a (* 2 k) (* pk pk) (Cons (MkPair k pk) acc))))
+
+;; CONTRACT  bit-length-down
+;;   pre:  1 ≤ x < 2^(2k) for the first pair (k, 2^k) of pows (or x = 1 if
+;;         pows is empty); pows from square-powers
+;;   post: acc + the number of bits of x
+;;   rule: R-NATOP (size guard)
+;;   uses: none
+;; Binary search: each pair halves the range of the exponent.
+(define (bit-length-down x pows acc)
+  (match pows
+    ((Nil) (+ acc 1))
+    ((Cons pr rest)
+     (match pr
+       ((MkPair k pk) (if (< x pk)
+                          (bit-length-down x rest acc)
+                          (bit-length-down (div x pk) rest (+ acc k))))))))
+
+;; CONTRACT  nat-pow
+;;   pre:  a, b ≥ 0
+;;   post: a^b (0^0 = 1)
+;;   rule: R-NATOP (pow, shiftLeft, shiftRight)
+;;   uses: none
+;; Square and multiply: log2(b) steps.
+(define (nat-pow a b)
+  (if (= b 0)
+      1
+      (let h (nat-pow a (div b 2))
+        (if (= (mod b 2) 0) (* h h) (* a (* h h))))))
+
+;; CONTRACT  nat-gcd
+;;   pre:  a, b ≥ 0
+;;   post: the greatest common divisor of a and b (gcd a 0 = a)
+;;   rule: R-NATOP (gcd)
+;;   uses: none
+(define (nat-gcd a b) (if (= b 0) a (nat-gcd b (mod a b))))
+
+;; CONTRACT  bitwise
+;;   pre:  op one of OpLand, OpLor, OpXor; a, b ≥ 0
+;;   post: the bitwise and, or, or exclusive or of a and b
+;;   rule: R-NATOP (land, lor, xor)
+;;   uses: bitwise-split, square-powers, int-max
+(define (bitwise op a b)
+  (let m (int-max a b)
+    (if (< m 1) 0 (bitwise-split op a b (square-powers m 1 2 (Nil))))))
+
+;; CONTRACT  bitwise-split
+;;   pre:  x, y < 2^(2k) for the first pair (k, 2^k) of pows, or x, y < 2
+;;         if pows is empty
+;;   post: the bitwise op of x and y
+;;   rule: R-NATOP (land, lor, xor)
+;;   uses: bit-op
+;; Divide and conquer on the high and low halves of the bits, so the cost
+;; grows with the number of bits times its logarithm, not bit by bit with
+;; a division of the whole number at each bit.
+(define (bitwise-split op x y pows)
+  (if (and (= x 0) (= y 0))
+      0
+      (match pows
+        ((Nil) (bit-op op x y))
+        ((Cons pr rest)
+         (match pr
+           ((MkPair k pk) (+ (* pk (bitwise-split op (div x pk) (div y pk) rest))
+                             (bitwise-split op (mod x pk) (mod y pk) rest))))))))
+
+;; CONTRACT  bit-op
+;;   pre:  x, y in {0, 1}
+;;   post: x and y, x or y, or x xor y
+;;   rule: R-NATOP (land, lor, xor)
+;;   uses: none
+(define (bit-op op x y)
+  (match op
+    ((OpLand) (* x y))
+    ((OpLor) (- (+ x y) (* x y)))
+    ((OpXor) (mod (+ x y) 2))))
+
+; ------------------------------------------------------------------
+; NATOP-VALID: validation of an operation by its defining equations
+
+;; CONTRACT  natop-valid?
+;;   pre:  env an environment; c the checked constant of a new definition
+;;         (not in env, every check passed)
+;;   post: (True) only if c is Nat.add, Nat.sub, Nat.mul, Nat.pow,
+;;         Nat.shiftLeft, Nat.beq or Nat.ble, NAT-SHAPE (and BOOL-SHAPE)
+;;         hold, c has the exact type of R-NATOP, the operations that the
+;;         equations use are validated in env, and each defining equation
+;;         of SPEC §7.3 holds by the core rules: in env plus c, with the
+;;         mode (NatOff), for fresh variables x, y : Nat.  Then R-NATOP on
+;;         c agrees with the core rules on all literals (O-LIT-2).
+;;   rule: NATOP-VALID
+;;   uses: natop-of, env-insert, env-with-mode, constant-name,
+;;         natop-equations, natop-needs, push-locals, empty-context,
+;;         nat-shape?, typed-constant?, natop-type, bool-shape?, natop-bool?,
+;;         validated-ops?, equations-hold?, nat-type
+(define (natop-valid? env c)
+  (match (natop-of (constant-name c))
+    ((None) (False))
+    ((Some op)
+     (let* ((name (constant-name c))
+            (env0 (env-insert (env-with-mode env (NatOff)) name c))
+            (s (push-locals (Scope env0 (Nil) (empty-context)) (list (nat-type) (nat-type)))))
+       (match (natop-equations op name (FVar 0) (FVar 1))
+         ((None) (False))
+         ((Some eqs)
+          (and (nat-shape? env0)
+               (and (typed-constant? env0 name (natop-type op) (True))
+                    (and (or (not (natop-bool? op)) (bool-shape? env0))
+                         (and (validated-ops? env0 (natop-needs op))
+                              (equations-hold? s eqs)))))))))))
+
+;; CONTRACT  validated-ops?
+;;   pre:  env an environment; names a list of names
+;;   post: (True) iff each name is a constant of env that passed NATOP-VALID;
+;;         for Nat.pred (needed by sub): a definition of type Nat → Nat
+;;   rule: NATOP-VALID (an equation that uses an operation needs it
+;;         validated first)
+;;   uses: env-lookup, constant-validated?, typed-constant?, nat-type, nm2
+(define (validated-ops? env names)
+  (all? (lambda (n)
+          (if (equal n (nm2 "Nat" "pred"))
+              (typed-constant? env n (Pi (nat-type) (nat-type)) (True))
+              (match (env-lookup env n)
+                ((Some c) (constant-validated? c))
+                ((None) (False)))))
+        names))
+
+;; CONTRACT  equations-hold?
+;;   pre:  s the scope of the validation; eqs a list of (MkPair lhs rhs),
+;;         well typed in s
+;;   post: (True) only if s ⊢ lhs ≡ rhs for every pair
+;;   rule: NATOP-VALID
+;;   uses: defeq
+(define (equations-hold? s eqs)
+  (all? (lambda (pr) (match pr ((MkPair l r) (defeq s l r)))) eqs))
+
+;; CONTRACT  natop-needs
+;;   pre:  op a NatOp
+;;   post: the names that must be validated (Nat.pred: well typed) before
+;;         the equations of op are checked
+;;   rule: NATOP-VALID
+;;   uses: nm2
+(define (natop-needs op)
+  (match op
+    ((OpSub) (list (nm2 "Nat" "pred")))
+    ((OpMul) (list (nm2 "Nat" "add")))
+    ((OpPow) (list (nm2 "Nat" "mul")))
+    ((OpShiftLeft) (list (nm2 "Nat" "mul")))
+    (_ (Nil))))
+
+;; CONTRACT  natop-equations
+;;   pre:  op a NatOp; name its constant; x, y the fresh variables
+;;   post: (Some eqs) with the defining equations of SPEC §7.3 for add,
+;;         sub, mul, pow, shiftLeft, beq and ble, as pairs (MkPair lhs rhs);
+;;         (None) for the operations that are not validated (div, mod,
+;;         gcd, land, lor, xor, shiftRight)
+;;   rule: NATOP-VALID
+;;   uses: nat-zero, nat-succ, bool-value, nm2
+(define (natop-equations op name x y)
+  (let* ((f (lambda (a b) (App (App (Const name (Nil)) a) b)))
+         (g (lambda (s a b) (App (App (Const (nm2 "Nat" s) (Nil)) a) b)))
+         (pred (lambda (a) (App (Const (nm2 "Nat" "pred") (Nil)) a)))
+         (z (nat-zero))
+         (sy (nat-succ y))
+         (sx (nat-succ x)))
+    (match op
+      ((OpAdd) (Some (list (MkPair (call f x z) x)
+                           (MkPair (call f x sy) (nat-succ (call f x y))))))
+      ((OpSub) (Some (list (MkPair (call pred z) z)
+                           (MkPair (call pred sx) x)
+                           (MkPair (call f x z) x)
+                           (MkPair (call f x sy) (call pred (call f x y))))))
+      ((OpMul) (Some (list (MkPair (call f x z) z)
+                           (MkPair (call f x sy) (call g "add" (call f x y) x)))))
+      ((OpPow) (Some (list (MkPair (call f x z) (nat-succ z))
+                           (MkPair (call f x sy) (call g "mul" (call f x y) x)))))
+      ((OpShiftLeft) (Some (list (MkPair (call f x z) x)
+                                 (MkPair (call f x sy)
+                                         (call f (call g "mul" (nat-succ (nat-succ z)) x) y)))))
+      ((OpBeq) (Some (list (MkPair (call f z z) (bool-value (True)))
+                           (MkPair (call f z sy) (bool-value (False)))
+                           (MkPair (call f sx z) (bool-value (False)))
+                           (MkPair (call f sx sy) (call f x y)))))
+      ((OpBle) (Some (list (MkPair (call f z z) (bool-value (True)))
+                           (MkPair (call f z sy) (bool-value (True)))
+                           (MkPair (call f sx z) (bool-value (False)))
+                           (MkPair (call f sx sy) (call f x y)))))
+      (_ (None)))))
+
+;; CONTRACT  allowed-assumptions
+;;   pre:  env an environment; acc strictly increasing (ENC-7)
+;;   post: acc plus every extension ID of the allowed list of the mode
+;;         (NatAssume allowed); acc for the other modes.  A check in the
+;;         mode NatAssume used at most these IDs, so the constant records
+;;         all of them (SPEC §9.5).
+;;   rule: R-NATOP (extension IDs are recorded as assumptions, SPEC §9.5)
+;;   uses: env-mode, name-insert
+(define (allowed-assumptions env acc)
+  (match (env-mode env)
+    ((NatAssume xs) (insert-all xs acc))
+    (_ acc)))
+
+;; CONTRACT  insert-all
+;;   pre:  xs a list of names or extension IDs; acc strictly increasing
+;;   post: the strictly increasing list of the elements of xs and acc
+;;   rule: none (helper, ENC-7)
+;;   uses: name-insert
+(define (insert-all xs acc)
+  (match xs ((Nil) acc) ((Cons x rest) (insert-all rest (name-insert x acc)))))

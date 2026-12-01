@@ -149,3 +149,20 @@ the contiguous block of ';;' comment lines just above it."
             (check (search tag docs) "~A: rule tag ~A is not defined in the documents"
                    (file-namestring f) tag)))))
     (check (> tags 40) "only ~D rule tags found" tags)))
+
+(deftest tcb-kc-reference-interpreter-size ()
+  ;; calculus.md §7: each reference interpreter has at most 460 lines,
+  ;; comments included, and its strategy part (S-1, S-2) has at most 50
+  ;; lines between its start and end marker lines.  The header of each
+  ;; file states the measured counts; they must be correct.
+  (dolist (f '("kc/ref/interp.lisp" "kc/ref/interp.py"))
+    (let* ((lines (file-lines (asdf:system-relative-pathname "lean4lisp" f)))
+           (start (position-if (lambda (l) (search "Strategies S-1 and S-2 (documented in the header): start" l))
+                               lines))
+           (end (position-if (lambda (l) (search "Strategies S-1 and S-2: end" l)) lines))
+           (strategy (and start end (- end start 1)))
+           (claim (format nil "this file has ~D lines; part (g) has ~D lines" (length lines) strategy)))
+      (check (<= (length lines) 460) "~A has ~D lines (at most 460)" f (length lines))
+      (check (and strategy (<= 0 strategy 50)) "~A: strategy part has ~A lines (at most 50)" f strategy)
+      (check (some (lambda (l) (search claim l)) lines)
+             "~A: the header does not say ~S" f claim))))

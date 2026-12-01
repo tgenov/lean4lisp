@@ -45,13 +45,19 @@
 ;;;;   :kc      the KC kernel compiled to CL by kc/compile.lisp (not trusted)
 ;;;;   :kc-ref  the KC kernel on the reference interpreter kc/ref/interp.lisp
 ;;;; A KC run returns (:value (Ok env')) or (:abort tag payload).  This file
-;;;; does not interpret the tag: verdict.lisp maps it (calculus.md §5).
+;;;; does not interpret the tag: verdict.lisp maps it (calculus.md §5).  The
+;;;; one exception is (NeedExtension) in the mode assume: the session runs
+;;;; the check again with the extension ID allowed (see "Sessions").
+;;;;   MODE    *NAT-EXTENSION* :validated :assume :off -> (NatValidated)
+;;;;           (NatAssume allowed) (NatOff), the second field of (Env tree
+;;;;           mode).  ASSUMPTIONS of a constant: CL names, and (Ext op) ->
+;;;;           the extension ID "ext:<op>".
 
 (in-package #:lean4lisp)
 
 (defparameter *kc-kernel-files*
   '("level" "name" "expr" "subst" "context" "env" "reduce" "defeq" "infer" "decl"
-    "inductive" "quot")
+    "literal" "inductive" "nested" "quot")
   "The KC kernel, kernel/<name>.kc.  This is the only list of kernel files.")
 
 (defparameter *kc-fuel-per-cl-tick* 100
@@ -288,10 +294,22 @@ anything else in the printed form of calculus.md §11, cut to 300 characters."
 
 ;;; ------------------------------------------------------------------
 ;;; Sessions: one KC environment threaded through one input
+;;;
+;;; The KC environment is (Env tree mode) (kernel/encoding.md §5).  The
+;;; session keeps the tree.  Before each declaration it builds the
+;;; environment with the mode of *NAT-EXTENSION*: (NatValidated), (NatOff),
+;;; or (NatAssume allowed).  In the mode assume, the kernel aborts with
+;;; (NeedExtension) and payload (Ext op) when R-NATOP needs an unvalidated
+;;; operation whose ID is not in allowed.  The session then runs the check
+;;; again with the ID added (at most once per operation).  Each run is
+;;; deterministic and identical to the previous one up to the abort, so the
+;;; final allowed list is the set of IDs that the check uses.  The kernel
+;;; records allowed in the assumption set of the new constants, so the
+;;; report does not depend on this loop for soundness.
 
 (defstruct (kc-session (:constructor %make-kc-session (engine)))
   (engine :kc :type (member :kc :kc-ref) :read-only t)
-  (env (kc-value "Leaf"))
+  (tree (kc-value "Leaf"))
   (memo (make-hash-table :test 'eq) :read-only t))
 
 (defun make-kc-session (engine)
@@ -299,26 +317,64 @@ anything else in the printed form of calculus.md §11, cut to 300 characters."
   (if (eq engine :kc) (kc-compiled-program) (kc-reference-program))
   (%make-kc-session engine))
 
-(defun kc-run-check-declaration (session decl-value fuel)
+(defun kc-mode-value (allowed)
+  "The KC value of the trust mode *NAT-EXTENSION*.  ALLOWED: the extension
+IDs (KC values (Ext op)) that the mode assume may use."
+  (ecase *nat-extension*
+    (:validated (kc-value "NatValidated"))
+    (:off (kc-value "NatOff"))
+    (:assume (kc-value "NatAssume" (lean4lisp.kc:kc-list allowed)))))
+
+(defun kc-session-env (session &optional allowed)
+  "The KC environment of SESSION with the current trust mode."
+  (kc-value "Env" (kc-session-tree session) (kc-mode-value allowed)))
+
+(defun kc-run-check-declaration (session env decl-value fuel)
   "Run (check-declaration env decl) on the session's engine."
-  (let ((args (list (kc-session-env session) decl-value)))
+  (let ((args (list env decl-value)))
     (if (eq (kc-session-engine session) :kc)
         (lean4lisp.kc:kc-compiled-run (kc-compiled-program) "check-declaration" args :fuel fuel)
         (lean4lisp.kc:kc-run (kc-reference-program) "check-declaration" args :fuel fuel))))
 
+(defun kc-run-with-extensions (session decl-value fuel)
+  "Run the check; in the mode assume, run it again for each (NeedExtension)
+abort with a new ID (see the section header)."
+  (loop with allowed = '()
+        for r = (kc-run-check-declaration session (kc-session-env session allowed) decl-value fuel)
+        do (if (and (eq *nat-extension* :assume)
+                    (eq (first r) :abort)
+                    (equal (kc-ctor-name (second r)) "NeedExtension")
+                    (equal (kc-ctor-name (third r)) "Ext")
+                    (not (member (third r) allowed :test #'lean4lisp.kc::kc-equal)))
+               (push (third r) allowed)
+               (return r))))
+
+(defun kc-decode-assumptions (v)
+  "The axioms (CL names) and the extension IDs (strings \"ext:Nat.div\", ...)
+of the KC assumption list V (kernel/encoding.md §5)."
+  (let ((axioms '()) (extensions '()))
+    (dolist (item (kc-list-items v))
+      (if (equal (kc-ctor-name item) "Ext")
+          (push (concatenate 'string "ext:" (name-to-string (kc-decode-name (svref item 1)))) extensions)
+          (push (kc-decode-name item) axioms)))
+    (values (nreverse axioms) (cl:sort extensions #'string<))))
+
 (defun kc-session-check (session decl fuel)
   "Check DECL (an input item: DECL, INDUCTIVE-DECL or QUOT-DECL) with the KC kernel.  FUEL is in CL units.
-On (Ok env'): store env' in SESSION and return :OK and the axiom set of
-the new constant (a list of CL names).  On an abort: return :ABORT, the
-tag name (a string, for example \"Reject\") and a message.  The verdict
-layer maps the tag (verdict.lisp)."
+On (Ok env'): store the tree of env' in SESSION and return :OK, the axiom
+set of the new constant (a list of CL names) and its extension IDs (a list
+of strings).  On an abort: return :ABORT, the tag name (a string, for
+example \"Reject\") and a message.  The verdict layer maps the tag
+(verdict.lisp)."
   (let* ((kc-fuel (* fuel *kc-fuel-per-cl-tick*))
-         (r (kc-run-check-declaration session (kc-encode-decl decl (kc-session-memo session)) kc-fuel)))
-    (if (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Ok"))
+         (r (kc-run-with-extensions session (kc-encode-decl decl (kc-session-memo session)) kc-fuel)))
+    (if (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Ok")
+             (equal (kc-ctor-name (svref (second r) 1)) "Env"))
         (let* ((env (svref (second r) 1))
                (constant (kc-env-lookup session env (input-name decl))))
-          (setf (kc-session-env session) env)
-          (values :ok (mapcar #'kc-decode-name (kc-list-items (svref constant 8)))))
+          (setf (kc-session-tree session) (svref env 1))
+          (multiple-value-bind (axioms extensions) (kc-decode-assumptions (svref constant 8))
+            (values :ok axioms extensions)))
         (values :abort
                 (if (eq (first r) :abort) (or (kc-ctor-name (second r)) "?") "BadResult")
                 (if (eq (first r) :abort) (kc-payload-message (third r)) "the kernel returned no (Ok env)")))))

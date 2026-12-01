@@ -191,7 +191,7 @@ Try both directions.
 
 ## 9. Nested inductives (I-NESTED)
 
-Status: implemented 2026-12-01 in `src/kernel/nested.lisp` (second delivery). Rules: SPECIFICATION.md §7.7.1. The correctness argument is an [ASSUMPTION] outside the published metatheory (SOUNDNESS.md R-META).
+Status: implemented 2026-12-01 in `kernel/nested.kc` (KC kernel) and `src/kernel/nested.lisp` (CL prototype, second delivery). Rules: SPECIFICATION.md §7.7.1. The correctness argument is an [ASSUMPTION] outside the published metatheory (SOUNDNESS.md R-META).
 
 A field such as `List I` is a *nested occurrence*: a subterm `J.{ls} As idx` of a constructor type where J is an inductive of E and a block type occurs in the parameter arguments `As`. The kernel follows the reference kernel (`elim_nested_inductive`): translate, check, translate back.
 
