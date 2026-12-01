@@ -17,11 +17,18 @@
 ;;;;     --engine E          the kernel: cl (CL kernel, default), kc (KC kernel,
 ;;;;                         compiled), kc-ref (KC kernel on the reference
 ;;;;                         interpreter kc/ref/interp.lisp)
+;;;;     --reader R          the export reader of the engine run (ndjson only):
+;;;;                         cl (src/shell/export.lisp, default) or kc
+;;;;                         (kernel/export.kc on the engine; needs --engine kc
+;;;;                         or kc-ref).  ARCHITECTURE.md ADR-024.
 ;;;;     --certify           after the engine, check every declaration again on
-;;;;                         the KC reference interpreter.  Print CERTIFIED iff
-;;;;                         both runs give the same verdict for every
-;;;;                         declaration; else print each difference and exit 3
-;;;;                         (doc/design/calculus.md §8, item 3)
+;;;;                         the KC reference interpreter; for ndjson, the
+;;;;                         reference run also reads the file again with
+;;;;                         kernel/export.kc on the reference interpreter.
+;;;;                         Print CERTIFIED iff both runs give the same
+;;;;                         verdict for every declaration; else print each
+;;;;                         difference and exit 3 (doc/design/calculus.md §8,
+;;;;                         item 3)
 ;;;;     --quiet             print only the final status
 ;;;;     --no-infer-cache    check without the inference cache (ADR-018); for
 ;;;;                         the transparency comparison on real input
@@ -61,9 +68,21 @@ locale of the process is."
   (let ((n (length path)))
     (and (> n 7) (string= ".ndjson" path :start2 (- n 7)))))
 
+(defun %read-octets (path)
+  "The bytes of PATH (\"-\" means standard input), as a vector of (unsigned-byte 8)."
+  (if (string= path "-")
+      (let ((in (sb-sys:make-fd-stream 0 :input t :element-type '(unsigned-byte 8) :buffering :full))
+            (out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+            (buf (make-array 65536 :element-type '(unsigned-byte 8))))
+        (loop for n = (read-sequence buf in)
+              while (plusp n)
+              do (loop for i below n do (vector-push-extend (aref buf i) out)))
+        (coerce out '(simple-array (unsigned-byte 8) (*))))
+      (lean4lisp.kc:kc-read-octets path)))
+
 (defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify
                              (fuel +default-fuel+) quiet (stream *standard-output*)
-                             (nat-extension :validated))
+                             (nat-extension :validated) (reader :cl))
   "Check PATH (\"-\" means standard input).  Return the exit code.
 FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
 .ndjson selects ndjson, and any other path selects sexp."
@@ -104,17 +123,20 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                  ;; CHECK-INPUT maps malformed input to REJECTED and an
                  ;; unsupported format version to UNKNOWN.  Only other
                  ;; conditions while reading (I/O errors) reach these handlers.
-                 (let ((items (handler-case
-                                  (call-with-input
-                                   (lambda (in)
-                                     (multiple-value-list
-                                      (check-input (lambda () (read-export in))
-                                                   :policy policy :fuel fuel
-                                                   :engine engine :certify certify
-                                                   :nat-extension nat-extension
-                                                   :on-verdict on-verdict))))
-                                (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
-                                (stream-error (c) (give-up :input "cannot read ~A: ~A" path c)))))
+                 ;; The file is read once, as bytes: the engine reader and
+                 ;; the reference reader of --certify read the same bytes.
+                 (let* ((octets (handler-case (%read-octets path)
+                                  (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
+                                  (stream-error (c) (give-up :input "cannot read ~A: ~A" path c))))
+                        (items (multiple-value-list
+                                (check-input (if (eq reader :kc)
+                                                 (lambda () (kc-read-export octets engine))
+                                                 (lambda () (read-export-octets octets)))
+                                             :policy policy :fuel fuel
+                                             :engine engine :certify certify
+                                             :reference-read (lambda () (kc-read-export octets :kc-ref))
+                                             :nat-extension nat-extension
+                                             :on-verdict on-verdict))))
                    (setf report (third items) certified-count (or (fourth items) 0))
                    (first items)))
                 (t (give-up :unsupported "input format ~A is not implemented" format)))))
@@ -145,7 +167,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--certify] [--allow-axioms A,B | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--allow-axioms A,B | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -155,7 +177,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
           ((equal cmd "rules") (print-rules *standard-output*) 0)
           ((equal cmd "check")
            (let ((format nil) (allowed :any) (extensions :any) (fuel +default-fuel+)
-                 (quiet nil) (file nil) (nat-extension :validated) (engine :cl) (certify nil))
+                 (quiet nil) (file nil) (nat-extension :validated) (engine :cl) (certify nil)
+                 (reader :cl))
              (loop while args
                    do (let ((a (pop args)))
                         (cond ((equal a "--format") (setf format (pop args)))
@@ -188,13 +211,21 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                  (setf engine (cond ((equal e "cl") :cl) ((equal e "kc") :kc)
                                                     ((equal e "kc-ref") :kc-ref)
                                                     (t (usage *error-output*) (return-from main 4))))))
+                              ((equal a "--reader")
+                               (let ((r (pop args)))
+                                 (setf reader (cond ((equal r "cl") :cl) ((equal r "kc") :kc)
+                                                    (t (usage *error-output*) (return-from main 4))))))
                               ((and (null file)
                                     (or (string= a "-")
                                         (and (plusp (length a)) (char/= (char a 0) #\-))))
                                (setf file a))
                               (t (usage *error-output*) (return-from main 4)))))
+             ;; The KC reader gives KC values, which only a KC engine checks.
+             (when (and (eq reader :kc) (eq engine :cl))
+               (usage *error-output*)
+               (return-from main 4))
              (if file
-                 (check-file file :format format :fuel fuel :quiet quiet
+                 (check-file file :format format :fuel fuel :quiet quiet :reader reader
                                   :policy (make-axiom-policy :allowed allowed :extensions extensions)
                                   :nat-extension nat-extension :engine engine :certify certify)
                  (progn (usage *error-output*) 4))))

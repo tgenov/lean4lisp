@@ -1,12 +1,14 @@
-;;;; kc-bridge.lisp -- the input translation from the CL reader to the KC
-;;;; kernel, and the two KC engines.
+;;;; kc-bridge.lisp -- the translation of the CL reader's structures (and of
+;;;; the surface reader's) to KC values.
 ;;;;
-;;;; Trust: this file is part of the input translation of the certified path
-;;;; (doc/design/calculus.md §9, item 6).  A bug here can make the KC kernel
-;;;; check a term that is not the term that the reader built.  It cannot make
-;;;; the kernel accept an ill-typed term.  Until the reader is ported to KC
-;;;; (kernel/export.kc), this file, json.lisp and export.lisp are CL
-;;;; dependencies of the trust chain (SOUNDNESS.md).
+;;;; Trust: since ADR-024 this file is NOT part of the certified path.  With
+;;;; --reader kc and in the reference run of --certify, kernel/export.kc
+;;;; builds the KC values from the file (doc/design/calculus.md §9, item 6b).
+;;;; This file serves --reader cl (the default engine run), the sexp surface
+;;;; input and the tests: there the CL reader and this translation are the
+;;;; differential oracle of the KC reader (test/test-kc-reader.lisp).  A bug
+;;;; here can make the KC kernel check a term that is not the term that the
+;;;; CL reader built; it cannot make the kernel accept an ill-typed term.
 ;;;;
 ;;;; Encoding (kernel/encoding.md):
 ;;;;   NAME    anonymous -> (Anon);  STR(p,s) -> (Str p cs), cs = code points
@@ -40,62 +42,8 @@
 ;;;; Sharing: each translated CL node is stored in an EQ table, so a node
 ;;;; that occurs at many positions gives one KC value.  KC values have no
 ;;;; identity (calculus.md §1), so sharing cannot change a result.
-;;;;
-;;;; Engines (lean4lisp check --engine):
-;;;;   :kc      the KC kernel compiled to CL by kc/compile.lisp (not trusted)
-;;;;   :kc-ref  the KC kernel on the reference interpreter kc/ref/interp.lisp
-;;;; A KC run returns (:value (Ok env')) or (:abort tag payload).  This file
-;;;; does not interpret the tag: verdict.lisp maps it (calculus.md §5).  The
-;;;; one exception is (NeedExtension) in the mode assume: the session runs
-;;;; the check again with the extension ID allowed (see "Sessions").
-;;;;   MODE    *NAT-EXTENSION* :validated :assume :off -> (NatValidated)
-;;;;           (NatAssume allowed) (NatOff), the second field of (Env tree
-;;;;           mode).  ASSUMPTIONS of a constant: CL names, and (Ext op) ->
-;;;;           the extension ID "ext:<op>".
 
 (in-package #:lean4lisp)
-
-(defparameter *kc-kernel-files*
-  '("level" "name" "expr" "subst" "context" "env" "reduce" "defeq" "infer" "decl"
-    "literal" "inductive" "nested" "quot")
-  "The KC kernel, kernel/<name>.kc.  This is the only list of kernel files.")
-
-(defparameter *kc-fuel-per-cl-tick* 100
-  "KC fuel counts KC calls (calculus.md §4).  The CL fuel unit of --fuel is
-one kernel step.  A KC run gets this many KC steps per CL unit, so the
-default CL fuel 10^7 gives the default KC fuel 10^9 (C-9).")
-
-(defvar *kc-reference-program* nil "The checked KC kernel program (reference interpreter).")
-(defvar *kc-compiled-program* nil "The compiled KC kernel program.")
-
-(defun kc-kernel-pathnames ()
-  (mapcar (lambda (f) (namestring (asdf:system-relative-pathname
-                                   "lean4lisp" (format nil "kernel/~A.kc" f))))
-          *kc-kernel-files*))
-
-(defun kc-reference-program ()
-  (or *kc-reference-program*
-      (setf *kc-reference-program* (lean4lisp.kc:kc-load-program (kc-kernel-pathnames)))))
-
-(defun kc-compiled-program ()
-  (or *kc-compiled-program*
-      (setf *kc-compiled-program* (lean4lisp.kc:kc-compile-program (kc-kernel-pathnames)))))
-
-(defun kc-prepare-kernel ()
-  "Load and compile the KC kernel now (for example before an image is saved)."
-  (kc-reference-program)
-  (kc-compiled-program)
-  t)
-
-;;; ------------------------------------------------------------------
-;;; Values
-
-(defun kc-value (ctor &rest fields)
-  (coerce (cons (lean4lisp.kc:kc-sym ctor) fields) 'simple-vector))
-
-(defun kc-ctor-name (v)
-  "The constructor name of a constructed KC value, or NIL."
-  (and (simple-vector-p v) (plusp (length v)) (symbol-name (svref v 0))))
 
 (defun kc-codepoints (string) (lean4lisp.kc:kc-list (map 'list #'char-code string)))
 
@@ -266,127 +214,3 @@ control stack (cli.lisp)."
                 (kc-value "Some" (kc-encode-expr (decl-value decl) memo))
                 (kc-value "None"))
             (kc-encode-hint (decl-hint decl))))
-
-;;; ------------------------------------------------------------------
-;;; Decoding results
-
-(defun kc-list-items (v)
-  "The elements of a KC list value."
-  (loop while (equal (kc-ctor-name v) "Cons") collect (svref v 1) do (setf v (svref v 2))))
-
-(defun kc-decode-name (v)
-  (let ((c (kc-ctor-name v)))
-    (cond ((equal c "Anon") (anonymous-name))
-          ((equal c "Str") (name-str (kc-decode-name (svref v 1))
-                                     (map 'string #'code-char (kc-list-items (svref v 2)))))
-          ((equal c "Num") (name-num (kc-decode-name (svref v 1)) (svref v 2)))
-          (t (error "KC result: not a name: ~S" v)))))
-
-(defun kc-payload-message (payload)
-  "A short text for an abort payload: a code point list as a string,
-anything else in the printed form of calculus.md §11, cut to 300 characters."
-  (let ((items (and (member (kc-ctor-name payload) '("Cons" "Nil") :test #'equal)
-                    (kc-list-items payload))))
-    (if (and items (every (lambda (c) (and (integerp c) (< -1 c char-code-limit))) items))
-        (map 'string #'code-char items)
-        (let ((s (with-output-to-string (o) (lean4lisp.kc:kc-print-value payload o))))
-          (if (> (length s) 300) (concatenate 'string (subseq s 0 300) "...") s)))))
-
-;;; ------------------------------------------------------------------
-;;; Sessions: one KC environment threaded through one input
-;;;
-;;; The KC environment is (Env tree mode) (kernel/encoding.md §5).  The
-;;; session keeps the tree.  Before each declaration it builds the
-;;; environment with the mode of *NAT-EXTENSION*: (NatValidated), (NatOff),
-;;; or (NatAssume allowed).  In the mode assume, the kernel aborts with
-;;; (NeedExtension) and payload (Ext op) when R-NATOP needs an unvalidated
-;;; operation whose ID is not in allowed.  The session then runs the check
-;;; again with the ID added (at most once per operation).  Each run is
-;;; deterministic and identical to the previous one up to the abort, so the
-;;; final allowed list is the set of IDs that the check uses.  The kernel
-;;; records allowed in the assumption set of the new constants, so the
-;;; report does not depend on this loop for soundness.
-
-(defstruct (kc-session (:constructor %make-kc-session (engine)))
-  (engine :kc :type (member :kc :kc-ref) :read-only t)
-  (tree (kc-value "Leaf"))
-  (memo (make-hash-table :test 'eq) :read-only t))
-
-(defun make-kc-session (engine)
-  "A new session with the empty KC environment.  ENGINE is :KC or :KC-REF."
-  (if (eq engine :kc) (kc-compiled-program) (kc-reference-program))
-  (%make-kc-session engine))
-
-(defun kc-mode-value (allowed)
-  "The KC value of the trust mode *NAT-EXTENSION*.  ALLOWED: the extension
-IDs (KC values (Ext op)) that the mode assume may use."
-  (ecase *nat-extension*
-    (:validated (kc-value "NatValidated"))
-    (:off (kc-value "NatOff"))
-    (:assume (kc-value "NatAssume" (lean4lisp.kc:kc-list allowed)))))
-
-(defun kc-session-env (session &optional allowed)
-  "The KC environment of SESSION with the current trust mode."
-  (kc-value "Env" (kc-session-tree session) (kc-mode-value allowed)))
-
-(defun kc-run-check-declaration (session env decl-value fuel)
-  "Run (check-declaration env decl) on the session's engine."
-  (let ((args (list env decl-value)))
-    (if (eq (kc-session-engine session) :kc)
-        (lean4lisp.kc:kc-compiled-run (kc-compiled-program) "check-declaration" args :fuel fuel)
-        (lean4lisp.kc:kc-run (kc-reference-program) "check-declaration" args :fuel fuel))))
-
-(defun kc-run-with-extensions (session decl-value fuel)
-  "Run the check; in the mode assume, run it again for each (NeedExtension)
-abort with a new ID (see the section header)."
-  (loop with allowed = '()
-        for r = (kc-run-check-declaration session (kc-session-env session allowed) decl-value fuel)
-        do (if (and (eq *nat-extension* :assume)
-                    (eq (first r) :abort)
-                    (equal (kc-ctor-name (second r)) "NeedExtension")
-                    (equal (kc-ctor-name (third r)) "Ext")
-                    (not (member (third r) allowed :test #'lean4lisp.kc::kc-equal)))
-               (push (third r) allowed)
-               (return r))))
-
-(defun kc-decode-assumptions (v)
-  "The axioms (CL names) and the extension IDs (strings \"ext:Nat.div\", ...)
-of the KC assumption list V (kernel/encoding.md §5)."
-  (let ((axioms '()) (extensions '()))
-    (dolist (item (kc-list-items v))
-      (if (equal (kc-ctor-name item) "Ext")
-          (push (concatenate 'string "ext:" (name-to-string (kc-decode-name (svref item 1)))) extensions)
-          (push (kc-decode-name item) axioms)))
-    (values (nreverse axioms) (cl:sort extensions #'string<))))
-
-(defun kc-session-check (session decl fuel)
-  "Check DECL (an input item: DECL, INDUCTIVE-DECL or QUOT-DECL) with the KC kernel.  FUEL is in CL units.
-On (Ok env'): store the tree of env' in SESSION and return :OK, the axiom
-set of the new constant (a list of CL names) and its extension IDs (a list
-of strings).  On an abort: return :ABORT, the tag name (a string, for
-example \"Reject\") and a message.  The verdict layer maps the tag
-(verdict.lisp)."
-  (let* ((kc-fuel (* fuel *kc-fuel-per-cl-tick*))
-         (r (kc-run-with-extensions session (kc-encode-decl decl (kc-session-memo session)) kc-fuel)))
-    (if (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Ok")
-             (equal (kc-ctor-name (svref (second r) 1)) "Env"))
-        (let* ((env (svref (second r) 1))
-               (constant (kc-env-lookup session env (input-name decl))))
-          (setf (kc-session-tree session) (svref env 1))
-          (multiple-value-bind (axioms extensions) (kc-decode-assumptions (svref constant 8))
-            (values :ok axioms extensions)))
-        (values :abort
-                (if (eq (first r) :abort) (or (kc-ctor-name (second r)) "?") "BadResult")
-                (if (eq (first r) :abort) (kc-payload-message (third r)) "the kernel returned no (Ok env)")))))
-
-(defun kc-env-lookup (session env name)
-  "The constant for NAME in the KC environment ENV, read with the kernel's
-own env-lookup on the session's engine.  Used only to report the axiom set
-of the constant just added."
-  (let* ((args (list env (kc-encode-name name)))
-         (r (if (eq (kc-session-engine session) :kc)
-                (lean4lisp.kc:kc-compiled-run (kc-compiled-program) "env-lookup" args)
-                (lean4lisp.kc:kc-run (kc-reference-program) "env-lookup" args))))
-    (if (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Some"))
-        (svref (second r) 1)
-        (error "KC result: ~A is not in the environment" (name-to-string name)))))

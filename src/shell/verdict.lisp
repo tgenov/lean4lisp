@@ -84,7 +84,7 @@ may assume."
         (remove-if (lambda (x) (member x allowed :test #'string=)) extensions))))
 
 (defun %fail (status category decl fmt &rest args)
-  (%make-verdict status category (and decl (input-name decl))
+  (%make-verdict status category (and decl (item-name decl))
                  (apply #'format nil fmt args) nil))
 
 (defparameter *kc-abort-conditions*
@@ -129,7 +129,7 @@ environment) or a KC-SESSION."
   ;; (failed, pending or unsupported) cannot be declared again.  Lean rejects
   ;; such a file in every case: if the earlier item is valid, this is a
   ;; duplicate (D-FRESH); if it is invalid, the file is already invalid.
-  (let ((reused (find-if (lambda (n) (gethash n failed)) (input-names decl))))
+  (let ((reused (find-if (lambda (n) (gethash n failed)) (item-names decl))))
     (when reused
       (mark-failed decl failed)
       (return-from check-one
@@ -138,13 +138,13 @@ environment) or a KC-SESSION."
   ;; V-6: a safe declaration must not use an unsafe or partial constant
   ;; (SPECIFICATION.md §7.8).  The reference kernel rejects it.
   (let ((unsafe-deps (remove-if-not (lambda (c) (eq (gethash c failed) :unsafe))
-                                    (input-constants decl))))
+                                    (item-constants decl))))
     (when unsafe-deps
       (mark-failed decl failed)
       (return-from check-one
         (%fail :rejected :kernel-rule decl "a safe declaration uses the unsafe or partial constant ~{~A~^, ~}"
                (mapcar #'name-to-string unsafe-deps)))))
-  (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed)) (input-constants decl))))
+  (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed)) (item-constants decl))))
     (when bad-deps
       (mark-failed decl failed)
       (return-from check-one
@@ -157,17 +157,17 @@ environment) or a KC-SESSION."
                      (ext-violations (%extension-violations policy extensions)))
                 (cond
                   (violations
-                   (%make-verdict :rejected :axiom-policy (input-name decl)
+                   (%make-verdict :rejected :axiom-policy (item-name decl)
                                   (format nil "uses axioms outside the policy: ~{~A~^, ~}"
                                           (mapcar #'name-to-string violations))
                                   axioms extensions))
                   (ext-violations
-                   (%make-verdict :rejected :axiom-policy (input-name decl)
+                   (%make-verdict :rejected :axiom-policy (item-name decl)
                                   (format nil "uses extensions outside the policy: ~{~A~^, ~}"
                                           ext-violations)
                                   axioms extensions))
                   ;; V-1: the only construction of an ACCEPTED verdict.
-                  (t (%make-verdict :accepted :ok (input-name decl) "" axioms extensions)))))
+                  (t (%make-verdict :accepted :ok (item-name decl) "" axioms extensions)))))
             (kernel-rejection (c) (%fail :rejected :kernel-rule decl "~A" c))
             (malformed-input (c) (%fail :rejected :malformed decl "~A" c))
             (unsupported-construct (c) (%fail :unknown :unsupported decl "~A" c))
@@ -187,7 +187,7 @@ environment) or a KC-SESSION."
 (defun mark-failed (item failed)
   "Record every name that ITEM declares or claims as not accepted (V-4, V-5).
 More failed names can only give fewer ACCEPTED verdicts."
-  (dolist (n (input-names item))
+  (dolist (n (item-names item))
     (setf (gethash n failed) t)))
 
 (defun %check-items (decls env policy fuel engine &optional on-verdict)
@@ -230,16 +230,22 @@ as it is decided."
 
 (defun certify-report (verdicts reference)
   "Compare the verdicts of an engine with those of the KC reference
-interpreter.  Return NIL if every declaration has the same status and
-category on both (CERTIFIED), else a list of strings, one per difference."
-  (loop for v in verdicts for r in reference
-        unless (and (eq (verdict-status v) (verdict-status r))
-                    (eq (verdict-category v) (verdict-category r)))
-          collect (format nil "~A: engine ~A ~(~A~), reference ~A ~(~A~)~@[ (~A)~]"
-                          (if (verdict-name v) (name-to-string (verdict-name v)) "?")
-                          (verdict-status v) (verdict-category v)
-                          (verdict-status r) (verdict-category r)
-                          (let ((m (verdict-message r))) (and (plusp (length m)) m)))))
+interpreter.  Return NIL if both lists have the same length and every
+position has the same name, status and category (CERTIFIED), else a list
+of strings, one per difference."
+  (append
+   (unless (= (length verdicts) (length reference))
+     (list (format nil "the engine has ~D verdicts, the reference ~D" (length verdicts) (length reference))))
+   (loop for v in verdicts for r in reference
+         unless (and (eq (verdict-name v) (verdict-name r))
+                     (eq (verdict-status v) (verdict-status r))
+                     (eq (verdict-category v) (verdict-category r)))
+           collect (format nil "~A: engine ~A ~(~A~), reference ~A ~A ~(~A~)~@[ (~A)~]"
+                           (if (verdict-name v) (name-to-string (verdict-name v)) "?")
+                           (verdict-status v) (verdict-category v)
+                           (if (verdict-name r) (name-to-string (verdict-name r)) "?")
+                           (verdict-status r) (verdict-category r)
+                           (let ((m (verdict-message r))) (and (plusp (length m)) m))))))
 
 (defun %pending-verdict (item failed)
   "A PENDING-ITEM is never checked.  Its verdict is UNKNOWN, and all its
@@ -251,25 +257,55 @@ names are marked failed, so no dependent is accepted (V-4)."
                          (mapcar #'name-to-string (pending-item-names item)))
                  nil))
 
+(defun %read-items (read-items)
+  "Call READ-ITEMS.  Return its items, or NIL and one verdict for the whole
+input if reading fails (SPECIFICATION.md §8.6)."
+  (flet ((whole-input (status category c)
+           (return-from %read-items
+             (values nil (%make-verdict status category nil (princ-to-string c) nil)))))
+    (handler-case (values (funcall read-items) nil)
+      (malformed-input (c) (whole-input :rejected :malformed c))
+      (unsupported-construct (c) (whole-input :unknown :unsupported c))
+      ;; The KC reader (kc-read-export): OutOfFuel, or a reader bug.
+      (resource-exhausted (c) (whole-input :unknown :resource c))
+      (kernel-invariant-violation (c) (whole-input :unknown :internal c))
+      (storage-condition (c)
+        (setf *image-tainted* t)
+        (whole-input :unknown :resource (type-of c))))))
+
 (defun check-input (read-items &key (env (make-empty-environment)) (policy (make-axiom-policy))
-                                    (fuel +default-fuel+) (engine :cl) certify
+                                    (fuel +default-fuel+) (engine :cl) certify reference-read
                                     (nat-extension *nat-extension*) on-verdict)
   "Call READ-ITEMS, a function of no arguments that returns the items of one
 input, then check the items with CHECK-ALL.  Return the verdicts and ENV.
 If reading fails, return one verdict for the whole input and check nothing.
 Other conditions from READ-ITEMS are not handled here: the caller reports
-them as unreadable input (exit code 4)."
-  (flet ((whole-input (status category c)
-           (return-from check-input
-             (values (list (%make-verdict status category nil (princ-to-string c) nil)) env))))
-    (let ((items (handler-case (funcall read-items)
-                   (malformed-input (c) (whole-input :rejected :malformed c))
-                   (unsupported-construct (c) (whole-input :unknown :unsupported c))
-                   (storage-condition (c)
-                     (setf *image-tainted* t)
-                     (whole-input :unknown :resource (type-of c))))))
-      (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify
-                       :nat-extension nat-extension :on-verdict on-verdict))))
+them as unreadable input (exit code 4).
+With CERTIFY and REFERENCE-READ (a function like READ-ITEMS: the KC reader
+on the reference interpreter), the reference run reads the input again with
+REFERENCE-READ and checks its items on the KC reference interpreter.  So a
+certified verdict depends on the reference interpreter, its JSON step and
+kernel/*.kc only, not on READ-ITEMS (ADR-024).  A third value is the
+certification report (CERTIFY-REPORT; a reader outcome that differs is a
+difference), a fourth the number of declarations that the reference run
+checked."
+  (multiple-value-bind (items whole) (%read-items read-items)
+    (cond
+      ((and certify reference-read)
+       (let ((verdicts (if whole
+                           (list whole)
+                           (check-all items :env env :policy policy :fuel fuel :engine engine
+                                            :nat-extension nat-extension :on-verdict on-verdict))))
+         (multiple-value-bind (ref-items ref-whole) (%read-items reference-read)
+           (let ((reference (if ref-whole
+                                (list ref-whole)
+                                (let ((*nat-extension* nat-extension))
+                                  (%check-items ref-items (make-empty-environment) policy fuel :kc-ref)))))
+             (values verdicts env (certify-report verdicts reference)
+                     (if ref-whole 0 (count-if-not #'pending-item-p ref-items)))))))
+      (whole (values (list whole) env))
+      (t (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify
+                          :nat-extension nat-extension :on-verdict on-verdict)))))
 
 (defun aggregate-status (verdicts)
   "One status for a whole input: REJECTED if any declaration is rejected,

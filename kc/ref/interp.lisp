@@ -6,9 +6,9 @@
 ;;;; static phases call ERROR; only KC-RUN-TEXT (the top-level boundary) catches it.
 ;;;; Parts: (a) reader, C-1   (b) desugaring, §2   (c) static check, §2 and §10
 ;;;;        (d) CEK machine, §4 and C-9   (e) primitives, §3   (f) printer, §11
-;;;;        (g) strategies, ADR-016 and C-13
-;;;; Size (§7: at most 460 lines, and 50 lines between the marker lines of
-;;;; part g): this file has 430 lines; part (g) has 50 lines.
+;;;;        (g) strategies, ADR-016 and C-13   (i) JSON step, C-14 (A-JSON)
+;;;; Size (§7: at most 460 lines without part i; 50 lines between the marker
+;;;; lines of part g, 90 of part i): this file has 522 lines; part (g) has 50 lines; part (i) has 88 lines.
 ;;;; Values: integer -> Lisp integer; <C v1..vk> -> simple vector #(C v1..vk);
 ;;;; closure <lambda xs. e, rho> -> struct CLOSURE (params body env).
 ;;;; Environments are association lists (§7).
@@ -50,8 +50,8 @@
 
 (defpackage #:lean4lisp.kc
   (:use #:common-lisp)
-  (:export #:kc-load-program #:kc-run #:kc-parse-values #:kc-run-text
-           #:kc-print-value #:kc-result-string #:kc-sym #:kc-list #:*default-fuel*))
+  (:export #:kc-load-program #:kc-run #:kc-parse-values #:kc-run-text #:kc-json-lines
+           #:kc-read-octets #:kc-print-value #:kc-result-string #:kc-sym #:kc-list #:*default-fuel*))
 (in-package #:lean4lisp.kc)
 
 (defvar *src* (or (find-package "LEAN4LISP.KC.SOURCE") (make-package "LEAN4LISP.KC.SOURCE" :use '()))
@@ -365,11 +365,13 @@
     (with-output-to-string (s) (kc-print-value node s))))
 
 (defun kc-run-text (pathnames name args-text &key (fuel *default-fuel*) (load #'kc-load-program)
-                                                (run #'kc-run) (table #'identity))
+                                                (run #'kc-run) (table #'identity) json)
   "Top-level boundary: load, parse arguments, check the entry call, run.  Return the §11
-result string (no newline).  LOAD, RUN and TABLE (to the checked program) select a path."
+result string (no newline).  LOAD, RUN and TABLE (to the checked program) select a path.
+JSON, if not NIL, is a file path: its line values (C-14) are one more, last argument."
   (let ((setup (handler-case (let* ((prog (funcall load pathnames))
-                                    (args (kc-parse-values (funcall table prog) args-text)))
+                                    (args (append (kc-parse-values (funcall table prog) args-text)
+                                                  (and json (list (kc-json-lines (kc-read-octets json)))))))
                                (funcall run prog name args :fuel 0)     ; checks the entry call only
                                (list prog args))
                  (error (c) (format *error-output* "~A~%" c) nil))))
@@ -428,3 +430,93 @@ result string (no newline).  LOAD, RUN and TABLE (to the checked program) select
       (values (find-if (lambda (e) (and (eq (car e) g) (every #'kc-equal (cadr e) vals))) (gethash h *memo*))
               h))))
 ;;; ---- (g) Strategies S-1 and S-2: end ----
+;;; ---- (i) JSON step, C-14 (calculus.md §9 item 6a, assumption A-JSON): start ----
+(defun mk (name &rest fields) (coerce (cons (kc-sym name) fields) 'simple-vector))
+(defun kc-read-octets (path)
+  (with-open-file (in path :element-type '(unsigned-byte 8))
+    (let ((v (make-array (file-length in) :element-type '(unsigned-byte 8)))) (subseq v 0 (read-sequence v in)))))
+(defun kc-json-lines (octets)
+  "The KC list of the line values of OCTETS: split at each byte 10; no last empty line."
+  (let ((lines '()) (start 0) (n (length octets)))
+    (loop while (< start n)
+          do (let ((end (or (position 10 octets :start start) n)))
+               (push (json-line (utf8-decode octets start end)) lines)
+               (setf start (1+ end))))
+    (kc-list (nreverse lines))))
+(defun utf8-decode (octets start end)
+  "The code points of OCTETS[START, END) as a vector, or NIL if they are not strict UTF-8."
+  (let ((out '()) (i start))
+    (loop while (< i end)
+          do (let* ((b (aref octets i))
+                    (k (cond ((< b #x80) 0) ((<= #xC2 b #xDF) 1) ((<= #xE0 b #xEF) 2) ((<= #xF0 b #xF4) 3)
+                             (t (return-from utf8-decode nil))))
+                    (c (logand b (ash #x7F (if (= k 0) 0 (- -1 k))))))
+               (loop for j from 1 to k
+                     do (unless (and (< (+ i j) end) (= (logand (aref octets (+ i j)) #xC0) #x80))
+                          (return-from utf8-decode nil))
+                        (setf c (+ (* c 64) (logand (aref octets (+ i j)) #x3F))))
+               (when (or (< c (nth k '(0 #x80 #x800 #x10000))) (> c #x10FFFF) (<= #xD800 c #xDFFF))
+                 (return-from utf8-decode nil))
+               (push c out)
+               (incf i (1+ k))))
+    (coerce (nreverse out) 'simple-vector)))
+(defun json-line (s)
+  "The KC value of the JSON text S (code points, or NIL), or (JBad).  Depth is at most 512."
+  (let ((i 0) (n (length s)))
+    (labels ((bad () (return-from json-line (mk "JBad")))
+             (peek () (if (< i n) (svref s i) -1))
+             (next () (if (< i n) (prog1 (svref s i) (incf i)) (bad)))
+             (expect (c) (unless (eql (next) c) (bad)))
+             (ws () (loop while (member (peek) '(32 9 10 13)) do (incf i)))
+             (word (w v) (loop for c across w do (expect (char-code c))) (mk v))
+             (hex4 () (let ((v 0))
+                        (dotimes (k 4 v)
+                          (let ((c (next)))
+                            (setf v (+ (* 16 v) (cond ((<= 48 c 57) (- c 48)) ((<= 97 c 102) (- c 87))
+                                                      ((<= 65 c 70) (- c 55)) (t (bad)))))))))
+             (escape-u () (let ((hi (hex4)))
+                            (cond ((<= #xDC00 hi #xDFFF) (bad))
+                                  ((not (<= #xD800 hi #xDBFF)) hi)
+                                  (t (expect 92) (expect 117)
+                                     (let ((lo (hex4)))
+                                       (if (<= #xDC00 lo #xDFFF) (+ #x10000 (* (- hi #xD800) 1024) (- lo #xDC00)) (bad)))))))
+             (str () (expect 34)
+               (let ((out '()))
+                 (loop (let ((c (next)))
+                         (cond ((= c 34) (return (kc-list (nreverse out))))
+                               ((< c 32) (bad))
+                               ((/= c 92) (push c out))
+                               (t (let* ((e (next)) (k (position e '(34 92 47 98 102 110 114 116))))
+                                    (push (cond (k (nth k '(34 92 47 8 12 10 13 9))) ((= e 117) (escape-u)) (t (bad)))
+                                          out))))))))
+             (num () (let ((neg (eql (peek) 45)) (v 0))
+                       (when neg (incf i))
+                       (cond ((eql (peek) 48) (incf i))
+                             ((<= 49 (peek) 57) (loop while (<= 48 (peek) 57) do (setf v (+ (* 10 v) (- (next) 48)))))
+                             (t (bad)))
+                       (mk "JInt" (if neg (- v) v))))
+             (items (close depth item)
+               (incf i) (ws)
+               (let ((out '()))
+                 (unless (eql (peek) close)
+                   (loop (push (funcall item depth) out) (if (eql (peek) 44) (incf i) (return))))
+                 (expect close)
+                 (kc-list (nreverse out))))
+             (field (depth) (ws) (unless (eql (peek) 34) (bad))
+               (let ((k (str))) (ws) (expect 58) (mk "JField" k (value depth))))
+             (value (depth)
+               (when (> depth 512) (bad))
+               (ws)
+               (prog1 (let ((c (peek)))
+                        (cond ((= c 123) (mk "JObj" (items 125 (1+ depth) #'field)))
+                              ((= c 91) (mk "JArr" (items 93 (1+ depth) #'value)))
+                              ((= c 34) (mk "JStr" (str)))
+                              ((= c 116) (word "true" "JTrue"))
+                              ((= c 102) (word "false" "JFalse"))
+                              ((= c 110) (word "null" "JNull"))
+                              ((or (= c 45) (<= 48 c 57)) (num))
+                              (t (bad))))
+                 (ws))))
+      (unless s (bad))
+      (let ((v (value 0))) (if (< i n) (bad) v)))))
+;;; ---- (i) JSON step: end ----

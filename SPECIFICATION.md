@@ -679,7 +679,12 @@ What is not covered by a published proof: steps 2 and 3 for Lean's type theory w
 
 ## §8 Export format 3.1.0 ingestion (Milestone 4)
 
-Source: [EXT], [ARENA]; details in `doc/research/export-and-arena.md`. Implementation: `src/shell/json.lisp` and `src/shell/export.lisp`. Both files are in the TCB for "what was checked" (SOUNDNESS.md §2.1, R-READ-1). The header of `export.lisp` lists the reader rules RD-1 to RD-13 one by one, for a port to another reader. Each rule has fixtures in `test/data/export/`; each fixture has a sidecar `NAME.expect` (accept, reject or unknown).
+Source: [EXT], [ARENA]; details in `doc/research/export-and-arena.md`. The reader rules RD-1 to RD-13 and the mapping M-1 to M-7 are in §8.7. Two implementations exist (ARCHITECTURE.md ADR-024):
+
+- `src/shell/json.lisp` and `src/shell/export.lisp` (Common Lisp). They are in the TCB of the CL path (SOUNDNESS.md §2.1, R-READ-1). For the certified path they are only a differential oracle.
+- `kernel/export.kc` (KC), after the JSON step of the reference interpreter (doc/design/calculus.md §10 C-14). `--certify` uses this reader (SOUNDNESS.md §2.4).
+
+Each rule has fixtures in `test/data/export/`; each fixture has a sidecar `NAME.expect` (accept, reject or unknown). `test/test-kc-reader.lisp` has negative cases for each rule.
 
 ### §8.1 File structure
 
@@ -778,6 +783,36 @@ The reader reads the whole file before the kernel checks a declaration.
 The arena reference page requires that duplicate and undefined indices are rejected. A malformed file gets one REJECTED verdict because the reader cannot give a meaning to any part of it.
 
 CLI: `lean4lisp check --format ndjson FILE`. A path that ends in `.ndjson` selects this format without `--format`. The path `-` reads standard input; the arena runs `checker < "$IN"`, so its run line is `lean4lisp check --format ndjson -`.
+
+### §8.7 Reader rules and mapping
+
+These rules are the complete list of what a reader checks (RD) and builds (M). Both readers implement exactly these rules. A violation of RD-1 or RD-3 … RD-13 is malformed input with the line number (REJECTED [malformed] for the whole file, §8.6). A violation of RD-2 is UNKNOWN [unsupported] for the whole file. The first line that violates a rule decides the outcome.
+
+| Rule | Check |
+|---|---|
+| RD-1 | Line 1 is a JSON object with the single key `meta`, and `meta.format.version` is a string. |
+| RD-2 | The version is `M.m.p`: three non-empty strings of ASCII digits (the third part is the text after the second dot), with M = 3 and m ≥ 1. Otherwise UNSUPPORTED. The other header fields are not examined. |
+| RD-3 | Every later line is one JSON value (§8.1), and that value is an object. An empty line is malformed. |
+| RD-4 | A record with key `in`, `il` or `ie` has exactly one other key, its kind. Any other record has exactly one key, its kind. |
+| RD-5 | The kind is one of: names `str {pre, str}`, `num {pre, i}`; levels `succ` (a level), `max` and `imax` (an array of two levels), `param` (a name); expressions `bvar` (a natural number), `sort` (a level), `const {name, us}`, `app {fn, arg}`, `lam` and `forallE {name, type, body, binderInfo}`, `letE {name, type, value, body, nondep}`, `proj {typeName, idx, struct}`, `natVal`, `strVal`, `mdata {expr, data}`; declarations `axiom`, `def`, `thm`, `opaque`, `quot`, `inductive` with the fields of `doc/research/export-and-arena.md`. Any other kind (including `fvar`, `mvar` and the 3.0.0 keys) is malformed. |
+| RD-6 | A payload object has exactly the fields of its kind: no missing field and no extra field. |
+| RD-7 | Field types: a natural number is a JSON integer ≥ 0; a boolean is `true` or `false`; a string; an object; a name, level or expression is an index that is defined; an array of these. |
+| RD-8 | An index (the value of `in`, `il`, `ie`, or a reference) is a natural number. |
+| RD-9 | An index is defined at most once in its table. Name index 0 (anonymous) and level index 0 (zero) are predefined, so a record that defines them is a duplicate. |
+| RD-10 | A reference names an index that an earlier line defined. |
+| RD-11 | Enumerations, case-sensitive: `binderInfo` ∈ `default`, `implicit`, `strictImplicit`, `instImplicit`; `safety` ∈ `unsafe`, `safe`, `partial`; `hints` ∈ `"opaque"`, `"abbrev"`, `{"regular": n}` with n a natural number; quotient `kind` ∈ `type`, `ctor`, `lift`, `ind`. |
+| RD-12 | `natVal` is a non-empty string of ASCII digits with no leading zero (except `"0"`). The value is exact. |
+| RD-13 | Any other error while reading a line is malformed: invalid UTF-8, a line that is not exactly one JSON value, a duplicate key in any object at any depth, nesting deeper than 512, a number with a fraction or an exponent, a bad escape or a lone surrogate (§8.1). |
+
+| Rule | Construction (no check) |
+|---|---|
+| M-1 | One index gives one object: every reference to an index is the same object (the sharing of the file is kept). |
+| M-2 | `mdata` is transparent: its index maps to the inner expression. |
+| M-3 | Binder names, `binderInfo` and `nondep` are validated, then dropped (they have no logical meaning, §2.4). |
+| M-4 | `axiom` (isUnsafe false), `def` (safety safe), `thm` and `opaque` (isUnsafe false) become kernel declarations. `all` is dropped. The hints of a `def` go to the kernel, which checks their shape. |
+| M-5 | `axiom` or `opaque` with isUnsafe true, `def` with safety unsafe or partial, and an `inductive` record with an unsafe type, ctor or rec record, or with no type, become a pending item: UNKNOWN [unsupported]. A pending item names every constant that the record declares: for `inductive`, for each type its name, its `ctors` list and its `all` list, then the name of each ctor record, then the name of each rec record (each name once, at its first position). It is unsafe if the record is unsafe or partial. |
+| M-6 | Any other `inductive` record becomes a kernel inductive declaration (§7.7): the types in record order; for each type, the ctor records whose `induct` names it, in record order; the `levelParams` and `numParams` of the first type. Every field of every type, ctor and rec record is a claim (I-EXPORT). The item declares: for each type its name, the names of its constructors and its recursor name; then, for each type claim, its name, `all` and `ctors`; then each ctor claim name and each rec claim name (each name once). |
+| M-7 | A `quot` record becomes a kernel quotient declaration (name, levelParams, type, kind), §7.6. |
 
 ---
 

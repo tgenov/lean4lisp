@@ -1,0 +1,1049 @@
+; kernel/export.kc -- the export reader: from the JSON values of an export
+; file in format 3.1.0 to the input items of the kernel (SPECIFICATION.md §8,
+; doc/design/calculus.md §9 item 6b, ARCHITECTURE.md ADR-024).
+;
+;   (read-export lines)  ⇓  (Items items)  |  abort(tag, payload)
+;
+; lines is the list of the line values that the JSON step of the reference
+; interpreter makes from the file (calculus.md §10 C-14, kernel/encoding.md
+; §9): one Json value per line, (JBad) for a line that is not exactly one
+; JSON value.  The tag is (Malformed) for a violation of RD-1, RD-3 … RD-13
+; (the payload says the line number), or (Unsupported) for a format version
+; that RD-2 does not allow.  The driver maps the tag to one verdict for the
+; whole file (SPEC §8.6) and checks nothing.
+;
+; An item is one of:
+;   (Check name names decl)
+;       decl is a kernel declaration (kernel/encoding.md §6): Declaration,
+;       InductiveDecl or QuotDecl.  The driver gives decl, unchanged, to
+;       check-declaration.  name is the name that the verdict reports;
+;       names is every name that decl declares or claims (V-5, mark-failed).
+;       These two fields are bookkeeping for the verdict layer.
+;   (Pending names unsafe)
+;       a declaration that the kernel does not check (M-5): UNKNOWN
+;       [unsupported].  unsafe is (True) for an unsafe or partial record.
+;
+; The rules of SPEC §8.7 (RD-1 … RD-13, M-1 … M-7) are the complete list of
+; what this file checks and builds.  It is the port of src/shell/export.lisp,
+; which stays as the differential oracle.  Each index table is the AVL tree of
+; kernel/env.kc, keyed by the name (Num (Anon) i) for the index i, so that
+; name-compare orders the keys by the integer and a lookup takes a logarithmic
+; number of steps for an index of any size.  One index gives one KC value
+; (M-1): every reference to it is the same value.
+
+(data Json (JNull) (JTrue) (JFalse) (JInt n) (JStr codepoints) (JArr items) (JObj fields) (JBad))
+(data JsonField (JField key value))
+(data ReadState (RdState names levels exprs items))
+(data ReadResult (Items items))
+(data InputItem (Check name names decl) (Pending names unsafe))
+
+; ------------------------------------------------------------------
+; Entry point and lines
+
+;; CONTRACT  read-export
+;;   pre:  lines a list of Json values (kernel/encoding.md §9)
+;;   post: on result (Items items): the file satisfies RD-1 … RD-13, and
+;;         items are the input items of its declaration records, in file
+;;         order, built by M-1 … M-7 (O-READ-1)
+;;   rule: RD-1, RD-2, RD-3, SPEC §8.6
+;;   uses: read-header, read-lines, read-items, rd-bad
+;; The driver runs the same function in pieces, so that no run gets one very
+;; large argument (ADR-024): read-header on line 1, read-lines on each chunk
+;; of the later lines in order, then read-items.  By the contract of
+;; read-lines this gives the same result.
+(define (read-export lines)
+  (match lines
+    ((Nil) (rd-bad 1 "the file is empty; a header is required"))
+    ((Cons first rest) (read-items (read-lines (read-header first) rest 2)))))
+
+;; CONTRACT  read-header
+;;   pre:  v the Json value of line 1
+;;   post: on return: line 1 satisfies RD-1 and RD-2, and the result is the
+;;         initial state: name index 0 is (Anon), level index 0 is (Zero),
+;;         no expression and no item (RD-9)
+;;   rule: RD-1, RD-2, RD-9
+;;   uses: rd-header, rd-json, tree-insert, rd-key
+(define (read-header v)
+  (let ok (rd-header (rd-json 1 v))
+    (RdState (tree-insert (Leaf) (rd-key 0) (Anon)) (tree-insert (Leaf) (rd-key 0) (Zero)) (Leaf) (Nil))))
+
+;; CONTRACT  read-lines
+;;   pre:  lines a list of Json values; n ≥ 2 the number of the first line;
+;;         st the state after the lines before n
+;;   post: on result st': every line satisfies RD-3 … RD-13, and st' is st
+;;         after the lines, in order.  So (read-lines (append xs ys) n st) =
+;;         (read-lines ys (+ n (length xs)) (read-lines xs n st)), with the
+;;         same abort if one aborts (a left fold)
+;;   rule: RD-3, SPEC §8.6
+;;   uses: rd-record, rd-json
+(define (read-lines lines n st)
+  (match lines
+    ((Nil) st)
+    ((Cons v rest) (read-lines rest (+ n 1) (rd-record n (rd-json n v) st)))))
+
+;; CONTRACT  read-items
+;;   pre:  st a state
+;;   post: (Items items), items the items of st in file order
+;;   rule: SPEC §8.5 (file order)
+;;   uses: reverse
+(define (read-items st)
+  (match st ((RdState ns ls es items) (Items (reverse items)))))
+
+;; CONTRACT  rd-bad
+;;   pre:  n a line number; msg a string
+;;   post: never returns: abort((Malformed), "line n: msg")
+;;   rule: RD-13, SPEC §8.6
+;;   uses: append, int-digits
+(define (rd-bad n msg)
+  (abort (Malformed) (append "line " (append (int-digits n) (append ": " msg)))))
+
+;; CONTRACT  rd-json
+;;   pre:  v a Json value
+;;   post: on return: v, which is not (JBad), and no object in v has two
+;;         equal keys (SPEC §8.1)
+;;   rule: RD-3, RD-13
+;;   uses: json-keys-ok?, rd-bad
+(define (rd-json n v)
+  (match v
+    ((JBad) (rd-bad n "the line is not one JSON value (or not UTF-8, or nested too deep)"))
+    (_ (if (json-keys-ok? v) v (rd-bad n "an object has a duplicate key")))))
+
+;; CONTRACT  json-keys-ok?
+;;   pre:  v a Json value
+;;   post: (True) iff no object at any depth of v has two equal keys
+;;   rule: RD-13 (SPEC §8.1: a duplicate key is malformed)
+;;   uses: field-keys, distinct?, json-fields-ok?, json-items-ok?
+(define (json-keys-ok? v)
+  (match v
+    ((JObj fields) (and (distinct? (field-keys fields)) (json-fields-ok? fields)))
+    ((JArr items) (json-items-ok? items))
+    (_ (True))))
+
+;; CONTRACT  json-fields-ok?
+;;   pre:  fields a list of JField
+;;   post: (True) iff json-keys-ok? holds for every value of fields
+;;   rule: RD-13
+;;   uses: json-keys-ok?
+(define (json-fields-ok? fields)
+  (match fields
+    ((Nil) (True))
+    ((Cons f rest) (match f ((JField k v) (and (json-keys-ok? v) (json-fields-ok? rest)))))))
+
+;; CONTRACT  json-items-ok?
+;;   pre:  items a list of Json values
+;;   post: (True) iff json-keys-ok? holds for every element of items
+;;   rule: RD-13
+;;   uses: json-keys-ok?
+(define (json-items-ok? items)
+  (match items
+    ((Nil) (True))
+    ((Cons v rest) (and (json-keys-ok? v) (json-items-ok? rest)))))
+
+;; CONTRACT  field-keys
+;;   pre:  fields a list of JField
+;;   post: the list of their keys, in order
+;;   rule: none (accessor)
+;;   uses: none
+(define (field-keys fields)
+  (match fields
+    ((Nil) (Nil))
+    ((Cons f rest) (match f ((JField k v) (Cons k (field-keys rest)))))))
+
+; ------------------------------------------------------------------
+; Header (RD-1, RD-2)
+
+;; CONTRACT  rd-header
+;;   pre:  v a Json value whose objects have distinct keys
+;;   post: on return: v is an object with the single key "meta", and
+;;         meta.format.version is a string "M.m.p" of ASCII digits with
+;;         M = 3 and m ≥ 1; abort (Malformed) if v is not such an object
+;;         or has no version string, abort (Unsupported) for another version
+;;   rule: RD-1, RD-2
+;;   uses: rd-bad, rd-member, rd-version-ok?
+(define (rd-header v)
+  (let version (match v
+                 ((JObj fields)
+                  (match fields
+                    ((Cons f rest)
+                     (match f
+                       ((JField k meta)
+                        (if (and (equal k "meta") (equal rest (Nil)))
+                            (rd-member (rd-member meta "format") "version")
+                            (rd-bad 1 "the first line must be a {\"meta\": ...} header")))))
+                    (_ (rd-bad 1 "the first line must be a {\"meta\": ...} header"))))
+                 (_ (rd-bad 1 "the first line must be a {\"meta\": ...} header")))
+    (match version
+      ((JStr cs) (if (rd-version-ok? cs)
+                     (True)
+                     (abort (Unsupported) (append "export format version " (append cs " is not supported (need 3.x with x >= 1)")))))
+      (_ (rd-bad 1 "the header has no format.version string")))))
+
+;; CONTRACT  rd-member
+;;   pre:  v a Json value; key a string
+;;   post: the value of the first field key of v if v is an object that has
+;;         one, else (JNull)
+;;   rule: RD-2 (the header fields other than format.version are not examined)
+;;   uses: rd-field
+(define (rd-member v key)
+  (match v
+    ((JObj fields) (match (rd-field fields key) ((Some x) x) ((None) (JNull))))
+    (_ (JNull))))
+
+;; CONTRACT  rd-version-ok?
+;;   pre:  cs a string
+;;   post: (True) iff cs = a "." b "." c, where a and b have no ".", a, b
+;;         and c are non-empty strings of ASCII digits, a denotes 3 and b
+;;         denotes a number ≥ 1
+;;   rule: RD-2
+;;   uses: rd-split-dot, digits?, digits-value, length
+(define (rd-version-ok? cs)
+  (match (rd-split-dot cs)
+    ((None) (False))
+    ((Some p1)
+     (match p1
+       ((MkPair a rest1)
+        (match (rd-split-dot rest1)
+          ((None) (False))
+          ((Some p2)
+           (match p2
+             ((MkPair b c)
+              (and (and (digits? a) (and (digits? b) (digits? c)))
+                   (and (= (digits-value a (length a)) 3) (< 0 (digits-value b (length b))))))))))))))
+
+;; CONTRACT  rd-split-dot
+;;   pre:  cs a string
+;;   post: (Some (MkPair a b)) with cs = a "." b and no "." in a; (None)
+;;         if cs has no "."
+;;   rule: RD-2
+;;   uses: none
+(define (rd-split-dot cs)
+  (match cs
+    ((Nil) (None))
+    ((Cons c rest)
+     (if (= c 46)
+         (Some (MkPair (Nil) rest))
+         (match (rd-split-dot rest)
+           ((None) (None))
+           ((Some p) (match p ((MkPair a b) (Some (MkPair (Cons c a) b))))))))))
+
+;; CONTRACT  digits?
+;;   pre:  cs a list of integers
+;;   post: (True) iff cs is non-empty and every element is an ASCII digit
+;;         (48 … 57)
+;;   rule: RD-2, RD-12 (digits are ASCII only)
+;;   uses: all-digits?
+(define (digits? cs)
+  (match cs ((Nil) (False)) (_ (all-digits? cs))))
+
+;; CONTRACT  all-digits?
+;;   pre:  cs a list of integers
+;;   post: (True) iff every element of cs is in 48 … 57
+;;   rule: RD-12
+;;   uses: none
+(define (all-digits? cs)
+  (match cs
+    ((Nil) (True))
+    ((Cons c rest) (and (and (< 47 c) (< c 58)) (all-digits? rest)))))
+
+;; CONTRACT  digits-value
+;;   pre:  cs a list of ASCII digits; k = length cs
+;;   post: the number that cs denotes in decimal (0 for the empty list)
+;;   rule: RD-12 (the value is exact)
+;;   uses: take, drop, nat-pow
+;; Divide and conquer: hi · 10^|lo| + lo.  The cost of the primitives is not
+;; bounded by fuel (calculus.md §3), so a long digit string must not cost
+;; one big multiplication per digit.
+(define (digits-value cs k)
+  (if (< k 10)
+      (digits-small cs 0)
+      (let* ((h (div k 2)) (lo (- k h)))
+        (+ (* (digits-value (take h cs) h) (nat-pow 10 lo)) (digits-value (drop h cs) lo)))))
+
+;; CONTRACT  digits-small
+;;   pre:  cs a list of ASCII digits; acc ≥ 0
+;;   post: acc · 10^|cs| + the number that cs denotes
+;;   rule: RD-12
+;;   uses: none
+(define (digits-small cs acc)
+  (match cs
+    ((Nil) acc)
+    ((Cons c rest) (digits-small rest (+ (* 10 acc) (- c 48))))))
+
+; ------------------------------------------------------------------
+; Records (RD-4 … RD-7)
+
+;; CONTRACT  rd-record
+;;   pre:  n a line number ≥ 2; v a Json value whose objects have
+;;         distinct keys; st a state
+;;   post: on result st': v is a valid record (RD-3 … RD-13) and st' is st
+;;         with its index definition or its item added
+;;   rule: RD-3, RD-4
+;;   uses: rd-has?, rd-index-record, rd-decl, rd-add-item, rd-bad
+;; A record with two of the keys ie, in, il is malformed whichever key is
+;; tested first: the other one is not a record kind of the table.
+(define (rd-record n v st)
+  (match v
+    ((JObj fields)
+     (cond ((rd-has? "ie" fields) (rd-index-record n fields "ie" st))
+           ((rd-has? "in" fields) (rd-index-record n fields "in" st))
+           ((rd-has? "il" fields) (rd-index-record n fields "il" st))
+           (else
+            (match fields
+              ((Cons f rest)
+               (match rest
+                 ((Nil) (match f ((JField kind payload) (rd-add-item st (rd-decl n st kind payload)))))
+                 (_ (rd-bad n "a record must have exactly one kind field"))))
+              ((Nil) (rd-bad n "a record must have exactly one kind field"))))))
+    (_ (rd-bad n "a record must be a JSON object"))))
+
+;; CONTRACT  rd-add-item
+;;   pre:  st a state; item an input item
+;;   post: st with item after its items
+;;   rule: none (file order, SPEC §8.5)
+;;   uses: none
+(define (rd-add-item st item)
+  (match st ((RdState ns ls es items) (RdState ns ls es (Cons item items)))))
+
+;; CONTRACT  rd-has?
+;;   pre:  key a string; fields a list of JField
+;;   post: (True) iff some field has the key
+;;   rule: RD-4
+;;   uses: member?, field-keys
+(define (rd-has? key fields) (member? key (field-keys fields)))
+
+;; CONTRACT  rd-field
+;;   pre:  fields a list of JField; key a string
+;;   post: (Some v) for the first field (JField key v), else (None)
+;;   rule: none (accessor)
+;;   uses: none
+(define (rd-field fields key)
+  (match fields
+    ((Nil) (None))
+    ((Cons f rest) (match f ((JField k v) (if (equal k key) (Some v) (rd-field rest key)))))))
+
+;; CONTRACT  rd-get
+;;   pre:  fields has a field key (rd-object checked it)
+;;   post: its value
+;;   rule: none (accessor)
+;;   uses: rd-field
+(define (rd-get fields key)
+  (match (rd-field fields key) ((Some v) v)))
+
+;; CONTRACT  rd-object
+;;   pre:  n a line number; v a Json value whose objects have distinct keys;
+;;         keys a list of distinct strings
+;;   post: on return: the fields of v, which is an object whose keys are
+;;         exactly keys (no missing field, no extra field)
+;;   rule: RD-6
+;;   uses: length, field-keys, all-members?, rd-bad
+(define (rd-object n v keys)
+  (match v
+    ((JObj fields)
+     (if (and (= (length fields) (length keys)) (all-members? keys (field-keys fields)))
+         fields
+         (rd-bad n "a record does not have exactly the fields of its kind")))
+    (_ (rd-bad n "expected an object"))))
+
+;; CONTRACT  all-members?
+;;   pre:  xs, ys lists without closures
+;;   post: (True) iff every element of xs is an element of ys
+;;   rule: RD-6
+;;   uses: member?
+(define (all-members? xs ys)
+  (match xs
+    ((Nil) (True))
+    ((Cons x rest) (and (member? x ys) (all-members? rest ys)))))
+
+;; CONTRACT  rd-index-record
+;;   pre:  fields the fields of a record, distinct keys, one of them key
+;;         ("in", "il" or "ie"); st a state
+;;   post: on result st': fields has exactly one other field (kind,
+;;         payload), and st' is st with the index defined to the object of
+;;         that kind (RD-5, RD-8, RD-9)
+;;   rule: RD-4, RD-5
+;;   uses: rd-other-field, rd-name-record, rd-level-record, rd-expr-record, rd-bad, length
+(define (rd-index-record n fields key st)
+  (if (= (length fields) 2)
+      (let* ((index (rd-get fields key)) (other (rd-other-field fields key)))
+        (match other
+          ((JField kind payload)
+           (cond ((equal key "in") (rd-name-record n st index kind payload))
+                 ((equal key "il") (rd-level-record n st index kind payload))
+                 (else (rd-expr-record n st index kind payload))))))
+      (rd-bad n "an index record must have exactly one other field")))
+
+;; CONTRACT  rd-other-field
+;;   pre:  fields a list of two JField with distinct keys, one of them key
+;;   post: the field whose key is not key
+;;   rule: RD-4
+;;   uses: none
+(define (rd-other-field fields key)
+  (match fields
+    ((Cons f rest) (match f ((JField k v) (if (equal k key) (rd-other-field rest key) f))))))
+
+; ------------------------------------------------------------------
+; Index tables (RD-8, RD-9, RD-10)
+
+;; CONTRACT  rd-key
+;;   pre:  i ≥ 0
+;;   post: the table key of the index i: the name (Num (Anon) i), so that
+;;         name-compare orders keys as their integers
+;;   rule: RD-8
+;;   uses: none
+(define (rd-key i) (Num (Anon) i))
+
+;; CONTRACT  rd-index
+;;   pre:  v a Json value
+;;   post: on return: the natural number i with v = (JInt i)
+;;   rule: RD-8
+;;   uses: rd-bad
+(define (rd-index n v)
+  (match v
+    ((JInt i) (if (< i 0) (rd-bad n "an index is not a natural number") i))
+    (_ (rd-bad n "an index is not a natural number"))))
+
+;; CONTRACT  rd-define
+;;   pre:  t an index table (ENC-5); index a Json value; x a value
+;;   post: on return: index is a natural number i that t does not define,
+;;         and the result is t plus i ↦ x
+;;   rule: RD-8, RD-9
+;;   uses: rd-index, tree-lookup, tree-insert, rd-key, rd-bad
+(define (rd-define n t index x)
+  (let i (rd-index n index)
+    (match (tree-lookup t (rd-key i))
+      ((Some old) (rd-bad n (append "duplicate definition of index " (int-digits i))))
+      ((None) (tree-insert t (rd-key i) x)))))
+
+;; CONTRACT  rd-ref
+;;   pre:  t an index table; v a Json value
+;;   post: on return: v is a natural number i that t defines (an earlier
+;;         line), and the result is the value of i
+;;   rule: RD-7, RD-8, RD-10
+;;   uses: rd-index, tree-lookup, rd-key, rd-bad
+(define (rd-ref n t v)
+  (let i (rd-index n v)
+    (match (tree-lookup t (rd-key i))
+      ((Some x) x)
+      ((None) (rd-bad n (append "undefined index " (int-digits i)))))))
+
+;; CONTRACT  rd-name-ref
+;;   pre:  st a state; v a Json value
+;;   post: on return: the name that v refers to (RD-10)
+;;   rule: RD-7, RD-10
+;;   uses: rd-ref
+(define (rd-name-ref n st v) (match st ((RdState ns ls es items) (rd-ref n ns v))))
+
+;; CONTRACT  rd-level-ref
+;;   pre:  st a state; v a Json value
+;;   post: on return: the level that v refers to (RD-10)
+;;   rule: RD-7, RD-10
+;;   uses: rd-ref
+(define (rd-level-ref n st v) (match st ((RdState ns ls es items) (rd-ref n ls v))))
+
+;; CONTRACT  rd-expr-ref
+;;   pre:  st a state; v a Json value
+;;   post: on return: the expression that v refers to (RD-10)
+;;   rule: RD-7, RD-10
+;;   uses: rd-ref
+(define (rd-expr-ref n st v) (match st ((RdState ns ls es items) (rd-ref n es v))))
+
+; ------------------------------------------------------------------
+; Field types (RD-7, RD-11, RD-12)
+
+;; CONTRACT  rd-nat
+;;   pre:  v a Json value
+;;   post: on return: the integer i ≥ 0 with v = (JInt i)
+;;   rule: RD-7
+;;   uses: rd-bad
+(define (rd-nat n v)
+  (match v
+    ((JInt i) (if (< i 0) (rd-bad n "expected a natural number") i))
+    (_ (rd-bad n "expected a natural number"))))
+
+;; CONTRACT  rd-bool
+;;   pre:  v a Json value
+;;   post: on return: (True) for true, (False) for false
+;;   rule: RD-7
+;;   uses: rd-bad
+(define (rd-bool n v)
+  (match v ((JTrue) (True)) ((JFalse) (False)) (_ (rd-bad n "expected true or false"))))
+
+;; CONTRACT  rd-string
+;;   pre:  v a Json value
+;;   post: on return: the code points cs with v = (JStr cs)
+;;   rule: RD-7
+;;   uses: rd-bad
+(define (rd-string n v)
+  (match v ((JStr cs) cs) (_ (rd-bad n "expected a string"))))
+
+;; CONTRACT  rd-array
+;;   pre:  v a Json value
+;;   post: on return: the elements of v, which is an array
+;;   rule: RD-7
+;;   uses: rd-bad
+(define (rd-array n v)
+  (match v ((JArr items) items) (_ (rd-bad n "expected an array"))))
+
+;; CONTRACT  rd-names
+;;   pre:  st a state; v a Json value
+;;   post: on return: the names that the elements of the array v refer to
+;;   rule: RD-7, RD-10
+;;   uses: rd-array, rd-name-refs
+(define (rd-names n st v) (rd-name-refs n st (rd-array n v)))
+
+;; CONTRACT  rd-name-refs
+;;   pre:  st a state; vs a list of Json values
+;;   post: on return: the names that the elements of vs refer to
+;;   rule: RD-10
+;;   uses: rd-name-ref
+(define (rd-name-refs n st vs)
+  (match vs
+    ((Nil) (Nil))
+    ((Cons v rest) (Cons (rd-name-ref n st v) (rd-name-refs n st rest)))))
+
+;; CONTRACT  rd-level-refs
+;;   pre:  st a state; vs a list of Json values
+;;   post: on return: the levels that the elements of vs refer to
+;;   rule: RD-10
+;;   uses: rd-level-ref
+(define (rd-level-refs n st vs)
+  (match vs
+    ((Nil) (Nil))
+    ((Cons v rest) (Cons (rd-level-ref n st v) (rd-level-refs n st rest)))))
+
+;; CONTRACT  rd-enum
+;;   pre:  v a Json value; names a list of strings; values a list of the
+;;         same length
+;;   post: on return: the element of values at the position of the string
+;;         v in names (case-sensitive)
+;;   rule: RD-11
+;;   uses: position, nth, rd-bad
+(define (rd-enum n v names values)
+  (match v
+    ((JStr cs) (match (position cs names)
+                 ((Some i) (nth values i))
+                 ((None) (rd-bad n "a value is not one of the allowed strings"))))
+    (_ (rd-bad n "a value is not one of the allowed strings"))))
+
+;; CONTRACT  rd-binder-info
+;;   pre:  v a Json value
+;;   post: on return: (True) if v is one of the four binder infos
+;;   rule: RD-11 (M-3: the kernel drops the binder info)
+;;   uses: rd-enum
+(define (rd-binder-info n v)
+  (rd-enum n v (list "default" "implicit" "strictImplicit" "instImplicit")
+           (list (True) (True) (True) (True))))
+
+;; CONTRACT  rd-nat-string
+;;   pre:  v a Json value
+;;   post: on return: the natural number that v denotes, where v is a
+;;         non-empty string of ASCII digits with no leading zero (except "0")
+;;   rule: RD-12
+;;   uses: digits?, digits-value, length, take, rd-bad
+(define (rd-nat-string n v)
+  (match v
+    ((JStr cs)
+     (let k (length cs)
+       (cond ((not (digits? cs)) (rd-bad n "natVal is not a string of ASCII digits"))
+             ((and (< 1 k) (equal (take 1 cs) (list 48))) (rd-bad n "natVal has a leading zero"))
+             (else (digits-value cs k)))))
+    (_ (rd-bad n "natVal is not a string of ASCII digits"))))
+
+; ------------------------------------------------------------------
+; Name, level and expression records (RD-5, M-1, M-2, M-3)
+
+;; CONTRACT  rd-name-record
+;;   pre:  st a state; index, payload Json values; kind a string
+;;   post: on result st': kind is str {pre, str} or num {pre, i}, and st'
+;;         is st with the name index defined to (Str pre s) or (Num pre i)
+;;   rule: RD-5, RD-6, RD-7, RD-9
+;;   uses: rd-object, rd-get, rd-name-ref, rd-string, rd-nat, rd-define, rd-bad
+(define (rd-name-record n st index kind payload)
+  (let x (cond ((equal kind "str")
+                (let f (rd-object n payload (list "pre" "str"))
+                  (Str (rd-name-ref n st (rd-get f "pre")) (rd-string n (rd-get f "str")))))
+               ((equal kind "num")
+                (let f (rd-object n payload (list "pre" "i"))
+                  (Num (rd-name-ref n st (rd-get f "pre")) (rd-nat n (rd-get f "i")))))
+               (else (rd-bad n "unknown name record kind")))
+    (match st ((RdState ns ls es items) (RdState (rd-define n ns index x) ls es items)))))
+
+;; CONTRACT  rd-level-record
+;;   pre:  as rd-name-record
+;;   post: on result st': kind is succ, max, imax or param with its payload,
+;;         and st' is st with the level index defined to the level
+;;   rule: RD-5, RD-7, RD-9
+;;   uses: rd-level-ref, rd-name-ref, rd-level-pair, rd-define, rd-bad
+(define (rd-level-record n st index kind payload)
+  (let x (cond ((equal kind "succ") (Succ (rd-level-ref n st payload)))
+               ((equal kind "max") (match (rd-level-pair n st payload) ((MkPair a b) (Max a b))))
+               ((equal kind "imax") (match (rd-level-pair n st payload) ((MkPair a b) (IMax a b))))
+               ((equal kind "param") (Param (rd-name-ref n st payload)))
+               (else (rd-bad n "unknown level record kind")))
+    (match st ((RdState ns ls es items) (RdState ns (rd-define n ls index x) es items)))))
+
+;; CONTRACT  rd-level-pair
+;;   pre:  st a state; v a Json value
+;;   post: on return: (MkPair a b) for an array of exactly two level
+;;         references to a and b
+;;   rule: RD-5, RD-7
+;;   uses: rd-array, rd-level-ref, rd-bad
+(define (rd-level-pair n st v)
+  (match (rd-array n v)
+    ((Cons a rest)
+     (match rest
+       ((Cons b more)
+        (match more
+          ((Nil) (MkPair (rd-level-ref n st a) (rd-level-ref n st b)))
+          (_ (rd-bad n "expected an array of two levels"))))
+       (_ (rd-bad n "expected an array of two levels"))))
+    (_ (rd-bad n "expected an array of two levels"))))
+
+;; CONTRACT  rd-expr-record
+;;   pre:  as rd-name-record
+;;   post: on result st': kind is one of the expression kinds of RD-5 with
+;;         its exact fields, and st' is st with the expression index
+;;         defined to the expression (M-2: an mdata index to the inner
+;;         expression; M-3: binder names, binder info and nondep dropped)
+;;   rule: RD-5, RD-6, RD-7, RD-9, RD-11, RD-12
+;;   uses: rd-expr, rd-define
+(define (rd-expr-record n st index kind payload)
+  (let x (rd-expr n st kind payload)
+    (match st ((RdState ns ls es items) (RdState ns ls (rd-define n es index x) items)))))
+
+;; CONTRACT  rd-expr
+;;   pre:  st a state; kind a string; v a Json value
+;;   post: on return: the expression of the record kind with payload v
+;;         (kernel/encoding.md §3, §9)
+;;   rule: RD-5, RD-6, RD-7, RD-11, RD-12
+;;   uses: rd-object, rd-get, rd-nat, rd-level-ref, rd-name-ref, rd-expr-ref,
+;;         rd-array, rd-level-refs, rd-binder, rd-bool, rd-nat-string,
+;;         rd-string, rd-bad
+(define (rd-expr n st kind v)
+  (cond
+    ((equal kind "const")
+     (let f (rd-object n v (list "name" "us"))
+       (Const (rd-name-ref n st (rd-get f "name")) (rd-level-refs n st (rd-array n (rd-get f "us"))))))
+    ((equal kind "app")
+     (let f (rd-object n v (list "fn" "arg"))
+       (App (rd-expr-ref n st (rd-get f "fn")) (rd-expr-ref n st (rd-get f "arg")))))
+    ((equal kind "bvar") (BVar (rd-nat n v)))
+    ((equal kind "sort") (Sort (rd-level-ref n st v)))
+    ((equal kind "lam") (match (rd-binder n st v) ((MkPair d b) (Lam d b))))
+    ((equal kind "forallE") (match (rd-binder n st v) ((MkPair d b) (Pi d b))))
+    ((equal kind "letE")
+     (let* ((f (rd-object n v (list "name" "type" "value" "body" "nondep")))
+            (name (rd-name-ref n st (rd-get f "name")))
+            (nondep (rd-bool n (rd-get f "nondep"))))
+       (Let (rd-expr-ref n st (rd-get f "type")) (rd-expr-ref n st (rd-get f "value"))
+            (rd-expr-ref n st (rd-get f "body")))))
+    ((equal kind "proj")
+     (let f (rd-object n v (list "typeName" "idx" "struct"))
+       (Proj (rd-name-ref n st (rd-get f "typeName")) (rd-nat n (rd-get f "idx"))
+             (rd-expr-ref n st (rd-get f "struct")))))
+    ((equal kind "natVal") (NatLit (rd-nat-string n v)))
+    ((equal kind "strVal") (StrLit (rd-string n v)))
+    ((equal kind "mdata")
+     (let f (rd-object n v (list "expr" "data"))
+       (match (rd-get f "data")
+         ((JObj dfields) (rd-expr-ref n st (rd-get f "expr")))
+         (_ (rd-bad n "the data of mdata must be an object")))))
+    (else (rd-bad n "unknown expression record kind"))))
+
+;; CONTRACT  rd-binder
+;;   pre:  st a state; v a Json value
+;;   post: on return: (MkPair type body) for an object with exactly the
+;;         fields name, type, body, binderInfo (name and binderInfo are
+;;         validated and dropped, M-3)
+;;   rule: RD-5, RD-6, RD-11
+;;   uses: rd-object, rd-get, rd-name-ref, rd-binder-info, rd-expr-ref
+(define (rd-binder n st v)
+  (let* ((f (rd-object n v (list "name" "type" "body" "binderInfo")))
+         (name (rd-name-ref n st (rd-get f "name")))
+         (info (rd-binder-info n (rd-get f "binderInfo"))))
+    (MkPair (rd-expr-ref n st (rd-get f "type")) (rd-expr-ref n st (rd-get f "body")))))
+
+; ------------------------------------------------------------------
+; Declaration records (RD-5, M-4, M-5, M-7)
+
+;; CONTRACT  rd-decl
+;;   pre:  st a state; kind a string; v a Json value
+;;   post: on return: the input item of the declaration record kind with
+;;         payload v (M-4, M-5, M-6, M-7)
+;;   rule: RD-5, RD-6, RD-7, RD-11
+;;   uses: rd-object, rd-get, rd-name-ref, rd-names, rd-expr-ref, rd-bool,
+;;         rd-hints, rd-safety, rd-quot-kind, rd-plain, rd-inductive, rd-bad
+(define (rd-decl n st kind v)
+  (cond
+    ((equal kind "axiom")
+     (let* ((f (rd-object n v (list "name" "levelParams" "type" "isUnsafe")))
+            (name (rd-name-ref n st (rd-get f "name")))
+            (us (rd-names n st (rd-get f "levelParams")))
+            (type (rd-expr-ref n st (rd-get f "type"))))
+       (if (rd-bool n (rd-get f "isUnsafe"))
+           (Pending (list name) (True))
+           (rd-plain (AxiomK) name us type (None) (NoHint)))))
+    ((equal kind "def")
+     (let* ((f (rd-object n v (list "name" "levelParams" "type" "value" "hints" "safety" "all")))
+            (name (rd-name-ref n st (rd-get f "name")))
+            (us (rd-names n st (rd-get f "levelParams")))
+            (type (rd-expr-ref n st (rd-get f "type")))
+            (value (rd-expr-ref n st (rd-get f "value")))
+            (hint (rd-hints n (rd-get f "hints")))
+            (safe (rd-safety n (rd-get f "safety")))
+            (all (rd-names n st (rd-get f "all"))))
+       (if safe (rd-plain (DefK) name us type (Some value) hint) (Pending (list name) (True)))))
+    ((equal kind "thm")
+     (let* ((f (rd-object n v (list "name" "levelParams" "type" "value" "all")))
+            (name (rd-name-ref n st (rd-get f "name")))
+            (us (rd-names n st (rd-get f "levelParams")))
+            (type (rd-expr-ref n st (rd-get f "type")))
+            (value (rd-expr-ref n st (rd-get f "value")))
+            (all (rd-names n st (rd-get f "all"))))
+       (rd-plain (ThmK) name us type (Some value) (NoHint))))
+    ((equal kind "opaque")
+     (let* ((f (rd-object n v (list "name" "levelParams" "type" "value" "isUnsafe" "all")))
+            (name (rd-name-ref n st (rd-get f "name")))
+            (us (rd-names n st (rd-get f "levelParams")))
+            (type (rd-expr-ref n st (rd-get f "type")))
+            (value (rd-expr-ref n st (rd-get f "value")))
+            (unsafe (rd-bool n (rd-get f "isUnsafe")))
+            (all (rd-names n st (rd-get f "all"))))
+       (if unsafe (Pending (list name) (True)) (rd-plain (OpaqueK) name us type (Some value) (NoHint)))))
+    ((equal kind "quot")
+     (let* ((f (rd-object n v (list "name" "levelParams" "type" "kind")))
+            (name (rd-name-ref n st (rd-get f "name")))
+            (us (rd-names n st (rd-get f "levelParams")))
+            (type (rd-expr-ref n st (rd-get f "type")))
+            (q (rd-quot-kind n (rd-get f "kind"))))
+       (Check name (list name) (QuotDecl name us type q))))
+    ((equal kind "inductive") (rd-inductive n st v))
+    (else (rd-bad n "unknown record kind"))))
+
+;; CONTRACT  rd-plain
+;;   pre:  kind AxiomK, DefK, ThmK or OpaqueK; name a name; us a list of
+;;         names; type an expression; value (None) or (Some e); hint a Hint
+;;   post: the item (Check name (list name) decl) of the declaration
+;;         decl = (Declaration kind name us type value hint) (M-4)
+;;   rule: M-4 (SPEC §8.3)
+;;   uses: none
+(define (rd-plain kind name us type value hint)
+  (Check name (list name) (Declaration kind name us type value hint)))
+
+;; CONTRACT  rd-hints
+;;   pre:  v a Json value
+;;   post: on return: (HintOpaque) for "opaque", (HintAbbrev) for "abbrev",
+;;         (HintRegular h) for an object with exactly the field regular,
+;;         a natural number h
+;;   rule: RD-11
+;;   uses: rd-enum, rd-object, rd-nat, rd-get
+(define (rd-hints n v)
+  (match v
+    ((JStr cs) (rd-enum n v (list "opaque" "abbrev") (list (HintOpaque) (HintAbbrev))))
+    (_ (HintRegular (rd-nat n (rd-get (rd-object n v (list "regular")) "regular"))))))
+
+;; CONTRACT  rd-safety
+;;   pre:  v a Json value
+;;   post: on return: (True) for "safe", (False) for "unsafe" or "partial"
+;;   rule: RD-11
+;;   uses: rd-enum
+(define (rd-safety n v)
+  (rd-enum n v (list "unsafe" "safe" "partial") (list (False) (True) (False))))
+
+;; CONTRACT  rd-quot-kind
+;;   pre:  v a Json value
+;;   post: on return: the QuotKind of "type", "ctor", "lift" or "ind"
+;;   rule: RD-11
+;;   uses: rd-enum
+(define (rd-quot-kind n v)
+  (rd-enum n v (list "type" "ctor" "lift" "ind") (list (QType) (QCtor) (QLift) (QInd))))
+
+; ------------------------------------------------------------------
+; Inductive records (M-5, M-6)
+;
+; Each type, ctor and rec record becomes its claim (kernel/encoding.md §6)
+; paired with its isUnsafe flag: (MkPair claim unsafe).
+
+;; CONTRACT  rd-inductive
+;;   pre:  st a state; v a Json value
+;;   post: on return: the item of the inductive record v: (Pending names
+;;         unsafe) if a type, ctor or rec record is unsafe, or if there is
+;;         no type (M-5); else (Check name names decl) with decl the
+;;         InductiveDecl of M-6, with every field of every record as a claim
+;;   rule: RD-5, RD-6, M-5, M-6
+;;   uses: rd-object, rd-get, rd-array, rd-type-records, rd-ctor-records,
+;;         rd-rec-records, rd-any-unsafe?, rd-pending-names, rd-inductive-item
+(define (rd-inductive n st v)
+  (let* ((f (rd-object n v (list "types" "ctors" "recs")))
+         (types (rd-type-records n st (rd-array n (rd-get f "types"))))
+         (ctors (rd-ctor-records n st (rd-array n (rd-get f "ctors"))))
+         (recs (rd-rec-records n st (rd-array n (rd-get f "recs"))))
+         (names (rd-dedup (rd-pending-names types ctors recs))))
+    (cond ((or (rd-any-unsafe? types) (or (rd-any-unsafe? ctors) (rd-any-unsafe? recs)))
+           (Pending names (True)))
+          ((equal types (Nil)) (Pending names (False)))
+          (else (rd-inductive-item (rd-claims types) (rd-claims ctors) (rd-claims recs))))))
+
+;; CONTRACT  rd-type-records
+;;   pre:  st a state; vs a list of Json values
+;;   post: on return: one (MkPair (TypeClaim …) unsafe) per element, an
+;;         object with exactly the fields of an inductive type record
+;;   rule: RD-5, RD-6, RD-7
+;;   uses: rd-object, rd-get, rd-name-ref, rd-names, rd-expr-ref, rd-nat, rd-bool
+(define (rd-type-records n st vs)
+  (match vs
+    ((Nil) (Nil))
+    ((Cons v rest)
+     (let f (rd-object n v (list "name" "levelParams" "type" "numParams" "numIndices" "all" "ctors"
+                                 "numNested" "isRec" "isReflexive" "isUnsafe"))
+       (Cons (MkPair (TypeClaim (rd-name-ref n st (rd-get f "name")) (rd-names n st (rd-get f "levelParams"))
+                                (rd-expr-ref n st (rd-get f "type")) (rd-nat n (rd-get f "numParams"))
+                                (rd-nat n (rd-get f "numIndices")) (rd-names n st (rd-get f "all"))
+                                (rd-names n st (rd-get f "ctors")) (rd-nat n (rd-get f "numNested"))
+                                (rd-bool n (rd-get f "isRec")) (rd-bool n (rd-get f "isReflexive")))
+                     (rd-bool n (rd-get f "isUnsafe")))
+             (rd-type-records n st rest))))))
+
+;; CONTRACT  rd-ctor-records
+;;   pre:  st a state; vs a list of Json values
+;;   post: on return: one (MkPair (CtorClaim …) unsafe) per element, an
+;;         object with exactly the fields of a constructor record
+;;   rule: RD-5, RD-6, RD-7
+;;   uses: rd-object, rd-get, rd-name-ref, rd-names, rd-expr-ref, rd-nat, rd-bool
+(define (rd-ctor-records n st vs)
+  (match vs
+    ((Nil) (Nil))
+    ((Cons v rest)
+     (let f (rd-object n v (list "name" "levelParams" "type" "induct" "cidx" "numParams" "numFields"
+                                 "isUnsafe"))
+       (Cons (MkPair (CtorClaim (rd-name-ref n st (rd-get f "name")) (rd-names n st (rd-get f "levelParams"))
+                                (rd-expr-ref n st (rd-get f "type")) (rd-name-ref n st (rd-get f "induct"))
+                                (rd-nat n (rd-get f "cidx")) (rd-nat n (rd-get f "numParams"))
+                                (rd-nat n (rd-get f "numFields")))
+                     (rd-bool n (rd-get f "isUnsafe")))
+             (rd-ctor-records n st rest))))))
+
+;; CONTRACT  rd-rec-records
+;;   pre:  st a state; vs a list of Json values
+;;   post: on return: one (MkPair (RecClaim …) unsafe) per element, an
+;;         object with exactly the fields of a recursor record
+;;   rule: RD-5, RD-6, RD-7
+;;   uses: rd-object, rd-get, rd-name-ref, rd-names, rd-expr-ref, rd-nat,
+;;         rd-bool, rd-rules
+(define (rd-rec-records n st vs)
+  (match vs
+    ((Nil) (Nil))
+    ((Cons v rest)
+     (let f (rd-object n v (list "name" "levelParams" "type" "all" "numParams" "numIndices" "numMotives"
+                                 "numMinors" "rules" "k" "isUnsafe"))
+       (Cons (MkPair (RecClaim (rd-name-ref n st (rd-get f "name")) (rd-names n st (rd-get f "levelParams"))
+                               (rd-expr-ref n st (rd-get f "type")) (rd-names n st (rd-get f "all"))
+                               (rd-nat n (rd-get f "numParams")) (rd-nat n (rd-get f "numIndices"))
+                               (rd-nat n (rd-get f "numMotives")) (rd-nat n (rd-get f "numMinors"))
+                               (rd-rules n st (rd-array n (rd-get f "rules"))) (rd-bool n (rd-get f "k")))
+                     (rd-bool n (rd-get f "isUnsafe")))
+             (rd-rec-records n st rest))))))
+
+;; CONTRACT  rd-rules
+;;   pre:  st a state; vs a list of Json values
+;;   post: on return: one (RuleClaim ctor nfields rhs) per element, an
+;;         object with exactly the fields ctor, nfields, rhs
+;;   rule: RD-5, RD-6, RD-7
+;;   uses: rd-object, rd-get, rd-name-ref, rd-nat, rd-expr-ref
+(define (rd-rules n st vs)
+  (match vs
+    ((Nil) (Nil))
+    ((Cons v rest)
+     (let f (rd-object n v (list "ctor" "nfields" "rhs"))
+       (Cons (RuleClaim (rd-name-ref n st (rd-get f "ctor")) (rd-nat n (rd-get f "nfields"))
+                        (rd-expr-ref n st (rd-get f "rhs")))
+             (rd-rules n st rest))))))
+
+;; CONTRACT  rd-any-unsafe?
+;;   pre:  rs a list of (MkPair claim unsafe)
+;;   post: (True) iff some unsafe is (True)
+;;   rule: M-5
+;;   uses: none
+(define (rd-any-unsafe? rs)
+  (match rs
+    ((Nil) (False))
+    ((Cons r rest) (match r ((MkPair c u) (or u (rd-any-unsafe? rest)))))))
+
+;; CONTRACT  rd-claims
+;;   pre:  rs a list of (MkPair claim unsafe)
+;;   post: the list of the claims, in order
+;;   rule: M-6
+;;   uses: none
+(define (rd-claims rs)
+  (match rs
+    ((Nil) (Nil))
+    ((Cons r rest) (match r ((MkPair c u) (Cons c (rd-claims rest)))))))
+
+;; CONTRACT  rd-pending-names
+;;   pre:  the records of an inductive record, as rd-inductive builds them
+;;   post: the names that the record declares (M-5): for each type its
+;;         name, its ctors list and its all list; then the name of each
+;;         ctor record; then the name of each rec record (with duplicates)
+;;   rule: M-5
+;;   uses: append, rd-claim-names
+(define (rd-pending-names types ctors recs)
+  (append (rd-type-names-lists types) (append (rd-claim-names ctors) (rd-claim-names recs))))
+
+;; CONTRACT  rd-type-names-lists
+;;   pre:  types a list of (MkPair (TypeClaim …) unsafe)
+;;   post: for each type: its name, its ctors list, then its all list
+;;   rule: M-5
+;;   uses: append
+(define (rd-type-names-lists types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons r rest)
+     (match r
+       ((MkPair c u)
+        (match c
+          ((TypeClaim name us ty np ni all ctors nn is-rec is-refl)
+           (Cons name (append ctors (append all (rd-type-names-lists rest)))))))))))
+
+;; CONTRACT  rd-claim-names
+;;   pre:  rs a list of (MkPair claim unsafe), claims CtorClaim or RecClaim
+;;   post: the list of the claim names, in order
+;;   rule: M-5
+;;   uses: none
+(define (rd-claim-names rs)
+  (match rs
+    ((Nil) (Nil))
+    ((Cons r rest)
+     (match r
+       ((MkPair c u)
+        (Cons (match c ((CtorClaim name us ty induct cidx np nf) name)
+                       ((RecClaim name us ty all np ni nm nmin rules k) name))
+              (rd-claim-names rest)))))))
+
+;; CONTRACT  rd-dedup
+;;   pre:  xs a list without closures
+;;   post: the elements of xs without repetitions, each at the position of
+;;         its first occurrence
+;;   rule: M-5
+;;   uses: reverse, rd-dedup-onto
+(define (rd-dedup xs) (reverse (rd-dedup-onto xs (Nil))))
+
+;; CONTRACT  rd-dedup-onto
+;;   pre:  xs, seen lists without closures
+;;   post: the elements of xs not in seen, without repetitions, in reverse
+;;         order of first occurrence, followed by seen
+;;   rule: M-5
+;;   uses: adjoin
+(define (rd-dedup-onto xs seen)
+  (match xs
+    ((Nil) seen)
+    ((Cons x rest) (rd-dedup-onto rest (adjoin x seen)))))
+
+;; CONTRACT  rd-inductive-item
+;;   pre:  tcs a non-empty list of TypeClaim; ccs a list of CtorClaim; rcs a
+;;         list of RecClaim (an inductive record with no unsafe record)
+;;   post: (Check name names (InductiveDecl us p types claims)): us
+;;         and p of the first type claim; types the IndType of each type
+;;         claim with the IndCtor of each ctor claim whose induct equals its
+;;         name, in record order; claims (Claims tcs ccs rcs); name the
+;;         first type name; names as kernel/encoding.md §9 says
+;;   rule: M-6, SPEC §7.7 (Input)
+;;   uses: rd-ind-types, rd-ind-names, rd-dedup
+(define (rd-inductive-item tcs ccs rcs)
+  (match tcs
+    ((Cons t0 rest)
+     (match t0
+       ((TypeClaim name us ty np ni all ctors nn is-rec is-refl)
+        (let types (rd-ind-types tcs ccs)
+          (Check name (rd-dedup (rd-ind-names types tcs ccs rcs))
+                 (InductiveDecl us np types (Claims tcs ccs rcs)))))))))
+
+;; CONTRACT  rd-ind-types
+;;   pre:  tcs a list of TypeClaim; ccs a list of CtorClaim
+;;   post: one (IndType name type ctors) per type claim, ctors the IndCtor
+;;         of each ctor claim whose induct equals name, in record order
+;;   rule: M-6
+;;   uses: rd-ind-ctors
+(define (rd-ind-types tcs ccs)
+  (match tcs
+    ((Nil) (Nil))
+    ((Cons t rest)
+     (match t
+       ((TypeClaim name us ty np ni all ctors nn is-rec is-refl)
+        (Cons (IndType name ty (rd-ind-ctors name ccs)) (rd-ind-types rest ccs)))))))
+
+;; CONTRACT  rd-ind-ctors
+;;   pre:  tname a name; ccs a list of CtorClaim
+;;   post: the (IndCtor name type) of each claim whose induct is tname
+;;   rule: M-6
+;;   uses: none
+(define (rd-ind-ctors tname ccs)
+  (match ccs
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (match c
+       ((CtorClaim name us ty induct cidx np nf)
+        (if (equal induct tname)
+            (Cons (IndCtor name ty) (rd-ind-ctors tname rest))
+            (rd-ind-ctors tname rest)))))))
+
+;; CONTRACT  rd-ind-names
+;;   pre:  types the IndTypes of rd-ind-types; tcs, ccs, rcs the claims
+;;   post: the names that the inductive declaration declares or claims (with
+;;         duplicates): for each type its name, the names of its
+;;         constructors and its recursor name; then for each type claim its
+;;         name, all and ctors; then each ctor claim name; then each rec
+;;         claim name
+;;   rule: M-6, I-REC (the recursor names)
+;;   uses: append, rd-input-names, rd-type-claim-names, rd-claim-list-names
+(define (rd-ind-names types tcs ccs rcs)
+  (append (rd-input-names types)
+          (append (rd-type-claim-names tcs) (append (rd-claim-list-names ccs) (rd-claim-list-names rcs)))))
+
+;; CONTRACT  rd-input-names
+;;   pre:  types a list of IndType
+;;   post: for each type: its name, its constructor names, its recursor name
+;;   rule: I-REC
+;;   uses: append, rec-name, rd-ctor-input-names
+(define (rd-input-names types)
+  (match types
+    ((Nil) (Nil))
+    ((Cons t rest)
+     (match t
+       ((IndType name ty ctors)
+        (Cons name (append (rd-ctor-input-names ctors) (Cons (rec-name name) (rd-input-names rest)))))))))
+
+;; CONTRACT  rd-ctor-input-names
+;;   pre:  ctors a list of IndCtor
+;;   post: the list of their names
+;;   rule: none (accessor)
+;;   uses: none
+(define (rd-ctor-input-names ctors)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons c rest) (match c ((IndCtor name ty) (Cons name (rd-ctor-input-names rest)))))))
+
+;; CONTRACT  rd-type-claim-names
+;;   pre:  tcs a list of TypeClaim
+;;   post: for each claim: its name, its all list, its ctors list
+;;   rule: M-6
+;;   uses: append
+(define (rd-type-claim-names tcs)
+  (match tcs
+    ((Nil) (Nil))
+    ((Cons t rest)
+     (match t
+       ((TypeClaim name us ty np ni all ctors nn is-rec is-refl)
+        (Cons name (append all (append ctors (rd-type-claim-names rest)))))))))
+
+;; CONTRACT  rd-claim-list-names
+;;   pre:  cs a list of CtorClaim or RecClaim
+;;   post: the list of their names
+;;   rule: none (accessor)
+;;   uses: none
+(define (rd-claim-list-names cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (Cons (match c ((CtorClaim name us ty induct cidx np nf) name)
+                    ((RecClaim name us ty all np ni nm nmin rules k) name))
+           (rd-claim-list-names rest)))))
