@@ -9,10 +9,12 @@
   (directory (asdf:system-relative-pathname "lean4lisp" "src/kernel/*.lisp")))
 
 (defun tcb-files ()
-  "The kernel, verdict.lisp, and the export reader (SOUNDNESS.md §2.1)."
+  "The kernel, verdict.lisp, the export reader (SOUNDNESS.md §2.1), and the
+KC input translation (SOUNDNESS.md §2.4)."
   (append (kernel-files)
           (mapcar (lambda (f) (asdf:system-relative-pathname "lean4lisp" f))
-                  '("src/shell/verdict.lisp" "src/shell/json.lisp" "src/shell/export.lisp"))))
+                  '("src/shell/verdict.lisp" "src/shell/json.lisp" "src/shell/export.lisp"
+                    "src/shell/kc-bridge.lisp"))))
 
 (defun code-lines (path)
   "Lines of PATH with ;-comments removed (approximate: ignores ; inside strings)."

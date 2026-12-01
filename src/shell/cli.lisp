@@ -6,7 +6,8 @@
 ;;;;                         Default: ndjson if FILE ends in .ndjson, else sexp.
 ;;;;     --allow-axioms A,B  axiom policy: only these axioms may be used
 ;;;;     --no-axioms         axiom policy: no axioms may be used
-;;;;     --fuel N            reduction fuel per declaration
+;;;;     --fuel N            reduction fuel per declaration (CL kernel steps; a
+;;;;                         KC engine gets N * *KC-FUEL-PER-CL-TICK* KC steps)
 ;;;;     --engine E          the kernel: cl (CL kernel, default), kc (KC kernel,
 ;;;;                         compiled), kc-ref (KC kernel on the reference
 ;;;;                         interpreter kc/ref/interp.lisp)
@@ -60,7 +61,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
              (if (string= path "-")
                  (funcall fn (%stdin-utf-8))
                  (with-open-file (in path :external-format :utf-8) (funcall fn in)))))
-      (let* ((report nil)
+      (let* ((report nil) (certified-count 0)
              (verdicts
               (cond
                 ((string= format "sexp")
@@ -71,10 +72,10 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                 (surface-error (c) (give-up :input "~A" c))
                                 (serious-condition (c)
                                   (give-up :input "cannot parse ~A: ~A" path c)))))
-                   (multiple-value-bind (vs env rep)
+                   (multiple-value-bind (vs env rep n)
                        (check-all decls :policy policy :fuel fuel :engine engine :certify certify)
                      (declare (ignore env))
-                     (setf report rep)
+                     (setf report rep certified-count (or n 0))
                      vs)))
                 ((string= format "ndjson")
                  ;; CHECK-INPUT maps malformed input to REJECTED and an
@@ -89,7 +90,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                                    :engine engine :certify certify))))
                                 (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
                                 (stream-error (c) (give-up :input "cannot read ~A: ~A" path c)))))
-                   (setf report (third items))
+                   (setf report (third items) certified-count (or (fourth items) 0))
                    (first items)))
                 (t (give-up :unsupported "input format ~A is not implemented" format)))))
         (let ((status (aggregate-status verdicts)))
@@ -97,9 +98,11 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
           (format stream "RESULT ~A (~D declarations)~%" (string-upcase (symbol-name status))
                   (length verdicts))
           (when certify
-            (cond ((null report)
-                   (format stream "CERTIFIED (KC reference interpreter, ~D items re-checked)~%"
-                           (length verdicts)))
+            (cond ((and (null report) (zerop certified-count))
+                   (format stream "NOT CERTIFIED: no declaration was checked~%"))
+                  ((null report)
+                   (format stream "CERTIFIED (KC reference interpreter, ~D declarations re-checked)~%"
+                           certified-count))
                   (t (format stream "CERTIFICATION FAILED: the KC reference interpreter disagrees~%")
                      (dolist (line report) (format stream "  ~A~%" line))
                      (format *error-output* "CERTIFICATION FAILED (~D differences)~%" (length report))

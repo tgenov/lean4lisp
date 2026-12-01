@@ -127,3 +127,5 @@ Input declarations come from the input translation (`src/shell/kc-bridge.lisp` t
 Every kernel abort has a tag of calculus.md §5 and a payload. The payload of `(Reject)`, `(Malformed)` and `(Unsupported)` is a string (a list of code points) that describes the failure. Messages are for people only. No verdict depends on them, and the differential tests do not compare them.
 
 An internal invariant violation (a kernel bug) aborts with tag `(MatchFailure)`, like a failed match. Its verdict is UNKNOWN [internal].
+
+A resource bound of the kernel itself (today only the level split limit, SPECIFICATION.md §3.3) aborts with tag `(OutOfFuel)` and an integer payload. Its verdict is UNKNOWN [resource], the same as for machine fuel.

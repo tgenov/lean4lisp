@@ -159,12 +159,15 @@ ENGINE is :CL (the CL kernel, ENV is its environment) or a KC-SESSION."
 ENGINE is :CL, :KC (compiled KC kernel) or :KC-REF (KC kernel on the
 reference interpreter).  ENV is the CL environment; a KC engine starts from
 the empty KC environment.  If CERTIFY is true, a third value is the
-certification report (CERTIFY-REPORT)."
+certification report (CERTIFY-REPORT), and a fourth value is the number of
+declarations that the reference interpreter checked (pending items are not
+checked)."
   (let ((verdicts (%check-items decls env policy fuel engine)))
     (if certify
         (values verdicts env
                 (certify-report verdicts (%check-items decls (make-empty-environment)
-                                                       policy fuel :kc-ref)))
+                                                       policy fuel :kc-ref))
+                (count-if-not #'pending-item-p decls))
         (values verdicts env))))
 
 (defun certify-report (verdicts reference)

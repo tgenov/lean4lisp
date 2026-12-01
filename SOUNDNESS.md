@@ -94,6 +94,8 @@ For a CERTIFIED result, you trust these items. You do **not** trust the CL kerne
 
 Item 6 is a CL dependency of the trust chain: until the reader is ported to KC (`kernel/export.kc`, calculus.md §9 item 6b), a reader bug can make the KC kernel check a term that is not the term in the file (R-READ-1, R-BRIDGE-1). Item 7 is the same code as in §2.1.
 
+The executable `build/lean4lisp` contains the KC kernel as it was read and checked when the image was built (`scripts/build-exe.lisp`), not the `kernel/*.kc` files on disk at run time. To certify against the reviewed source, rebuild the executable from it (`make exe`).
+
 The reference interpreter in `--certify` runs inside the same SBCL process as the CL kernel. The two kernels share no code: the KC kernel uses only the interpreter's values, which are vectors and integers.
 
 ---
