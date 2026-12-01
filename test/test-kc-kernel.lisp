@@ -341,7 +341,17 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
     "(theorem t () (pi ((h (And True True)))
         ((const Eq 1) Nat ((const And.rec 1) True True (fun ((x (And True True))) Nat)
                             (fun ((l True) (r True)) Nat.zero) h) Nat.zero))
-       (fun ((h (And True True))) ((const Eq.refl 1) Nat Nat.zero)))"))
+       (fun ((h (And True True))) ((const Eq.refl 1) Nat Nat.zero)))"
+    ;; I-NESTED, R-IOTA-ETA: the auxiliary recursor T.rec_1 has the major
+    ;; premise type Box (the nested inductive J), so structure eta on a
+    ;; variable major premise of type Box T lets iota fire.
+    "(inductive () 1 ((Box (-> Type Type) ((Box.mk (pi ((a Type) (x a)) (Box a)))))))
+     (inductive () 0 ((T Type ((T.mk (-> (Box T) T))))))
+     (theorem t () (pi ((b (Box T)))
+        ((const Eq 1) Nat ((const T.rec_1 1) (fun ((t T)) Nat) (fun ((c (Box T))) Nat)
+                             (fun ((c (Box T)) (ih Nat)) ih) (fun ((x T) (ih Nat)) Nat.zero) b)
+                      Nat.zero))
+       (fun ((b (Box T))) ((const Eq.refl 1) Nat Nat.zero)))"))
 
 (deftest kc-kernel-m3-targeted-inputs-agree ()
   (let ((stats (make-diff-stats))
@@ -357,6 +367,17 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
   (loop for item in (read-export-file "inductive/lean-nested.ndjson")
         until (equal (name-to-string (input-name item)) type-name)
         collect item))
+
+(deftest kc-kernel-nested-fixture-accepted ()
+  ;; Every declaration of lean-nested.ndjson is ACCEPTED on both KC engines.
+  ;; The differential tests exclude resource verdicts, so a defect that only
+  ;; makes the translation loop to its bound (OutOfFuel) needs this check.
+  (let ((path (asdf:system-relative-pathname "lean4lisp" "test/data/export/inductive/lean-nested.ndjson")))
+    (dolist (e '(:kc :kc-ref))
+      (dolist (v (export-verdicts path e))
+        (check (eq (verdict-status v) :accepted) "~A: ~A ~A ~A" e
+               (and (verdict-name v) (name-to-string (verdict-name v)))
+               (verdict-key v) (verdict-message v))))))
 
 (deftest kc-kernel-nested-forgeries-agree ()
   (let ((stats (make-diff-stats)))
@@ -396,6 +417,28 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                                            (rules (lean4lisp.kernel::rec-claim-rules r1)))
                                       (substitute (copy-rec-claim r1 :rules (reverse rules)) r1 recs)))))))
     (check (>= (ds-compared stats) 20))))
+
+;;; Targeted literal inputs: each separates one KC literal check that the
+;;; recorded literal tests do not separate (found by scripts/mutants.py).
+(defparameter *literal-targeted-corpus*
+  '(;; C-NATLIT against Nat.succ x with x stuck: natLit 3 ≢ Nat.succ a.
+    "(axiom a () Nat)
+     (theorem t () ((const Eq 1) Nat 3 (Nat.succ a)) ((const Eq.refl 1) Nat 3))"
+    ;; ... and natLit 3 ≡ Nat.succ b when b ≡ natLit 2.
+    "(def b () Nat 2)
+     (theorem t () ((const Eq 1) Nat 3 (Nat.succ b)) ((const Eq.refl 1) Nat 3))"
+    ;; R-NATOP size guard on a result just above B = 2^22 bits: cheap to
+    ;; compute without the guard, so a missing guard changes the verdict.
+    "(theorem t () ((const Eq 1) Nat (Nat.pow 2 4194305) (Nat.mul 2 (Nat.pow 2 4194304)))
+       ((const Eq.refl 1) Nat (Nat.pow 2 4194305)))"))
+
+(deftest kc-kernel-literal-targeted-inputs-agree ()
+  (let ((stats (make-diff-stats))
+        (prelude (loop for src in (list *lit-nat-bool-eq* *lit-add* *lit-ops*) append (decls src))))
+    (dolist (src *literal-targeted-corpus*)
+      (dolist (mode '(:validated :assume))
+        (diff-decls src (append prelude (decls src)) stats :engines '(:kc :kc-ref) :mode mode)))
+    (check (plusp (ds-compared stats)))))
 
 ;;; ------------------------------------------------------------------
 ;;; 2. Declarations built directly (input values the surface syntax cannot

@@ -288,10 +288,10 @@
 ;;   rule: T-NATLIT, T-STRLIT
 ;;   uses: name-insert, nm2, nat-name
 (define (literal-constants k)
-  (let nat (list (nat-name) (nm2 "Nat" "zero") (nm2 "Nat" "succ"))
+  (let nats (list (nat-name) (nm2 "Nat" "zero") (nm2 "Nat" "succ"))
     (cond ((= k 0) (Nil))
-          ((= k 1) (names-sorted nat))
-          (else (names-sorted (append nat (list (Str (Anon) "Char") (nm2 "Char" "ofNat")
+          ((= k 1) (names-sorted nats))
+          (else (names-sorted (append nats (list (Str (Anon) "Char") (nm2 "Char" "ofNat")
                                                 (nm2 "List" "nil") (nm2 "List" "cons")
                                                 (nm2 "String" "ofList"))))))))
 

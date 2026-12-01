@@ -42,8 +42,9 @@ The trusted kernel is moving into KC, a minimal calculus specified in [doc/desig
 - Done: the KC kernel for the Milestone 1 and 2 fragment (`kernel/*.kc`, encoding in [kernel/encoding.md](kernel/encoding.md)): names, levels, locally nameless expressions with de Bruijn levels for free variables, an AVL environment, whnf, definitional equality (lazy delta, eta, proof irrelevance), inference, and axiom, definition, theorem and opaque declarations with axiom tracking. Every function has a CONTRACT header (CORRECTNESS.md).
 - Done: engine selection and certification in the CLI. The differential tests give the same verdict on the CL and KC kernels for the whole unit corpus, the M3 test inputs, generated terms and the export fixtures.
 - Arena (234 files, `perf/magma` skipped, 2026-12-01): `--engine cl` 0 wrong, 102 correct accept, 79 correct reject, 53 declined; `--engine kc` 0 wrong, 106 correct accept, 80 correct reject, 47 declined, 1 timeout (`perf/beta-ladder`, which CL declines at a literal). KC accepts four `perf` files that CL declines for lack of fuel, because of the memo table (ADR-016). `--engine kc --certify`: every accepted file is CERTIFIED; six heavy files time out at 120 s (the reference interpreter re-checks everything).
-- Done: inductive types (mutual, reflexive; nested gives UNKNOWN), generated recursors with the I-EXPORT comparison, iota and K-iota, projections, structure and unit eta, and quotients in the KC kernel (`kernel/inductive.kc`, `kernel/quot.kc`), with the sharing strategies of ADR-016 in all three KC paths.
-- Not done: the export reader in KC. The Common Lisp reader and `src/shell/kc-bridge.lisp` are still part of the certified trust chain (SOUNDNESS.md §2.4). Literals are not in the KC kernel; they give UNKNOWN.
+- Done (2026-12-01): Nat and String literals with validated or reported acceleration (`kernel/literal.kc`; trust modes in the environment, ARCHITECTURE.md ADR-017) and nested inductive types through the auxiliary mutual translation (`kernel/nested.kc`). The differential tests have no allowance: any CL/KC difference fails, including the axioms and extension IDs of accepted declarations.
+- Done: inductive types (mutual, reflexive, nested), generated recursors with the I-EXPORT comparison, iota and K-iota, projections, structure and unit eta, and quotients in the KC kernel (`kernel/inductive.kc`, `kernel/quot.kc`), with the sharing strategies of ADR-016 in all three KC paths.
+- Not done: the export reader in KC. The Common Lisp reader and `src/shell/kc-bridge.lisp` are still part of the certified trust chain (SOUNDNESS.md §2.4).
 
 ```sh
 lean4lisp check --engine cl FILE        # CL prototype kernel (default)
@@ -106,7 +107,7 @@ L4L_SEED=12345 L4L_TEST=prop-defeq make test
 src/kernel/   trusted logical core (package LEAN4LISP.KERNEL)
 src/shell/    readers, KC bridge, verdicts, CLI (trusted: verdict.lisp, the readers;
               kc-bridge.lisp for the certified path)
-kernel/       the kernel in KC (M1+M2+M3, without literals) and its encoding
+kernel/       the kernel in KC (M1+M2+M3, literals, nested inductives) and its encoding
 kc/           KC reference interpreters (kc/ref/), compiler, differential tests
 test/         tests: unit, property, metamorphic, TCB static checks
 examples/     small inputs in the test surface syntax (.l4l)

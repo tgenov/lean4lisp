@@ -459,6 +459,8 @@ MUTANTS = [
      "(and (validated-ops? env0 (natop-needs op))", "(and (True)"),
     ("kc-natop-sub-not-truncated", "kernel/literal.kc",
      "((OpSub) (if (< a b) 0 (- a b)))", "((OpSub) (- a b))"),
+    ("kc-natop-validation-keeps-mode", "kernel/literal.kc",
+     "(env0 (env-insert (env-with-mode env (NatOff)) name c))", "(env0 (env-insert env name c))"),
     ("kc-natlit-compare-ignores-value", "kernel/literal.kc",
      "((NatLit n) (= m n))", "((NatLit n) (True))"),
     ("kc-strlit-compare-ignores-value", "kernel/literal.kc",
@@ -570,9 +572,6 @@ EQUIVALENT = [
     ("kc-natop-off-mode-ignored", "kernel/literal.kc",
      "((NatOff) (None))", "((NatOff) (match (natop-of c) ((Some op) (natop-step s op c ls (app-args e))) ((None) (None))))",
      "in the mode off NATOP-VALID never runs (make-constant), so no constant is validated, and natop-step needs a validated constant or the mode NatAssume"),
-    ("kc-natop-validation-keeps-mode", "kernel/literal.kc",
-     "(env0 (env-insert (env-with-mode env (NatOff)) name c))", "(env0 (env-insert env name c))",
-     "the equations have the free variables x, y in the argument that the recursion inspects, so no R-NATOP redex (two literals) occurs while they are checked"),
     ("kc-nested-original-ctors-not-checked", "kernel/nested.kc",
      "(ctors-ok (check-original-ctors env4 oblk sp origs))", "(ctors-ok (True))",
      "R-NEST-1: the self-check of the translated-back recursors applies the original constructors, so it rejects the same inputs (each of the two checks alone suffices)"),
@@ -599,8 +598,13 @@ def run_mutant(root, rel, old, new):
         open(path, "w", encoding="utf-8").write(text.replace(old, new))
         env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
                    XDG_CACHE_HOME=os.path.join(tmp, "cache"))
-        r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
-                           env=env, capture_output=True, text=True, timeout=900)
+        try:
+            r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
+                               env=env, capture_output=True, text=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            # The suite does not finish: a mutant that makes a test hang
+            # (for example a removed size guard) is detected.
+            return "killed"
         return "survived" if r.returncode == 0 else "killed"
 
 def main():
