@@ -1,4 +1,4 @@
-# Checkpoint: 2026-12-01
+# Checkpoint: 2026-12-02
 
 Work stopped here on request, to free local CPU. Use this note to resume on another machine.
 
@@ -32,35 +32,11 @@ Arena on the merged build (60 s timeout, `--jobs 4`), with 0 wrong verdicts. Whe
 
 The KC errors are host stack exhaustion. The verdict is UNKNOWN, never accept.
 
-## Work in progress: WP-R (the export reader in KC, ADR-024)
+## WP-R: merged into `dev` (2026-12-02, not pushed)
 
-The branch is `wip/wp-r-kc-reader` on origin (local worktree branch `worktree-agent-aab3acff5360e31e7`). It is **not reviewed and not verified**. The agent stopped while it was updating the documents (SOUNDNESS.md was next).
+The export reader in KC (ADR-024) is merged (merge 1f68d60). The CL reader and `kc-bridge.lisp` are now only the differential oracle. `--certify` also compares the axiom and extension sets of each verdict. The interpreter budget is 460 lines plus 90 lines for the JSON step (part i); the user accepted this.
 
-Goal: remove the CL reader (`src/shell/json.lisp`, `src/shell/export.lisp`) and the bridge (`src/shell/kc-bridge.lisp`) from the certified trust chain. A certified verdict must then depend only on these items:
-
-- the reference interpreter;
-- a minimal JSON-to-value step, specified in calculus.md §9 item 6a. It stays as assumption A-JSON;
-- `kernel/*.kc`.
-
-The CL reader stays as the differential oracle.
-
-Done on the branch (first commit 4874f20, then the WIP checkpoint cb75905):
-
-- `kernel/export.kc` (about 1,050 lines);
-- a JSON step in both interpreters;
-- `src/shell/kc-driver.lisp`;
-- `test/test-kc-reader.lisp`;
-- `kc-read-*` mutants;
-- `make kc-reader-diff` (`kc/test/reader-diff.lisp`);
-- partial document updates.
-
-To do before the merge:
-
-1. Finish the documents: SOUNDNESS.md (TCB table row 6, risks), CORRECTNESS.md (O-READ-1, A-JSON), ARCHITECTURE.md (ADR-024), ROADMAP.md.
-2. Run `make test`, `make traceability`, `make kc-test`, `make kc-diff` and `make kc-reader-diff`, plus every `kc-read-*` mutant (`python3 scripts/mutants.py kc-read`).
-3. Check the interpreter line budget (460 lines) and `make tcb-size`.
-4. Run the Arena with the KC reader: 0 wrong verdicts, and no difference from the CL reader.
-5. Review the branch for removed tests or mutants. Then merge into `dev` with a signed merge.
+Verified on this machine (SBCL 2.6.11): `make test`, `kc-test`, `kc-diff`, `kc-reader-diff` and the full mutant run all pass; `make traceability` gives no diff. Arena: 0 wrong verdicts with both readers and with `--certify` (README.md *Status*). The branch `wip/wp-r-kc-reader` on origin is now stale.
 
 ## Then (roadmap)
 
@@ -76,3 +52,5 @@ To do before the merge:
 - SBCL needs `--dynamic-space-size 4096`; the executable build uses 8192. The Makefile and scripts set this.
 - Commits are signed through 1Password. If signing fails, stop and unlock 1Password.
 - Get the Arena corpus with `make fetch-arena`.
+- `make kc-test` needs `TMPDIR` set: `kc/test/level-bench.lisp` writes to `$TMPDIR` and fails when it is unset.
+- The 14 KC Arena errors (host stack exhaustion, UNKNOWN) on SBCL 2.6.11 are 5 more than the 9 recorded on the earlier machine.
