@@ -178,25 +178,28 @@
 (deftest export-unsafe-and-partial-are-unknown ()
   (let ((vs (file-verdicts "unsafe-decls.ndjson")))
     (check (equal (verdict-summary vs)
-                  '(("U" :unknown :unsupported) ("q" :unknown :dependency)
+                  '(("U" :unknown :unsupported) ("q" :rejected :kernel-rule)
                     ("V" :unknown :unsupported) ("W" :unknown :unsupported)
-                    ("r" :unknown :dependency)))
+                    ("r" :rejected :kernel-rule)))
            "~S" (verdict-summary vs))
     (check (search "unsafe/partial declarations are outside proof checking"
                    (verdict-message (first vs))))
-    (check (eq (aggregate-status vs) :unknown))))
+    ;; V-6: a safe declaration that uses an unsafe or partial constant is
+    ;; rejected (arena tutorial/140_falseFromUnsafe, 141_falseFromPartial).
+    (check (search "uses the unsafe or partial constant" (verdict-message (second vs))))
+    (check (eq (aggregate-status vs) :rejected))))
 
 (deftest export-unsupported-declarations ()
   (let ((vs (file-verdicts "unsupported-decls.ndjson")))
-    ;; The dependents get [dependency], not [kernel-rule]: the names of the
-    ;; pending items are marked failed (V-4).  The safe opaque O is a kernel
-    ;; declaration (M-4); its value uses the pending MyTrue.
+    ;; MyTrue is an unsafe inductive, so it is a pending item.  t and the safe
+    ;; opaque O (M-4) use it directly: REJECTED (V-6).  s uses O, which failed
+    ;; but is not unsafe: UNKNOWN [dependency] (V-4).
     (check (equal (verdict-summary vs)
-                  '(("MyTrue" :unknown :unsupported) ("t" :unknown :dependency)
-                    ("O" :unknown :dependency)
+                  '(("MyTrue" :unknown :unsupported) ("t" :rejected :kernel-rule)
+                    ("O" :rejected :kernel-rule)
                     ("s" :unknown :dependency) ("free" :accepted :ok)))
            "~S" (verdict-summary vs))
-    (check (eq (aggregate-status vs) :unknown)))
+    (check (eq (aggregate-status vs) :rejected)))
   (let ((ind (first (read-export-file "unsupported-decls.ndjson"))))
     (check (pending-item-p ind))
     (check (eq (pending-item-kind ind) :inductive))
@@ -253,7 +256,8 @@
     (check (= 1 (code (export-path "duplicate-index.ndjson"))))
     (check (= 1 (code (export-path "bad-utf8.ndjson"))))
     (check (= 2 (code (export-path "version-3-0-0.ndjson"))))
-    (check (= 2 (code (export-path "unsupported-decls.ndjson"))))
+    (check (= 1 (code (export-path "unsupported-decls.ndjson"))))
+    (check (= 2 (code (export-path "opaque-decls.ndjson"))))
     (check (= 4 (code (export-path "no-such-file.ndjson"))))
     (check (= 0 (code (export-path "poly-id.ndjson") :format "ndjson")))
     ;; Without --format, only the .ndjson extension selects the reader.

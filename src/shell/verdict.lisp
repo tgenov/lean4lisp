@@ -10,6 +10,9 @@
 ;;;;        declaration in the run gets UNKNOWN.
 ;;;;   V-4  A declaration that refers to a constant that failed (or was never
 ;;;;        added) is not accepted.
+;;;;   V-6  A declaration that refers to an unsafe or partial constant (a
+;;;;        pending item marked unsafe) is REJECTED, as in the reference
+;;;;        kernel (SPECIFICATION.md §7.8).
 ;;;;
 ;;;; Status / category table:
 ;;;;   kernel-rejection        REJECTED  :kernel-rule
@@ -18,6 +21,7 @@
 ;;;;   unsupported-construct   UNKNOWN   :unsupported
 ;;;;   resource-exhausted      UNKNOWN   :resource
 ;;;;   depends on a failure    UNKNOWN   :dependency
+;;;;   uses unsafe or partial  REJECTED  :kernel-rule  (V-6)
 ;;;;   any other condition     UNKNOWN   :internal
 ;;;;   PENDING-ITEM            UNKNOWN   :unsupported  (export.lisp; V-4 applies)
 ;;;; For a whole input (CHECK-INPUT), a failure while reading gives one verdict:
@@ -69,6 +73,15 @@ not enter ENV earlier in this run."
       (return-from check-one
         (%fail :rejected :kernel-rule decl "the name ~A is already used by an earlier declaration"
                (name-to-string reused)))))
+  ;; V-6: a safe declaration must not use an unsafe or partial constant
+  ;; (SPECIFICATION.md §7.8).  The reference kernel rejects it.
+  (let ((unsafe-deps (remove-if-not (lambda (c) (eq (gethash c failed) :unsafe))
+                                    (input-constants decl))))
+    (when unsafe-deps
+      (mark-failed decl failed)
+      (return-from check-one
+        (%fail :rejected :kernel-rule decl "a safe declaration uses the unsafe or partial constant ~{~A~^, ~}"
+               (mapcar #'name-to-string unsafe-deps)))))
   (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed)) (input-constants decl))))
     (when bad-deps
       (mark-failed decl failed)
@@ -124,7 +137,7 @@ More failed names can only give fewer ACCEPTED verdicts."
   "A PENDING-ITEM is never checked.  Its verdict is UNKNOWN, and all its
 names are marked failed, so no dependent is accepted (V-4)."
   (dolist (n (pending-item-names item))
-    (setf (gethash n failed) t))
+    (setf (gethash n failed) (if (pending-item-unsafe item) :unsafe t)))
   (%make-verdict :unknown :unsupported (first (pending-item-names item))
                  (format nil "~A (declares ~{~A~^, ~})" (pending-item-reason item)
                          (mapcar #'name-to-string (pending-item-names item)))

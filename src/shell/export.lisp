@@ -83,7 +83,8 @@
 
 (in-package #:lean4lisp)
 
-(defstruct (pending-item (:constructor make-pending-item (kind names reason data))
+(defstruct (pending-item (:constructor make-pending-item (kind names reason data
+                                                          &optional unsafe))
                          (:copier nil))
   "A declaration that the kernel does not check yet.
 KIND is :AXIOM, :DEFINITION, :OPAQUE, :QUOT or :INDUCTIVE.  NAMES are all the
@@ -92,7 +93,10 @@ plist, kept for a later milestone.  It is not used for any verdict now."
   (kind nil :type keyword :read-only t)
   (names '() :type list :read-only t)
   (reason "" :type string :read-only t)
-  (data nil :read-only t))
+  (data nil :read-only t)
+  ;; T for an unsafe or partial declaration (SPECIFICATION.md §7.8): a safe
+  ;; declaration that uses one of its names is REJECTED (verdict.lisp).
+  (unsafe nil :type boolean :read-only t))
 
 (defvar *line* 0 "Number of the line that the reader processes.")
 (defvar *names*) (defvar *levels*) (defvar *exprs*)
@@ -294,8 +298,9 @@ other key and its value."
                (t (%bad "unknown expression record kind ~S" kind)))
              "expression")))
 
-(defun %pending (kind names reason data)
-  (make-pending-item kind (remove-duplicates names :test #'eq :from-end t) reason data))
+(defun %pending (kind names reason data &optional unsafe)
+  (make-pending-item kind (remove-duplicates names :test #'eq :from-end t) reason data
+                     (and unsafe t)))
 
 (defun %read-decl (kind v)
   "Return one input item for the declaration record KIND with payload V."
@@ -304,7 +309,7 @@ other key and its value."
      (let ((r (%record v +axiom-spec+ kind)))
        (if (getf r :unsafe)
            (%pending :axiom (list (getf r :name))
-                     "unsafe/partial declarations are outside proof checking" r)
+                     "unsafe/partial declarations are outside proof checking" r t)
            (make-axiom-decl (getf r :name) (getf r :level-params) (getf r :type)))))
     ((string= kind "def")
      ;; HINTS and ALL are untrusted and have no effect on checking.
@@ -313,7 +318,7 @@ other key and its value."
            (make-definition-decl (getf r :name) (getf r :level-params)
                                  (getf r :type) (getf r :value))
            (%pending :definition (list (getf r :name))
-                     "unsafe/partial declarations are outside proof checking" r))))
+                     "unsafe/partial declarations are outside proof checking" r t))))
     ((string= kind "thm")
      (let ((r (%record v +thm-spec+ kind)))
        (make-theorem-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :value))))
@@ -323,7 +328,7 @@ other key and its value."
        (if (not (getf r :unsafe))
            (make-opaque-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :value))
            (%pending :opaque (list (getf r :name))
-                     "unsafe/partial declarations are outside proof checking" r))))
+                     "unsafe/partial declarations are outside proof checking" r t))))
     ((string= kind "quot")
      ;; M-7: the kernel compares the record with the fixed quotient types.
      (let ((r (%record v +quot-spec+ kind)))
@@ -346,7 +351,7 @@ PENDING-ITEM when the kernel must not check it."
                         (mapcar (lambda (c) (getf c :name)) recs))))
     (cond
       ((some (lambda (x) (getf x :unsafe)) (append types ctors recs))
-       (%pending :inductive names "unsafe/partial declarations are outside proof checking" r))
+       (%pending :inductive names "unsafe/partial declarations are outside proof checking" r t))
       ((null types)
        (%pending :inductive names "an inductive record without types is not supported" r))
       (t

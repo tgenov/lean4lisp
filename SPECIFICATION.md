@@ -222,7 +222,7 @@ All rules below are [MATH] unless marked otherwise.
 
 - An unknown constant is a REJECT.
 - A wrong number of levels is a REJECT. This covers arena tests `const-level-arity` and `constlevels`.
-- [LEAN] future: a safe declaration must not reference an unsafe or partial constant (§7.8).
+- [LEAN] A safe declaration must not reference an unsafe or partial constant (§7.8, V-6).
 
 Tests: `decl-constant-level-arity`, `decl-unknown-constant`.
 
@@ -536,7 +536,7 @@ Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inducti
 
 **Self-check [ARCH].** After generation, the kernel type-checks each recursor type and checks that each rhs has the rule type `Π ps motives minors bs, motive_k idx_c (c ps bs)`. The checks above imply both. A failure is a kernel bug: INVARIANT (UNKNOWN), never ACCEPTED.
 
-**Divergences.** I-UNIV, I-ELIM and I-K use level equivalence, not syntax (as D-1). The type telescope uses whnf; the constructor telescope does not. Axiom tracking: every constant of the block has the axioms of the constants used in the types and the constructor types.
+**Divergences.** I-UNIV, I-ELIM and I-K use level equivalence, not syntax (as D-1). [LEAN] The reference kernel removes type annotations (`outParam`, `optParam`, `autoParam`, …) from the parameter types of the recursors it generates; this kernel keeps the parameter types as written, because removing them would identify these constants by name. The two recursor types are definitionally equal (each annotation is an identity definition), so I-EXPORT accepts Lean's claim through its conversion path, after the claim type-checks. On the arena `good/` corpus, all 220 uses of the conversion path are of this kind. The type telescope uses whnf; the constructor telescope does not. Axiom tracking: every constant of the block has the axioms of the constants used in the types and the constructor types.
 
 Tests: `test/test-inductive.lisp`.
 
@@ -545,7 +545,7 @@ Tests: `test/test-inductive.lisp`.
 [ARCH] Unsafe and partial declarations are excluded.
 
 - A declaration marked unsafe or partial gets UNKNOWN (declined), never ACCEPTED.
-- A safe declaration that references one gets UNKNOWN (dependency).
+- [LEAN] A safe declaration that references one directly gets REJECTED (V-6 in `verdict.lisp`), as in the reference kernel ("safe declaration must not contain partial declaration"; arena `tutorial/140_falseFromUnsafe`, `141_falseFromPartial`). A declaration that references it only through another failed declaration gets UNKNOWN (dependency, V-4).
 - The kernel `DECL` has no unsafe or partial flag, and the kernel has no relaxed check. The shell must never pass an unsafe or partial declaration to the kernel. The shell gives such a declaration the verdict UNKNOWN itself.
 
 [L4L §5] lists the checks that the reference kernel disables for these declarations.
@@ -681,6 +681,7 @@ From `src/shell/verdict.lisp`:
 | `unsupported-construct` | UNKNOWN | `unsupported` |
 | `resource-exhausted`, `storage-condition` | UNKNOWN | `resource` |
 | uses a constant that was not accepted | UNKNOWN | `dependency` |
+| uses an unsafe or partial constant (§7.8) | REJECTED | `kernel-rule` |
 | any other condition | UNKNOWN | `internal` |
 | pending item from the export reader (§8.3) | UNKNOWN | `unsupported` |
 

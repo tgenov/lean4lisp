@@ -112,6 +112,7 @@ Each reduction, conversion and declaration rule has a `DEFRULE-DOC` entry. These
 | V-3 | After a `storage-condition`, every later declaration in the run is UNKNOWN. | Tested: `verdict-storage-condition-taints-image`. |
 | V-4 | A declaration that uses a constant that was not accepted is not accepted. The names of a pending item from the export reader count as not accepted. | Tested: `verdict-dependency`, `export-unsupported-declarations`, `export-unsafe-and-partial-are-unknown`. |
 | V-5 | A name used by an earlier item of the input that did not enter the environment (failed, pending, unsupported) cannot be declared again: REJECTED. | Tested: `verdict-name-reuse-after-failure`; mutant `verdict-allow-name-reuse`. |
+| V-6 | A declaration that uses an unsafe or partial constant directly is REJECTED (SPEC §7.8), as in the reference kernel. It is never ACCEPTED in any case (V-4). | Tested: `export-unsafe-and-partial-are-unknown`; mutant `verdict-unsafe-dependency-not-rejected`. |
 
 ### §3.3 Conversion soundness obligation
 

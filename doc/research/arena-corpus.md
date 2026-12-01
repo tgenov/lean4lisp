@@ -253,6 +253,7 @@ make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 -
 | M3 stage 2: R-IOTA, R-IOTA-K, theorems unfold (Q-3), safe `opaque` records | 0 | 85 | 63 | 3 | 83 | 0 | 0 |
 | M3 stage 3: T-PROJ, R-PROJ, C-PROJ, C-ETA-STRUCT, C-UNIT, R-IOTA-ETA | 0 | 96 | 76 | 0 | 62 | 0 | 0 |
 | M3 stage 4: quotients (Q-INIT, R-QUOT) | 0 | 102 | 77 | 0 | 55 | 0 | 0 |
+| V-6: a safe declaration that uses an unsafe or partial constant is rejected | 0 | 102 | 79 | 0 | 53 | 0 | 0 |
 
 Notes on stage 1:
 
@@ -275,6 +276,12 @@ Notes on stage 4:
 
 - `tutorial/126` … `131` are accepted; `bugs/quot-bad-type` is rejected by Q-INIT.
 - Declines (55): Nat literals 39 (the largest group; milestone M2-LIT), nested inductives 4, fuel exhaustion 5, unsafe or partial 2 (`140_falseFromUnsafe`, `141_falseFromPartial`; the reference kernel rejects them, see below), dependencies only 5.
+
+Notes after V-6:
+
+- `140_falseFromUnsafe` and `141_falseFromPartial` are correct rejects.
+- Remaining declines (53): Nat or String literals 39 (M2-LIT), nested inductives 4 (`bugs/nested-*`, `rec-rule-proof-irrel-nested`; all `bad/`), fuel exhaustion 5 (performance of lazy delta on the Courant–Leroy tests `church-numerals`, `discarded-argument`, `discarded-argument-match`, `refute-cheap-last`, `shared-subterm`), and 5 whose first non-dependency decline is one of these.
+- I-EXPORT conversion path: on the `good/` corpus, 220 claimed recursor types and rules are not syntactically equal to the generated ones. In every case the difference is a type annotation (`outParam` and similar) in a parameter type, which the reference kernel removes (SPECIFICATION.md §7.7, Divergences). The claims type-check and convert.
 
 ## Our checker before the NDJSON reader (historical)
 
