@@ -1,0 +1,11 @@
+{
+  "archive": "https://arena.lean-lang.org/round/2026-09/lean-arena-tests.tar.gz",
+  "sha256": "98a69742b538296c5f413d0527dfeef8c4d1815fe64b12c8623cd33de63bee0d",
+  "workloads": [
+    {"path": "good/init-prelude.ndjson", "purpose": "Production Lean Init.Prelude", "stride": 20},
+    {"path": "good/tutorial/107_proofIrrelevanceUnderBinder.ndjson", "purpose": "Proof irrelevance under a binder", "stride": 1},
+    {"path": "bad/tutorial/105_proofIrrelevanceBad.ndjson", "purpose": "Invalid proof-irrelevance control", "stride": 1},
+    {"path": "good/other/nat-lit-add.ndjson", "purpose": "Natural-number literal reduction", "stride": 1},
+    {"path": "good/perf/repeated-subproblem.ndjson", "purpose": "Designed repetition stress case", "stride": 1}
+  ]
+}

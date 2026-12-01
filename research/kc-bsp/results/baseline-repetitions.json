@@ -1,0 +1,169 @@
+{
+  "core_revision": "d5b3cbcb655c99921fb10a7e09e3b2d63f2d8685",
+  "archive_sha256": "98a69742b538296c5f413d0527dfeef8c4d1815fe64b12c8623cd33de63bee0d",
+  "host": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.6",
+  "sbcl": "SBCL 2.6.11",
+  "hash_seed": "0",
+  "fuel": 100000,
+  "repeats": 3,
+  "reference_python_sha256": "16e493fbc4fc3f59cf4c6685b2f87b4795349c0f6e4ca5ffb04acc7a23edaaca",
+  "note": "Three timing repetitions from the initial pilot harness. These time only the unchanged reference. The final instrumentation run provides graph evidence.",
+  "workloads": [
+    {
+      "path": "good/init-prelude.ndjson",
+      "sha256": "fc440bd35aa4ecb244836eef0c2e31c578ac4460f42665f4e8305cbc2cd2104d",
+      "declarations": 1777,
+      "baseline": [
+        {
+          "wall_s": 56.93394454201916,
+          "cpu_s": 56.504003,
+          "outcomes": {
+            "Ok": 971,
+            "Unsupported": 158,
+            "Reject": 644,
+            "OutOfFuel": 4
+          }
+        },
+        {
+          "wall_s": 55.37156200001482,
+          "cpu_s": 55.286267,
+          "outcomes": {
+            "Ok": 971,
+            "Unsupported": 158,
+            "Reject": 644,
+            "OutOfFuel": 4
+          }
+        },
+        {
+          "wall_s": 57.11937129194848,
+          "cpu_s": 56.824454,
+          "outcomes": {
+            "Ok": 971,
+            "Unsupported": 158,
+            "Reject": 644,
+            "OutOfFuel": 4
+          }
+        }
+      ]
+    },
+    {
+      "path": "good/tutorial/107_proofIrrelevanceUnderBinder.ndjson",
+      "sha256": "2413a64fd681d48cd584dff944b05613b1ba35edf1ab664addd867774a351f71",
+      "declarations": 7,
+      "baseline": [
+        {
+          "wall_s": 0.02694245899328962,
+          "cpu_s": 0.026907999999991716,
+          "outcomes": {
+            "Ok": 7
+          }
+        },
+        {
+          "wall_s": 0.02630091697210446,
+          "cpu_s": 0.02628399999997555,
+          "outcomes": {
+            "Ok": 7
+          }
+        },
+        {
+          "wall_s": 0.02687045797938481,
+          "cpu_s": 0.02683600000000297,
+          "outcomes": {
+            "Ok": 7
+          }
+        }
+      ]
+    },
+    {
+      "path": "bad/tutorial/105_proofIrrelevanceBad.ndjson",
+      "sha256": "9423911316ad18c0ec158f1f004f9e79c3a0f9580bb6a1a0f798cf04066e5a27",
+      "declarations": 3,
+      "baseline": [
+        {
+          "wall_s": 0.0450666660326533,
+          "cpu_s": 0.044822000000010576,
+          "outcomes": {
+            "Ok": 2,
+            "Reject": 1
+          }
+        },
+        {
+          "wall_s": 0.04272324999328703,
+          "cpu_s": 0.04261199999996279,
+          "outcomes": {
+            "Ok": 2,
+            "Reject": 1
+          }
+        },
+        {
+          "wall_s": 0.05587900005048141,
+          "cpu_s": 0.055831000000011954,
+          "outcomes": {
+            "Ok": 2,
+            "Reject": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "good/other/nat-lit-add.ndjson",
+      "sha256": "f30784ee87c3d61f73ca7036295dea1034f1d8796b574ab232ab45999cae7faa",
+      "declarations": 15,
+      "baseline": [
+        {
+          "wall_s": 0.5757193330209702,
+          "cpu_s": 0.5740979999999922,
+          "outcomes": {
+            "Ok": 14,
+            "Unsupported": 1
+          }
+        },
+        {
+          "wall_s": 0.5321087919874117,
+          "cpu_s": 0.5310559999999782,
+          "outcomes": {
+            "Ok": 14,
+            "Unsupported": 1
+          }
+        },
+        {
+          "wall_s": 0.5489767499966547,
+          "cpu_s": 0.547347000000002,
+          "outcomes": {
+            "Ok": 14,
+            "Unsupported": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "good/perf/repeated-subproblem.ndjson",
+      "sha256": "97ec5a16351fb60e171f67ff3ff292e4a166a59bc7af3772cc782f77ec26dfc8",
+      "declarations": 5,
+      "baseline": [
+        {
+          "wall_s": 0.40463695803191513,
+          "cpu_s": 0.4034379999999942,
+          "outcomes": {
+            "Ok": 5
+          }
+        },
+        {
+          "wall_s": 0.38357775000622496,
+          "cpu_s": 0.38292999999998756,
+          "outcomes": {
+            "Ok": 5
+          }
+        },
+        {
+          "wall_s": 0.4201558750355616,
+          "cpu_s": 0.3944670000000201,
+          "outcomes": {
+            "Ok": 5
+          }
+        }
+      ]
+    }
+  ]
+}
