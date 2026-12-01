@@ -1,6 +1,6 @@
 # Lean4Lisp Soundness
 
-Status: Milestone 3 (in progress), Milestone 2 (kernel part) and the export reader of Milestone 4, 2026-12-01.
+Status: Milestone 3 (CL prototype), Milestone 2, the export reader of Milestone 4, and the KC port of the M1+M2 kernel with `--certify`, 2026-12-01.
 
 This document states what an ACCEPTED verdict means, what you must trust to rely on it, and the known risks. The primary objective of the project is to minimise this trust.
 
@@ -78,6 +78,28 @@ Errors in these files cannot make the checker accept an ill-typed declaration:
 | Operating system and hardware | Trusted. |
 
 There is no third-party Lisp library. Nix (if used) and CI pin the build environment but are not trusted for logic.
+
+### §2.4 The certified path (KC)
+
+`lean4lisp check --certify` (ARCHITECTURE.md ADR-015, doc/design/calculus.md §8–§9) gives a second, independent basis for an ACCEPTED verdict. After the chosen engine, every declaration is checked again by the KC kernel (`kernel/*.kc`) on the KC reference interpreter. The output says CERTIFIED only if both runs give the same status and category for every declaration. Any difference prints each declaration and exits with code 3.
+
+For a CERTIFIED result, you trust these items. You do **not** trust the CL kernel in `src/kernel/`, the KC compiler `kc/compile.lisp`, or SBCL's optimiser for the meaning of ACCEPTED:
+
+| # | Item | Size (`make tcb-size`) |
+|---|---|---|
+| 1 | The rules (SPECIFICATION.md §3–§7) | — |
+| 2 | The KC kernel `kernel/*.kc`, with its encoding `kernel/encoding.md` and the contracts in each file (CORRECTNESS.md) | 10 files, about 700 code lines |
+| 3 | The KC semantics (calculus.md §1–§4, §10) | about 3 pages |
+| 4 | One reference interpreter: `kc/ref/interp.lisp` (the one that `--certify` runs) | about 320 code lines |
+| 5 | Its host: SBCL's integers, recursion and memory, the operating system, the hardware | — |
+| 6 | The input translation, **still written in Common Lisp**: `src/shell/json.lisp` and `src/shell/export.lisp` (or the test reader `surface.lisp`), then `src/shell/kc-bridge.lisp`, which maps the reader's structures to KC values | about 550 code lines |
+| 7 | The verdict mapping `src/shell/verdict.lisp` (calculus.md §5 table, V-1) and the exit code path of `cli.lisp` | about 160 code lines, plus about 40 in cli.lisp |
+
+Item 6 is a CL dependency of the trust chain: until the reader is ported to KC (`kernel/export.kc`, calculus.md §9 item 6b), a reader bug can make the KC kernel check a term that is not the term in the file (R-READ-1, R-BRIDGE-1). Item 7 is the same code as in §2.1.
+
+The executable `build/lean4lisp` contains the KC kernel as it was read and checked when the image was built (`scripts/build-exe.lisp`), not the `kernel/*.kc` files on disk at run time. To certify against the reviewed source, rebuild the executable from it (`make exe`).
+
+The reference interpreter in `--certify` runs inside the same SBCL process as the CL kernel. The two kernels share no code: the KC kernel uses only the interpreter's values, which are vectors and integers.
 
 ---
 
@@ -184,6 +206,9 @@ The tests scan source text with comments removed. A rule broken through macro in
 | R-CACHE-1 | A conversion cache with a wrong key, or a cache that stores an unfinished computation, could answer a different query. | Mitigated | One table for each declaration. `check-inductive` starts a new table each time its staging environment grows, so E is fixed during the life of each table. Key = EQ identity of both terms: nodes are immutable, unique fvar ids carry the local context, and E and Δ do not change during one declaration. A T entry is a derivation that was already found. No branch of `defeq-p` returns T because a sub-call returned NIL, so a NIL entry can only cause a rejection. Fuel and depth exhaustion unwind before the store, so exhaustion is never cached as NIL. [PERF] | `defeq-cache-key-uses-both-terms`, `defeq-cache-hit-and-exhaustion`, `prop-defeq-cache-transparency`; mutants `cache-*` |
 | R-DAG-1 | DAG memoisation in a substitution walker with a key that does not include the binder offset gives a wrong substitution. | Mitigated | Memo key = (node, offset). One table for each call. [PERF] | `expr-dag-memo-respects-offset`, `prop-dag-walkers-are-transparent`; mutants `*-memo-ignores-*` |
 | R-LVL-1 | Level case splits grow as 2^n. | Mitigated | `*level-split-limit*` gives UNKNOWN. | `level-split-limit` |
+| R-BRIDGE-1 | The KC input translation (`src/shell/kc-bridge.lisp`) gives the KC kernel a different term than the reader built: a wrong constructor, a dropped field, a repaired hint or universe parameter. | Mitigated | One encoding rule per construct, listed in the file header and in `kernel/encoding.md`. The translation never repairs input: a bad hint becomes `(HintInvalid)`, a non-name universe parameter becomes `-1`, and the kernel rejects both as malformed. The differential tests compare the KC verdicts with the CL kernel verdicts on the whole unit corpus, generated terms and the export fixtures. Mutant `kc-bridge-pi-as-lam`. | `kc-kernel-unit-corpus-agrees`, `kc-kernel-direct-declarations-agree`, `kc-kernel-export-fixtures-agree` |
+| R-KC-1 | The KC kernel and the CL kernel disagree (a bug in one of them). | Mitigated | Differential tests on every input (test/test-kc-kernel.lisp), `kc/test/kernel-bench.lisp` on the arena corpus, and `--certify` at run time. A KC abort tag maps to a verdict only through `*kc-abort-conditions*` in verdict.lisp; an unknown tag or a missing `(Ok env)` gives UNKNOWN [internal]. Mutants `kc-*`. | `kc-kernel-*`, `tcb-kc-every-function-has-contract` |
+| R-KC-2 | Compiled KC code uses the host control stack, so a deep term can exhaust it (the reference interpreter is an explicit-stack machine and cannot). | Mitigated | The checker thread has a 1 GiB stack; exhaustion is a `storage-condition`, so UNKNOWN and a tainted image (V-3), never ACCEPTED. | `verdict-storage-condition-taints-image` |
 
 ---
 

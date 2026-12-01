@@ -346,10 +346,13 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - The CL kernel in `src/kernel/` stays. It becomes a prototype and a differential oracle for the KC kernel. For example, `kc-level-agrees-with-cl-kernel` compares `level<=` in `kernel/level.kc` with `src/kernel/level.lisp`.
 - **Status of the implementation:**
   - Done: the KC interpreters, the compiler, the differential harness, and the port of the level decision procedure (`kernel/level.kc`).
-  - Not done: the rest of the kernel in KC, the JSON input mapping, and `lean4lisp check --certify`. Until they exist, every verdict still comes from the CL kernel, and the TCB is still the one in SOUNDNESS.md.
+  - Done (2026-12-01): the M1+M2 kernel in KC (`kernel/*.kc`, encoding in `kernel/encoding.md`), the bridge from the CL readers (`src/shell/kc-bridge.lisp`), `lean4lisp check --engine cl|kc|kc-ref` and `--certify`. The default engine is still `cl`. A verdict is KC-certified only with `--certify`.
+  - Not done: the export reader in KC. Until it exists, the CL reader and the bridge are CL dependencies of the certified trust chain (SOUNDNESS.md §2.4).
+  - The verdict layer maps KC abort tags to the condition classes of the CL kernel (`*kc-abort-conditions*` in verdict.lisp), so both engines reach ACCEPTED through the same single construction site (V-1).
 - **Consequences:**
   - The certified-path TCB is `kernel/*.kc` plus one reference interpreter. `make tcb-size` reports it separately.
   - Measured cost (200 random `level<=` comparisons, `make kc-bench`): KC compiled is about 4 times slower than the CL kernel, the CL reference interpreter about 65 times, and the Python reference interpreter about 280 times. These levels are small (depth 4, three parameters). So the reference interpreters are for certification runs, not for the fast path.
+  - Measured cost of the whole kernel (`make kc-kernel-bench`, kernel time only): on the unit corpus KC compiled is about 13 times slower than the CL kernel and the reference interpreter about 150 times; on the 46 arena files that the CL kernel decides, about 15 and 90 times. In absolute terms this is 7 ms and 42 ms for all 46 files, so on real inputs process start and reading dominate (ROADMAP.md, KC port).
   - KC has no mutation and no host identity. The kernel must use de Bruijn levels for fresh variables and names as data (calculus.md §6).
 
 ### ADR-016 Sharing as an interpreter strategy: hash-consing and `define-memo`
@@ -366,6 +369,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - The bug class "cache key omits context" is excluded by construction.
   - A memo hit costs a different amount of fuel from a full evaluation. So an `OutOfFuel` result can differ between strategies, but a value result cannot (calculus.md §4). The differential tests must run with memoisation off on all paths, or exclude `OutOfFuel` results from the comparison.
   - Today `define-memo` has exactly the meaning and the fuel cost of `define` on all three paths.
+  - Measured need (2026-12-01): none yet. The KC kernel walks terms as trees, but no arena input that the M1+M2 fragment decides is large enough to show it: the KC kernel time on all 234 arena files equals the CL kernel time. `perf/shared-subterm` uses inductive types, so every engine declines it. Implement this ADR when M3 makes such inputs decidable.
 
 ## 4. Mathematical semantics versus evaluation strategy
 

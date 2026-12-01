@@ -1,0 +1,93 @@
+; kc/test/programs/kernel.kc -- the KC kernel (kernel/*.kc) on all three
+; KC paths, including the Python reference interpreter.  Each case checks
+; the fixture environment of test/gen.lisp and then one declaration.
+;
+;;@include kernel/level.kc
+;;@include kernel/name.kc
+;;@include kernel/expr.kc
+;;@include kernel/subst.kc
+;;@include kernel/context.kc
+;;@include kernel/env.kc
+;;@include kernel/reduce.kc
+;;@include kernel/defeq.kc
+;;@include kernel/infer.kc
+;;@include kernel/decl.kc
+;;@ (t-fixture) => (value 11)
+;;@ (t-identity) => (value 12)
+;;@ (t-beta) => (value 12)
+;;@ (t-church) => (value 17)
+;;@ (t-proof-irrel) => (value 16)
+;;@ (t-app-mismatch)
+;;@ (t-theorem-not-prop)
+;;@ (t-loose-bvar)
+;;@ 1000 (t-church)
+
+(define (nm s) (Str (Anon) s))
+(define (kc s) (Const (nm s) (Nil)))
+(define (arrow a b) (Pi a b))
+(define (type0) (Sort (Succ (Zero))))
+(define (prop) (Sort (Zero)))
+(define (ap f a) (App f a))
+
+(define (axiom s ty) (Declaration (AxiomK) (nm s) (Nil) ty (None) (NoHint)))
+(define (def s ty v) (Declaration (DefK) (nm s) (Nil) ty (Some v) (NoHint)))
+(define (thm s ty v) (Declaration (ThmK) (nm s) (Nil) ty (Some v) (NoHint)))
+
+; Check a list of declarations in order; the result is the final env.
+(define (check-all env ds)
+  (match ds
+    ((Nil) env)
+    ((Cons d rest) (match (check-declaration env d) ((Ok env2) (check-all env2 rest))))))
+
+(define (size t) (match t ((Leaf) 0) ((Node h l k v r) (+ 1 (+ (size l) (size r))))))
+
+; A B C : Type, a0 : A, b0 : B, c0 : C, f : A -> B, g : B -> C,
+; h : A -> A -> A, P : A -> Prop, pa : (x : A) -> P x
+(define (fixture)
+  (check-all (empty-env)
+    (list (axiom "A" (type0)) (axiom "B" (type0)) (axiom "C" (type0))
+          (axiom "a0" (kc "A")) (axiom "b0" (kc "B")) (axiom "c0" (kc "C"))
+          (axiom "f" (arrow (kc "A") (kc "B"))) (axiom "g" (arrow (kc "B") (kc "C")))
+          (axiom "h" (arrow (kc "A") (arrow (kc "A") (kc "A"))))
+          (axiom "P" (arrow (kc "A") (prop)))
+          (axiom "pa" (Pi (kc "A") (ap (kc "P") (BVar 0)))))))
+
+(define (with-fixture ds) (size (check-all (fixture) ds)))
+
+(define (t-fixture) (size (fixture)))
+
+; id : A -> A := fun x => x
+(define (t-identity) (with-fixture (list (def "id" (arrow (kc "A") (kc "A")) (Lam (kc "A") (BVar 0))))))
+
+; t : P ((fun x => x) a0) := pa a0
+(define (t-beta)
+  (with-fixture (list (thm "t" (ap (kc "P") (ap (Lam (kc "A") (BVar 0)) (kc "a0")))
+                           (ap (kc "pa") (kc "a0"))))))
+
+; Church numerals: NatC, two, add, then  R (add two two) from R four.
+(define (natc-body) (Pi (type0) (arrow (arrow (BVar 0) (BVar 1)) (arrow (BVar 1) (BVar 2)))))
+(define (church n) (Lam (type0) (Lam (arrow (BVar 0) (BVar 1)) (Lam (BVar 1) (iter n)))))
+(define (iter n) (if (= n 0) (BVar 0) (ap (BVar 1) (iter (- n 1)))))
+(define (t-church)
+  (with-fixture
+    (list (def "NatC" (Sort (Succ (Succ (Zero)))) (natc-body))
+          (def "two" (kc "NatC") (church 2))
+          (def "add" (arrow (kc "NatC") (arrow (kc "NatC") (kc "NatC")))
+               (Lam (kc "NatC") (Lam (kc "NatC") (Lam (type0) (Lam (arrow (BVar 0) (BVar 1)) (Lam (BVar 1)
+                 (ap (ap (ap (BVar 4) (BVar 2)) (BVar 1))
+                     (ap (ap (ap (BVar 3) (BVar 2)) (BVar 1)) (BVar 0)))))))))
+          (axiom "R" (arrow (kc "NatC") (prop)))
+          (axiom "r4" (ap (kc "R") (church 4)))
+          (thm "t" (ap (kc "R") (ap (ap (kc "add") (kc "two")) (kc "two"))) (kc "r4")))))
+
+; Proof irrelevance: p1, p2 : P a0, Q : P a0 -> Prop, q : Q p1  |-  q : Q p2
+(define (t-proof-irrel)
+  (with-fixture
+    (list (axiom "p1" (ap (kc "P") (kc "a0"))) (axiom "p2" (ap (kc "P") (kc "a0")))
+          (axiom "Q" (arrow (ap (kc "P") (kc "a0")) (prop)))
+          (axiom "q" (ap (kc "Q") (kc "p1")))
+          (thm "t" (ap (kc "Q") (kc "p2")) (kc "q")))))
+
+(define (t-app-mismatch) (with-fixture (list (def "bad" (kc "B") (ap (kc "f") (kc "b0"))))))
+(define (t-theorem-not-prop) (with-fixture (list (thm "bad" (kc "A") (kc "a0")))))
+(define (t-loose-bvar) (with-fixture (list (def "bad" (kc "A") (BVar 0)))))

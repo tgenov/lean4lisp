@@ -1,0 +1,228 @@
+; kernel/decl.kc -- declaration checking (SPECIFICATION.md §7), and the
+; kernel entry point (doc/design/calculus.md §5):
+;
+;   (check-declaration env decl)  ⇓  (Ok env')  |  abort(tag, payload)
+;
+; A declaration is unvalidated input (kernel/encoding.md §6).  Only
+; check-declaration adds a constant to the environment, and only after
+; every check passed (ENV-1).
+;
+; Checks for every kind, in this order (the order fixes the verdict
+; category when one input has several faults; it is the order of
+; src/kernel/decl.lisp):
+;   D-FRESH     the name is not in E                          (Reject)
+;   D-UPARAMS   the universe parameters are names, pairwise distinct
+;                                                   (Malformed, Reject)
+;   D-CLOSED    type, then value: no loose bound variable, then no free
+;               variable                                       (Malformed)
+;   hint        a valid shape, and only on a definition        (Malformed)
+; Then by kind:
+;   D-AXIOM     us; · ⊢ T : Sort u
+;   D-DEF       us; · ⊢ T : Sort u   and  us; · ⊢ v : T
+;   D-THM       us; · ⊢ T : Sort u with u == 0,  and  us; · ⊢ v : T
+;   D-OPAQUE    us; · ⊢ T : Sort u   and  us; · ⊢ v : T   (no equation)
+
+(data Decl (Declaration kind name uparams type value hint))
+(data Result (Ok env))
+
+;; CONTRACT  check-declaration
+;;   pre:  env an environment built by check-declaration (ENC-5, ENC-6);
+;;         decl any value
+;;   post: on result (Ok env'): ⟦env⟧ ⊢ ⟦decl⟧ ok, and
+;;         ⟦env'⟧ = ⟦env⟧, ⟦decl⟧ (O-DECL-1)
+;;   rule: D-FRESH, D-UPARAMS, D-CLOSED, D-AXIOM, D-DEF, D-THM, D-OPAQUE
+;;   uses: check-fresh, check-uparams, check-closed, check-hint, check-kind,
+;;         make-constant, env-insert
+(define (check-declaration env decl)
+  (match decl
+    ((Declaration kind name us type value hint)
+     (let* ((fresh (check-fresh env name))                       ; D-FRESH
+            (params (check-uparams us))                          ; D-UPARAMS
+            (closed-type (check-closed type))                    ; D-CLOSED
+            (closed-value (match value
+                            ((None) (True))
+                            ((Some v) (check-closed v))))
+            (good-hint (check-hint kind hint))
+            (s (Scope env us (empty-context)))
+            (checked (check-kind s kind type value)))
+       (Ok (env-insert env name (make-constant env decl)))))))
+
+;; CONTRACT  check-fresh
+;;   pre:  env an environment
+;;   post: on return: name ∉ dom(E)
+;;   rule: D-FRESH
+;;   uses: env-lookup
+(define (check-fresh env name)
+  (match (env-lookup env name)
+    ((None) (True))
+    ((Some c) (abort (Reject) "the constant is already declared"))))
+
+;; CONTRACT  check-uparams
+;;   pre:  us any value
+;;   post: on return: us is a list of names, pairwise distinct
+;;   rule: D-UPARAMS
+;;   uses: name-list?, distinct?
+(define (check-uparams us)
+  (cond
+    ((not (name-list? us)) (abort (Malformed) "universe parameters must be names"))
+    ((not (distinct? us)) (abort (Reject) "duplicate universe parameter"))
+    (else (True))))
+
+;; CONTRACT  name-list?
+;;   pre:  v any value without closures
+;;   post: (True) iff v is a list of names (ENC-1)
+;;   rule: D-UPARAMS
+;;   uses: name?
+(define (name-list? v)
+  (match v
+    ((Nil) (True))
+    ((Cons n rest) (and (name? n) (name-list? rest)))
+    (_ (False))))
+
+;; CONTRACT  check-closed
+;;   pre:  e an expression
+;;   post: on return: e has no loose bound variable and no free variable
+;;   rule: D-CLOSED
+;;   uses: bvars-below?, has-fvar?
+(define (check-closed e)
+  (cond
+    ((not (bvars-below? e 0)) (abort (Malformed) "loose bound variable in a declaration"))
+    ((has-fvar? e) (abort (Malformed) "free variable in a declaration"))
+    (else (True))))
+
+;; CONTRACT  check-hint
+;;   pre:  kind a declaration kind; hint any value
+;;   post: on return: hint is (NoHint), or kind is DefK and hint is
+;;         (HintOpaque), (HintAbbrev) or (HintRegular n) with n ≥ 0
+;;   rule: SPEC §7.3 (reducibility hint: shape check; no rule reads it)
+;;   uses: valid-hint?
+(define (check-hint kind hint)
+  (cond
+    ((not (valid-hint? hint)) (abort (Malformed) "bad reducibility hint"))
+    ((match hint ((NoHint) (False)) (_ (match kind ((DefK) (False)) (_ (True)))))
+     (abort (Malformed) "only a definition can carry a reducibility hint"))
+    (else (True))))
+
+;; CONTRACT  valid-hint?
+;;   pre:  hint any value
+;;   post: (True) iff hint is (NoHint), (HintOpaque), (HintAbbrev) or
+;;         (HintRegular n) with n an integer ≥ 0
+;;   rule: SPEC §7.3
+;;   uses: none
+(define (valid-hint? hint)
+  (match hint
+    ((NoHint) (True))
+    ((HintOpaque) (True))
+    ((HintAbbrev) (True))
+    ((HintRegular n) (and (int? n) (not (< n 0))))
+    (_ (False))))
+
+;; CONTRACT  check-kind
+;;   pre:  s = (Scope env us ·); type, value closed (D-CLOSED passed)
+;;   post: on return: the premises of the rule of kind hold
+;;   rule: D-AXIOM, D-DEF, D-THM, D-OPAQUE
+;;   uses: ensure-sort, infer, check-expr, level-equiv
+(define (check-kind s kind type value)
+  (match kind
+    ((AxiomK) (ensure-sort s (infer s type)))                    ; D-AXIOM
+    ((DefK) (check-typed-value s type value))                    ; D-DEF
+    ((OpaqueK) (check-typed-value s type value))                 ; D-OPAQUE
+    ((ThmK)                                                      ; D-THM
+     (let u (ensure-sort s (infer s type))
+       (if (level-equiv u (Zero))
+           (check-value s type value)
+           (abort (Reject) "the type of a theorem is not a proposition"))))))
+
+;; CONTRACT  check-typed-value
+;;   pre:  as check-kind; value = (Some v)
+;;   post: on return: us; · ⊢ T : Sort u and us; · ⊢ v : T
+;;   rule: D-DEF, D-OPAQUE
+;;   uses: ensure-sort, infer, check-value
+(define (check-typed-value s type value)
+  (let u (ensure-sort s (infer s type))
+    (check-value s type value)))
+
+;; CONTRACT  check-value
+;;   pre:  as check-kind; value = (Some v); type is a type
+;;   post: on return: us; · ⊢ v : T
+;;   rule: D-DEF, D-THM, D-OPAQUE (premise us; · ⊢ v : T)
+;;   uses: check-expr
+;; A missing value on a kind that needs one is malformed input.
+(define (check-value s type value)
+  (match value
+    ((Some v) (check-expr s v type))
+    ((None) (abort (Malformed) "the declaration has no value"))))
+
+; ------------------------------------------------------------------
+; The checked constant
+
+;; CONTRACT  make-constant
+;;   pre:  every check of decl passed in env
+;;   post: the constant of decl, with its definitional height and its
+;;         transitive axiom set (ENC-6, ENC-7)
+;;   rule: SPEC §7.3 (height), SPEC §9.5 (axiom tracking)
+;;   uses: decl-height, decl-axioms
+(define (make-constant env decl)
+  (match decl
+    ((Declaration kind name us type value hint)
+     (Constant name kind us type value
+               (decl-height env kind value)
+               hint
+               (decl-axioms env kind name type value)))))
+
+;; CONTRACT  decl-height
+;;   pre:  value closed; every constant in value is in env
+;;   post: for a definition: 1 + the maximum height of the definitions
+;;         that occur in the value; 0 for the other kinds
+;;   rule: SPEC §7.3 (definitional height, computed by the kernel)
+;;   uses: expr-constants, max-height
+(define (decl-height env kind value)
+  (match kind
+    ((DefK) (match value
+              ((Some v) (+ 1 (max-height env (expr-constants v (Nil)) 0)))))
+    (_ 0)))
+
+;; CONTRACT  max-height
+;;   pre:  names a list of names
+;;   post: the maximum of acc and the heights of the names that are
+;;         definitions in env (other names count 0)
+;;   rule: SPEC §7.3
+;;   uses: env-lookup, definition?, constant-height
+(define (max-height env names acc)
+  (match names
+    ((Nil) acc)
+    ((Cons n rest)
+     (max-height env rest
+                 (match (env-lookup env n)
+                   ((Some c) (if (definition? c) (int-max acc (constant-height c)) acc))
+                   ((None) acc))))))
+
+;; CONTRACT  decl-axioms
+;;   pre:  type, value closed; every constant in them is in env
+;;   post: the union of the axiom sets of the constants in type and value,
+;;         plus name if kind is AxiomK; strictly increasing (ENC-7)
+;;   rule: SPEC §9.5 (transitive axiom tracking)
+;;   uses: expr-constants, axioms-of-names, name-insert
+(define (decl-axioms env kind name type value)
+  (let* ((names (match value
+                  ((None) (expr-constants type (Nil)))
+                  ((Some v) (expr-constants v (expr-constants type (Nil))))))
+         (deps (axioms-of-names env names (Nil))))
+    (match kind
+      ((AxiomK) (name-insert name deps))
+      (_ deps))))
+
+;; CONTRACT  axioms-of-names
+;;   pre:  acc strictly increasing; every name in names is in env
+;;   post: acc united with the axiom sets of the named constants
+;;   rule: SPEC §9.5
+;;   uses: env-lookup, constant-axioms, name-union
+;; A name that is not in env is a kernel bug (T-CONST checked every
+;; constant), so an internal abort.
+(define (axioms-of-names env names acc)
+  (match names
+    ((Nil) acc)
+    ((Cons n rest)
+     (match (env-lookup env n)
+       ((Some c) (axioms-of-names env rest (name-union (constant-axioms c) acc)))
+       ((None) (abort (MatchFailure) n))))))

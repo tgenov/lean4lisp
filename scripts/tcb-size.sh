@@ -20,7 +20,7 @@ done
 printf '%-32s %6s\n' "untrusted shell" "$shell"
 
 # Second report: the certified path TCB (doc/design/calculus.md §9).  It is
-# kernel/*.kc plus ONE reference interpreter.  Both interpreters are shown;
+# every kernel/*.kc file plus ONE reference interpreter.  Both interpreters are shown;
 # a reader trusts one of them.  Python lines count if they are not blank and
 # not pure #-comments.  Docstrings count as code (a conservative choice).
 countpy() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*#/' "$1" | wc -l | tr -d ' '; }
@@ -38,3 +38,16 @@ printf '%-32s %6s\n' "kc/ref/interp.lisp" "$nl"
 printf '%-32s %6s\n' "kc/ref/interp.py" "$np"
 printf '%-32s %6s\n' "TOTAL with interp.lisp" "$((kc + nl))"
 printf '%-32s %6s\n' "TOTAL with interp.py" "$((kc + np))"
+
+# Third report: the parts of the certified trust chain that are still in
+# Common Lisp (SOUNDNESS.md §2.4, items 6 and 7): the input translation
+# (reader, then kc-bridge.lisp) and the verdict mapping.
+echo
+printf '%-32s %6s\n' "certified path, CL dependencies" "code"
+cl=0
+for f in src/shell/json.lisp src/shell/export.lisp src/shell/kc-bridge.lisp src/shell/verdict.lisp; do
+  n=$(count "$f"); cl=$((cl + n))
+  printf '%-32s %6s\n' "$f" "$n"
+done
+printf '%-32s %6s\n' "TOTAL CL dependencies" "$cl"
+printf '%-32s %6s\n' "TOTAL certified (interp.lisp)" "$((kc + nl + cl))"

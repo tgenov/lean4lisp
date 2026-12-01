@@ -1,0 +1,131 @@
+; kernel/expr.kc -- expressions and their syntactic inspection.
+;
+; Representation: kernel/encoding.md §3 (locally nameless).
+;   Bound variables are de Bruijn INDICES: (BVar i), 0 = innermost binder.
+;   Free variables are de Bruijn LEVELS:   (FVar k), 0 = outermost local.
+; There are no binder names and no binder info, so alpha-equivalence is the
+; primitive equal (SPECIFICATION.md §2.4).
+;
+; Literals and projections are represented, so that the input translation
+; can pass them.  Inference and conversion abort with (Unsupported) on them
+; (SPECIFICATION.md §4.8, §4.9).
+
+(data Expr
+  (BVar index)
+  (FVar depth)
+  (Sort level)
+  (Const name levels)
+  (App fn arg)
+  (Lam domain body)
+  (Pi domain body)
+  (Let type value body)
+  (NatLit value)
+  (StrLit codepoints)
+  (Proj struct-name index struct))
+
+; ------------------------------------------------------------------
+; Application spines
+
+;; CONTRACT  app-head
+;;   pre:  e an expression
+;;   post: f, where e = (App … (App f a1) … an) and f is not an App
+;;   rule: none (syntax)
+;;   uses: none
+(define (app-head e)
+  (match e
+    ((App f a) (app-head f))
+    (_ e)))
+
+;; CONTRACT  app-args
+;;   pre:  e an expression
+;;   post: the list (a1 … an), where e = f a1 … an and f is not an App
+;;   rule: none (syntax)
+;;   uses: app-args-onto
+(define (app-args e) (app-args-onto e (Nil)))
+
+;; CONTRACT  app-args-onto
+;;   pre:  e an expression, acc a list
+;;   post: (append (app-args e) acc)
+;;   rule: none (syntax)
+;;   uses: none
+(define (app-args-onto e acc)
+  (match e
+    ((App f a) (app-args-onto f (Cons a acc)))
+    (_ acc)))
+
+;; CONTRACT  apply-args
+;;   pre:  f an expression, args a list of expressions
+;;   post: the application f a1 … an
+;;   rule: none (syntax)
+;;   uses: none
+(define (apply-args f args)
+  (match args
+    ((Nil) f)
+    ((Cons a rest) (apply-args (App f a) rest))))
+
+; ------------------------------------------------------------------
+; Closedness (D-CLOSED)
+
+;; CONTRACT  bvars-below?
+;;   pre:  e an expression, off ≥ 0
+;;   post: (True) iff every loose bound variable of e, seen under off
+;;         binders, has index < off.  So (bvars-below? e 0) iff e has no
+;;         loose bound variable.
+;;   rule: D-CLOSED
+;;   uses: none
+(define (bvars-below? e off)
+  (match e
+    ((BVar i) (< i off))
+    ((App f a) (and (bvars-below? f off) (bvars-below? a off)))
+    ((Lam d b) (and (bvars-below? d off) (bvars-below? b (+ off 1))))
+    ((Pi d b) (and (bvars-below? d off) (bvars-below? b (+ off 1))))
+    ((Let t v b) (and (bvars-below? t off)
+                      (and (bvars-below? v off) (bvars-below? b (+ off 1)))))
+    ((Proj s i x) (bvars-below? x off))
+    (_ (True))))
+
+;; CONTRACT  has-fvar?
+;;   pre:  e an expression
+;;   post: (True) iff some (FVar k) occurs in e
+;;   rule: D-CLOSED
+;;   uses: none
+(define (has-fvar? e)
+  (match e
+    ((FVar k) (True))
+    ((App f a) (or (has-fvar? f) (has-fvar? a)))
+    ((Lam d b) (or (has-fvar? d) (has-fvar? b)))
+    ((Pi d b) (or (has-fvar? d) (has-fvar? b)))
+    ((Let t v b) (or (has-fvar? t) (or (has-fvar? v) (has-fvar? b))))
+    ((Proj s i x) (has-fvar? x))
+    (_ (False))))
+
+; ------------------------------------------------------------------
+; Constants that occur in a term
+
+;; CONTRACT  expr-constants
+;;   pre:  e an expression, acc a list of names with no duplicates
+;;   post: acc plus the names of the constants that occur in e, with no
+;;         duplicates
+;;   rule: none (axiom tracking SPEC §9.5, height SPEC §7.3)
+;;   uses: adjoin
+(define (expr-constants e acc)
+  (match e
+    ((Const c ls) (adjoin c acc))
+    ((App f a) (expr-constants a (expr-constants f acc)))
+    ((Lam d b) (expr-constants b (expr-constants d acc)))
+    ((Pi d b) (expr-constants b (expr-constants d acc)))
+    ((Let t v b) (expr-constants b (expr-constants v (expr-constants t acc))))
+    ((Proj s i x) (expr-constants x acc))
+    (_ acc)))
+
+;; CONTRACT  literal-or-proj?
+;;   pre:  e an expression
+;;   post: (True) iff e is a NatLit, StrLit or Proj node
+;;   rule: SPEC §4.8, §4.9 (unsupported constructs)
+;;   uses: none
+(define (literal-or-proj? e)
+  (match e
+    ((NatLit n) (True))
+    ((StrLit cs) (True))
+    ((Proj s i x) (True))
+    (_ (False))))

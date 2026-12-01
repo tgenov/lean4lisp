@@ -2,8 +2,9 @@
 ;;;;
 ;;;; This file is part of the TCB (SOUNDNESS.md §2).  Its obligations:
 ;;;;   V-1  ACCEPTED is constructed at exactly one place: the normal return of
-;;;;        ADD-INPUT inside CHECK-ONE, followed by a passed axiom policy.
-;;;;        An input item is a DECL or an INDUCTIVE-DECL (kernel input.lisp).
+;;;;        %KERNEL-AXIOMS inside CHECK-ONE (ADD-INPUT, or (Ok env') from a KC
+;;;;        engine), followed by a passed axiom policy.  An input item is a
+;;;;        DECL or an INDUCTIVE-DECL (kernel input.lisp).
 ;;;;   V-2  Every SERIOUS-CONDITION (errors, stack and heap exhaustion) maps
 ;;;;        to REJECTED or UNKNOWN, never to ACCEPTED.
 ;;;;   V-3  After a STORAGE-CONDITION the image may be damaged.  Every later
@@ -24,6 +25,23 @@
 ;;;;   uses unsafe or partial  REJECTED  :kernel-rule  (V-6)
 ;;;;   any other condition     UNKNOWN   :internal
 ;;;;   PENDING-ITEM            UNKNOWN   :unsupported  (export.lisp; V-4 applies)
+;;;; KC engines (doc/design/calculus.md §5).  A KC kernel run ends in (Ok env')
+;;;; or in an abort with a tag.  *KC-ABORT-CONDITIONS* maps each tag to the
+;;;; condition class of the CL kernel, and %KERNEL-AXIOMS signals it, so both
+;;;; engines go through the same handlers and the same table above:
+;;;;   (Ok env')                ACCEPTED (subject to the axiom policy)
+;;;;   Reject                   kernel-rejection        REJECTED  :kernel-rule
+;;;;   Malformed                malformed-input         REJECTED  :malformed
+;;;;   Unsupported              unsupported-construct   UNKNOWN   :unsupported
+;;;;   OutOfFuel                resource-exhausted      UNKNOWN   :resource
+;;;;   MatchFailure, TypeError  invariant violation     UNKNOWN   :internal
+;;;;   any other result         invariant violation     UNKNOWN   :internal
+;;;; Certification (CHECK-ALL :CERTIFY T): after the chosen engine, every item
+;;;; is checked again on the KC reference interpreter, with its own
+;;;; environment.  The input is CERTIFIED iff each declaration has the same
+;;;; status and category on both runs.  So every ACCEPTED declaration is
+;;;; (Ok env') on the reference interpreter.  A difference (also OutOfFuel on
+;;;; the reference side) means "not certified": CERTIFY-REPORT lists it.
 ;;;; For a whole input (CHECK-INPUT), a failure while reading gives one verdict:
 ;;;;   malformed-input         REJECTED  :malformed
 ;;;;   unsupported-construct   UNKNOWN   :unsupported  (for example, a format version)
@@ -55,11 +73,40 @@
   (%make-verdict status category (and decl (input-name decl))
                  (apply #'format nil fmt args) nil))
 
+(defparameter *kc-abort-conditions*
+  '(("Reject" . kernel-rejection)
+    ("Malformed" . malformed-input)
+    ("Unsupported" . unsupported-construct)
+    ("OutOfFuel" . resource-exhausted)
+    ("MatchFailure" . kernel-invariant-violation)
+    ("TypeError" . kernel-invariant-violation))
+  "calculus.md §5: KC abort tag -> condition class.  A tag that is not here
+maps to KERNEL-INVARIANT-VIOLATION (UNKNOWN :internal).")
+
+(defun %signal-kc-abort (tag message)
+  (let ((class (or (cdr (assoc tag *kc-abort-conditions* :test #'string=))
+                   'kernel-invariant-violation)))
+    (error class :rule (intern (string-upcase tag) '#:keyword) :message message)))
+
+(defun %kernel-axioms (engine env decl fuel)
+  "Run the kernel on DECL.  On success, add the constant to ENV (engine :CL)
+or to the KC session ENGINE, and return the axiom set of the new constant.
+On failure, signal the condition of the CL kernel or of *KC-ABORT-CONDITIONS*."
+  (cond ((not (kc-session-p engine))
+         (constant-axioms (add-input env decl :fuel fuel)))
+        ((not (decl-p decl))
+         ;; The KC kernel has no inductive types yet (ROADMAP: KC port of M3).
+         (error 'unsupported-construct
+                :message "the KC kernel does not support inductive declarations yet"))
+        (t (multiple-value-bind (status axioms-or-tag message) (kc-session-check engine decl fuel)
+             (if (eq status :ok) axioms-or-tag (%signal-kc-abort axioms-or-tag message))))))
+
 (defun check-one (env decl &key (policy (make-axiom-policy)) (failed (make-hash-table :test 'eq))
-                                (fuel +default-fuel+))
+                                (fuel +default-fuel+) (engine :cl))
   "Check DECL (an input item: a DECL or an INDUCTIVE-DECL) and, on success,
 add it to ENV.  Return a VERDICT.  FAILED is a table of the names that did
-not enter ENV earlier in this run."
+not enter ENV earlier in this run.  ENGINE is :CL (the CL kernel, ENV is its
+environment) or a KC-SESSION."
   (when *image-tainted*
     (return-from check-one
       (%fail :unknown :internal decl "image is unreliable after resource exhaustion")))
@@ -90,8 +137,7 @@ not enter ENV earlier in this run."
                (mapcar #'name-to-string bad-deps)))))
   (let ((result
           (handler-case
-              (let* ((info (add-input env decl :fuel fuel))
-                     (axioms (constant-axioms info))
+              (let* ((axioms (%kernel-axioms engine env decl fuel))
                      (violations (%policy-violations policy axioms)))
                 (if violations
                     (%make-verdict :rejected :axiom-policy (input-name decl)
@@ -122,16 +168,44 @@ More failed names can only give fewer ACCEPTED verdicts."
   (dolist (n (input-names item))
     (setf (gethash n failed) t)))
 
+(defun %check-items (decls env policy fuel engine)
+  (let ((failed (make-hash-table :test 'eq))
+        (engine (if (eq engine :cl) :cl (make-kc-session engine))))
+    (mapcar (lambda (d)
+              (if (pending-item-p d)
+                  (%pending-verdict d failed)
+                  (check-one env d :policy policy :failed failed :fuel fuel :engine engine)))
+            decls)))
+
 (defun check-all (decls &key (env (make-empty-environment)) (policy (make-axiom-policy))
-                             (fuel +default-fuel+))
-  "Check DECLS in order.  Return the list of verdicts and the environment."
-  (let ((failed (make-hash-table :test 'eq)))
-    (values (mapcar (lambda (d)
-                      (if (pending-item-p d)
-                          (%pending-verdict d failed)
-                          (check-one env d :policy policy :failed failed :fuel fuel)))
-                    decls)
-            env)))
+                             (fuel +default-fuel+) (engine :cl) certify)
+  "Check DECLS in order.  Return the list of verdicts and the environment.
+ENGINE is :CL, :KC (compiled KC kernel) or :KC-REF (KC kernel on the
+reference interpreter).  ENV is the CL environment; a KC engine starts from
+the empty KC environment.  If CERTIFY is true, a third value is the
+certification report (CERTIFY-REPORT), and a fourth value is the number of
+declarations that the reference interpreter checked (pending items are not
+checked)."
+  (let ((verdicts (%check-items decls env policy fuel engine)))
+    (if certify
+        (values verdicts env
+                (certify-report verdicts (%check-items decls (make-empty-environment)
+                                                       policy fuel :kc-ref))
+                (count-if-not #'pending-item-p decls))
+        (values verdicts env))))
+
+(defun certify-report (verdicts reference)
+  "Compare the verdicts of an engine with those of the KC reference
+interpreter.  Return NIL if every declaration has the same status and
+category on both (CERTIFIED), else a list of strings, one per difference."
+  (loop for v in verdicts for r in reference
+        unless (and (eq (verdict-status v) (verdict-status r))
+                    (eq (verdict-category v) (verdict-category r)))
+          collect (format nil "~A: engine ~A ~(~A~), reference ~A ~(~A~)~@[ (~A)~]"
+                          (if (verdict-name v) (name-to-string (verdict-name v)) "?")
+                          (verdict-status v) (verdict-category v)
+                          (verdict-status r) (verdict-category r)
+                          (let ((m (verdict-message r))) (and (plusp (length m)) m)))))
 
 (defun %pending-verdict (item failed)
   "A PENDING-ITEM is never checked.  Its verdict is UNKNOWN, and all its
@@ -144,7 +218,7 @@ names are marked failed, so no dependent is accepted (V-4)."
                  nil))
 
 (defun check-input (read-items &key (env (make-empty-environment)) (policy (make-axiom-policy))
-                                    (fuel +default-fuel+))
+                                    (fuel +default-fuel+) (engine :cl) certify)
   "Call READ-ITEMS, a function of no arguments that returns the items of one
 input, then check the items with CHECK-ALL.  Return the verdicts and ENV.
 If reading fails, return one verdict for the whole input and check nothing.
@@ -159,7 +233,7 @@ them as unreadable input (exit code 4)."
                    (storage-condition (c)
                      (setf *image-tainted* t)
                      (whole-input :unknown :resource (type-of c))))))
-      (check-all items :env env :policy policy :fuel fuel))))
+      (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify))))
 
 (defun aggregate-status (verdicts)
   "One status for a whole input: REJECTED if any declaration is rejected,

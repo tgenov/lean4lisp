@@ -1,0 +1,98 @@
+; kernel/reduce.kc -- weak-head reduction (SPECIFICATION.md §5.1).
+;
+; The one-step head reduction relation e ~> e':
+;   R-BETA       (λx:A. b) a          ~>  b[a/x]
+;   R-ZETA       let x:A := v; b      ~>  b[v/x]
+;   R-ZETA-FVAR  x                    ~>  v        if (x : A := v) ∈ Γ
+;   R-DELTA      c.{ls} a1 … an       ~>  v[ls/us] a1 … an
+;                                          if (def c.{us} : T := v) ∈ E
+; head-step implements the first three, under the head of an application
+; spine.  whnf-core iterates head-step.  whnf adds R-DELTA.
+;
+; Termination is not guaranteed in Lean's type theory (SOUNDNESS.md R-T-1).
+; KC fuel bounds every run: when it runs out the result is OutOfFuel
+; (verdict UNKNOWN [resource]), never "not equal" (calculus.md §4).
+
+;; CONTRACT  head-step
+;;   pre:  s a scope; e satisfies ENC-2 and ENC-3 in s
+;;   post: (Some e') with e ~> e' by one of R-BETA, R-ZETA, R-ZETA-FVAR at
+;;         the head (inside the function part of an application spine);
+;;         (None) if no such step applies.  e' satisfies ENC-2 and ENC-3.
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR (O-RED-1)
+;;   uses: instantiate, scope-local
+(define (head-step s e)
+  (match e
+    ((App f a)
+     (match f
+       ((Lam d b) (Some (instantiate b a)))                    ; R-BETA
+       (_ (match (head-step s f)                               ; reduce the head
+            ((Some g) (Some (App g a)))
+            ((None) (None))))))
+    ((Let t v b) (Some (instantiate b v)))                     ; R-ZETA
+    ((FVar k) (match (scope-local s k)
+                ((LocalDef t v) (Some v))                      ; R-ZETA-FVAR
+                ((LocalDecl t) (None))))
+    (_ (None))))
+
+;; CONTRACT  whnf-core
+;;   pre:  as head-step
+;;   post: e' with e ~>* e' by R-BETA, R-ZETA, R-ZETA-FVAR, and no head
+;;         step applies to e'
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR (O-RED-1)
+;;   uses: head-step
+(define (whnf-core s e)
+  (match (head-step s e)
+    ((Some e1) (whnf-core s e1))
+    ((None) e)))
+
+;; CONTRACT  head-reducible?
+;;   pre:  as head-step
+;;   post: (True) iff a head step applies to e (so whnf-core changes e)
+;;   rule: none (strategy)
+;;   uses: head-step
+(define (head-reducible? s e)
+  (match (head-step s e) ((Some e1) (True)) ((None) (False))))
+
+;; CONTRACT  delta-info
+;;   pre:  s a scope; e an expression
+;;   post: (Some c) if the head of e is a constant whose entry c in E is a
+;;         definition; else (None).  Axioms, theorems and opaque constants
+;;         never unfold.  The reducibility hint is not read.
+;;   rule: R-DELTA (delta scope: definitions only, SPEC §5.1, §7.3, Q-3)
+;;   uses: app-head, env-lookup, definition?
+(define (delta-info s e)
+  (match (app-head e)
+    ((Const name ls)
+     (match (env-lookup (scope-env s) name)
+       ((Some c) (if (definition? c) (Some c) (None)))
+       ((None) (None))))
+    (_ (None))))
+
+;; CONTRACT  unfold
+;;   pre:  e = c.{ls} a1 … an; c is the entry of the head constant in E
+;;         and is a definition (delta-info returned it)
+;;   post: e' = v[ls/us] a1 … an, so e ~> e' by R-DELTA
+;;   rule: R-DELTA (O-RED-1)
+;;   uses: app-head, app-args, apply-args, instantiate-levels, zip-pairs
+;; If |ls| ≠ |us| the term was not checked by T-CONST: a kernel bug, so an
+;; internal abort.
+(define (unfold c e)
+  (match (app-head e)
+    ((Const name ls)
+     (let us (constant-uparams c)
+       (if (= (length ls) (length us))
+           (apply-args (instantiate-levels (constant-value c) (zip-pairs us ls))
+                       (app-args e))
+           (abort (MatchFailure) name))))))
+
+;; CONTRACT  whnf
+;;   pre:  as head-step
+;;   post: e' with e ~>* e' by R-BETA, R-ZETA, R-ZETA-FVAR and R-DELTA, and
+;;         no step of these four applies at the head of e'
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-DELTA (O-RED-1)
+;;   uses: whnf-core, delta-info, unfold
+(define (whnf s e)
+  (let e1 (whnf-core s e)
+    (match (delta-info s e1)
+      ((Some c) (whnf s (unfold c e1)))
+      ((None) e1))))

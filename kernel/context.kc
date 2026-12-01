@@ -1,0 +1,87 @@
+; kernel/context.kc -- local contexts Γ and the judgment scope E; Δ; Γ.
+;
+; Representation: kernel/encoding.md §4, §6.
+;   (Ctx depth entries): entries is a list of locals, NEWEST FIRST.
+;   The local of de Bruijn level k is at position depth - 1 - k.
+;   (Scope env uparams ctx) bundles the three parameters of a judgment
+;   E; Δ; Γ ⊢ ….  E and Δ never change during one declaration.
+
+(data Local (LocalDecl type) (LocalDef type value))
+(data Context (Ctx depth entries))
+(data JudgmentScope (Scope env uparams ctx))
+
+;; CONTRACT  empty-context
+;;   pre:  none
+;;   post: the empty context ·
+;;   rule: SPEC §7 (declarations are checked in the empty context)
+;;   uses: none
+(define (empty-context) (Ctx 0 (Nil)))
+
+;; CONTRACT  scope-env
+;;   pre:  s a scope
+;;   post: its environment E
+;;   rule: none (accessor)
+;;   uses: none
+(define (scope-env s) (match s ((Scope env us ctx) env)))
+
+;; CONTRACT  scope-uparams
+;;   pre:  s a scope
+;;   post: its universe parameters Δ
+;;   rule: none (accessor)
+;;   uses: none
+(define (scope-uparams s) (match s ((Scope env us ctx) us)))
+
+;; CONTRACT  scope-depth
+;;   pre:  s a scope
+;;   post: the depth d of its context: the level of the next fresh variable
+;;   rule: none (accessor; calculus.md §6 fresh variables are levels)
+;;   uses: none
+(define (scope-depth s) (match s ((Scope env us ctx) (match ctx ((Ctx d entries) d)))))
+
+;; CONTRACT  scope-push
+;;   pre:  s a scope with context Γ of depth d; entry a local whose type
+;;         (and value) satisfy ENC-2 and use free variables of level < d
+;;   post: the scope with context Γ, x_d : entry.  The new variable has
+;;         level d, so it is fresh: no expression in s mentions (FVar d).
+;;   rule: SPEC §2.4 (Γ, x:A and Γ, x:A:=v)
+;;   uses: none
+(define (scope-push s entry)
+  (match s
+    ((Scope env us ctx)
+     (match ctx
+       ((Ctx d entries) (Scope env us (Ctx (+ d 1) (Cons entry entries))))))))
+
+;; CONTRACT  scope-local
+;;   pre:  s a scope with context of depth d; 0 ≤ k < d (ENC-3)
+;;   post: the local x_k of the context
+;;   rule: SPEC §4.3 ((x : A) ∈ Γ)
+;;   uses: nth
+;; If k is out of range, the kernel has a bug (ENC-3 is false); the result
+;; is an internal abort.
+(define (scope-local s k)
+  (match s
+    ((Scope env us ctx)
+     (match ctx
+       ((Ctx d entries)
+        (if (and (not (< k 0)) (< k d))
+            (nth entries (- (- d 1) k))
+            (abort (MatchFailure) (FVar k))))))))
+
+;; CONTRACT  nth
+;;   pre:  0 ≤ i < length xs
+;;   post: the element at position i of xs (0 = head)
+;;   rule: none (helper)
+;;   uses: none
+(define (nth xs i)
+  (match xs
+    ((Cons x rest) (if (= i 0) x (nth rest (- i 1))))))
+
+;; CONTRACT  local-type
+;;   pre:  entry a local
+;;   post: its type A, for x : A and for x : A := v
+;;   rule: SPEC §4.3 T-VAR
+;;   uses: none
+(define (local-type entry)
+  (match entry
+    ((LocalDecl ty) ty)
+    ((LocalDef ty v) ty)))

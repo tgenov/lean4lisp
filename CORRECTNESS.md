@@ -1,6 +1,6 @@
 # Correctness argument: the KC kernel implements Lean's type theory
 
-Status: structure defined 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
+Status: structure defined 2026-12-01; the KC kernel (M1+M2 fragment) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
 
 | # | Specification | Document |
 |---|---|---|
@@ -68,19 +68,24 @@ Each line is one proof obligation. Status values:
 - **tested**: property tests only;
 - **proved**: a complete written proof.
 
-| ID | Obligation | Status |
-|---|---|---|
-| O-LVL-1 | `level<=` returns True iff ⟦a⟧ ≤ ⟦b⟧ for all valuations (SPEC §3.2) | sketched (SPEC §3); tested against an oracle |
-| O-LVL-2 | `level-instantiate` decodes to semantic substitution | open |
-| O-SUB-1 | `instantiate` decodes to capture-avoiding substitution | open |
-| O-SUB-2 | `abstract` is inverse to opening with a fresh level variable | open; tested |
-| O-RED-1 | each `whnf` step is a reduction of SPEC §5 | open |
-| O-CONV-1 | `defeq` returning True implies Γ ⊢ a ≡ b (SPEC §6), given the precondition that a and b are well typed | open |
-| O-INF-1 | `infer` returning T implies Γ ⊢ e : T (SPEC §4) | open |
-| O-DECL-1 | `check-declaration` returning Ok implies E ⊢ d ok (SPEC §7) | open |
-| O-IND-* | inductive checks and generated recursors (doc/design/inductive.md) | open |
-| O-READ-1 | the KC export reader decodes the file to the declarations it denotes (SPEC §8) | open |
-| O-INT-1 | the reference interpreter implements calculus.md §4 (machine-to-rule correspondence, §7 there) | sketched |
+The contract column names the KC functions whose CONTRACT headers state the obligation; the proof of the obligation is the proof of those contracts. `tcb-kc-every-function-has-contract` (test/test-tcb.lisp) checks that every KC kernel function has a contract with `pre`, `post`, `rule` and `uses` lines, and that every rule tag exists in the documents.
+
+| ID | Obligation | Contracts (file: functions) | Status |
+|---|---|---|---|
+| O-LVL-1 | `level<=` returns True iff ⟦a⟧ ≤ ⟦b⟧ for all valuations (SPEC §3.2) | `kernel/level.kc`: level<=, level-equiv, level-split, nf<=, normal-form, definitely-zero? | sketched (SPEC §3); tested against an oracle and the CL kernel |
+| O-LVL-2 | `level-instantiate` decodes to semantic substitution | `kernel/level.kc`: level-instantiate; `kernel/subst.kc`: instantiate-levels, levels-instantiate | open |
+| O-SUB-1 | `instantiate` decodes to capture-avoiding substitution (for a closed value, ENC-2) | `kernel/subst.kc`: instantiate, instantiate-at, open-body | open |
+| O-SUB-2 | `abstract` is inverse to opening with a fresh level variable | `kernel/subst.kc`: abstract, abstract-at | open; tested |
+| O-ENV-1 | the environment tree keeps ENC-5 (search order, AVL balance), and `env-lookup` finds exactly the inserted constants | `kernel/env.kc`: env-insert, env-lookup, rebalance, rotate-left, rotate-right; `kernel/name.kc`: name-compare | open |
+| O-RED-1 | each `whnf` step is a reduction of SPEC §5 | `kernel/reduce.kc`: head-step, whnf-core, delta-info, unfold, whnf | open |
+| O-CONV-1 | `defeq` returning True implies Γ ⊢ a ≡ b (SPEC §6), given the precondition that a and b are well typed | `kernel/defeq.kc`: defeq, defeq-reduce, binder-defeq, lazy-delta, structural, structural-rest, app-congruence?, proof-irrel?, proposition?, eta? | open |
+| O-INF-1 | `infer` returning T implies Γ ⊢ e : T (SPEC §4) | `kernel/infer.kc`: infer, infer-sort, infer-const, infer-pi, infer-lam, infer-app, infer-let, ensure-sort, ensure-pi, ensure-defeq, check-expr | open |
+| O-DECL-1 | `check-declaration` returning Ok implies E ⊢ d ok (SPEC §7) | `kernel/decl.kc`: check-declaration, check-fresh, check-uparams, check-closed, check-hint, check-kind, make-constant, decl-axioms | open |
+| O-IND-* | inductive checks and generated recursors (doc/design/inductive.md) | not written yet | open |
+| O-READ-1 | the KC export reader decodes the file to the declarations it denotes (SPEC §8) | not written yet; today the CL reader and `src/shell/kc-bridge.lisp` (SOUNDNESS.md §2.4) | open |
+| O-INT-1 | the reference interpreter implements calculus.md §4 (machine-to-rule correspondence, §7 there) | `kc/ref/interp.lisp` header | sketched |
+
+Evidence that is not a proof: the differential tests in `test/test-kc-kernel.lisp` give the same verdict status and category for the CL kernel and the KC kernel (compiled and reference) on the unit corpus, generated terms and the export fixtures. `kc/test/kernel-bench.lisp` does the same on the arena corpus, and `kc/test/programs/kernel.kc` runs the kernel on the Python reference interpreter too (`make kc-diff`).
 
 ## 5. Assumptions outside the argument
 
@@ -92,7 +97,7 @@ These are listed so that nothing is assumed implicitly:
 
 ## 6. Plan
 
-1. During the port, write the contracts for all kernel functions.
+1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel (`kernel/*.kc`, 2026-12-01).
 2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations.
 3. Write each proof as prose in `doc/proofs/O-*.md`, so a person can check it.
 4. Later, consider mechanising the obligations (for example in Lean itself, by encoding KC). Mechanising in Lean adds Lean to the trust chain of the *argument*, not of the checker.

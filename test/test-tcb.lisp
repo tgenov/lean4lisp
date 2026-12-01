@@ -9,10 +9,12 @@
   (directory (asdf:system-relative-pathname "lean4lisp" "src/kernel/*.lisp")))
 
 (defun tcb-files ()
-  "The kernel, verdict.lisp, and the export reader (SOUNDNESS.md §2.1)."
+  "The kernel, verdict.lisp, the export reader (SOUNDNESS.md §2.1), and the
+KC input translation (SOUNDNESS.md §2.4)."
   (append (kernel-files)
           (mapcar (lambda (f) (asdf:system-relative-pathname "lean4lisp" f))
-                  '("src/shell/verdict.lisp" "src/shell/json.lisp" "src/shell/export.lisp"))))
+                  '("src/shell/verdict.lisp" "src/shell/json.lisp" "src/shell/export.lisp"
+                    "src/shell/kc-bridge.lisp"))))
 
 (defun code-lines (path)
   "Lines of PATH with ;-comments removed (approximate: ignores ; inside strings)."
@@ -90,3 +92,60 @@ of uppercase letters and digits joined by hyphens, with at least one hyphen."
         (dolist (tag tags)
           (check (search tag spec) "rule ~A: tag ~A not found in SPECIFICATION.md"
                  (rule-info-name r) tag))))))
+
+;;; ------------------------------------------------------------------
+;;; KC kernel (kernel/*.kc): every function has a contract (CORRECTNESS.md §3)
+
+(defun kc-kernel-files ()
+  (mapcar (lambda (f) (asdf:system-relative-pathname "lean4lisp" (format nil "kernel/~A.kc" f)))
+          *kc-kernel-files*))
+
+(defun file-lines (path)
+  (with-open-file (in path :external-format :utf-8)
+    (loop for line = (read-line in nil) while line collect line)))
+
+(defun kc-defined-functions (lines)
+  "For each top-level (define (g ...) or (define-memo (g ...) line: g and
+the contiguous block of ';;' comment lines just above it."
+  (loop for (line . rest) on lines
+        for i from 0
+        for prefix = (cond ((eql 0 (search "(define (" line)) 9)
+                           ((eql 0 (search "(define-memo (" line)) 14))
+        when prefix
+          collect (let* ((end (position-if (lambda (c) (member c '(#\Space #\)))) line :start prefix))
+                         (block (loop for j downfrom (1- i) to 0
+                                      for l = (nth j lines)
+                                      while (eql 0 (search ";;" l)) collect l)))
+                    (list (subseq line prefix end) block))))
+
+(deftest tcb-kc-every-function-has-contract ()
+  ;; Each KC kernel function has a CONTRACT block with pre, post, rule and
+  ;; uses lines (CORRECTNESS.md §3).
+  (let ((count 0))
+    (dolist (f (kc-kernel-files))
+      (dolist (d (kc-defined-functions (file-lines f)))
+        (incf count)
+        (destructuring-bind (name block) d
+          (check (some (lambda (l) (string= l (format nil ";; CONTRACT  ~A" name))) block)
+                 "~A: ~A has no CONTRACT header" (file-namestring f) name)
+          (dolist (key '(";;   pre:" ";;   post:" ";;   rule:" ";;   uses:"))
+            (check (some (lambda (l) (eql 0 (search key l))) block)
+                   "~A: the contract of ~A has no ~A line" (file-namestring f) name key)))))
+    (check (> count 100) "only ~D KC kernel functions found" count)))
+
+(deftest tcb-kc-contract-rule-tags-exist ()
+  ;; Every tag in a 'rule:' line of a contract occurs in SPECIFICATION.md,
+  ;; CORRECTNESS.md, SOUNDNESS.md or kernel/encoding.md.
+  (let ((docs (apply #'concatenate 'string
+                     (mapcar (lambda (f) (uiop:read-file-string
+                                          (asdf:system-relative-pathname "lean4lisp" f)))
+                             '("SPECIFICATION.md" "CORRECTNESS.md" "SOUNDNESS.md" "kernel/encoding.md"))))
+        (tags 0))
+    (dolist (f (kc-kernel-files))
+      (dolist (l (file-lines f))
+        (when (eql 0 (search ";;   rule:" l))
+          (dolist (tag (spec-tags l))
+            (incf tags)
+            (check (search tag docs) "~A: rule tag ~A is not defined in the documents"
+                   (file-namestring f) tag)))))
+    (check (> tags 40) "only ~D rule tags found" tags)))

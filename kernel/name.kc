@@ -1,0 +1,162 @@
+; kernel/name.kc -- the total order on names, and general list helpers.
+;
+; Names are data (kernel/encoding.md §1):
+;   (Anon) | (Str prefix codepoints) | (Num prefix n).
+; The data declaration Name is in kernel/level.kc, because level.kc is also
+; loaded alone (test/test-kc.lisp).  Name equality is the primitive equal.
+;
+; The environment (kernel/env.kc) is a search tree keyed by names.  It needs
+; a total order.  Any total order is correct; this one compares the last
+; component first, because names that differ usually differ there.
+
+(data Ordering (LT) (EQ) (GT))
+
+; ------------------------------------------------------------------
+; Integers and integer lists
+
+;; CONTRACT  int-compare
+;;   pre:  a, b integers
+;;   post: (LT), (EQ) or (GT) as a < b, a = b, a > b
+;;   rule: none (helper)
+;;   uses: none
+(define (int-compare a b)
+  (cond ((< a b) (LT))
+        ((= a b) (EQ))
+        (else (GT))))
+
+;; CONTRACT  codepoints-compare
+;;   pre:  xs, ys lists of integers
+;;   post: the lexicographic order of xs and ys; (EQ) iff equal xs ys
+;;   rule: none (helper)
+;;   uses: int-compare
+(define (codepoints-compare xs ys)
+  (match xs
+    ((Nil) (match ys ((Nil) (EQ)) (_ (LT))))
+    ((Cons x rest)
+     (match ys
+       ((Nil) (GT))
+       ((Cons y more)
+        (let c (int-compare x y)
+          (match c
+            ((EQ) (codepoints-compare rest more))
+            (_ c))))))))
+
+; ------------------------------------------------------------------
+; Names
+
+;; CONTRACT  name-rank
+;;   pre:  n a name
+;;   post: 0, 1 or 2 for Anon, Str, Num
+;;   rule: none (helper)
+;;   uses: none
+(define (name-rank n)
+  (match n ((Anon) 0) ((Str p cs) 1) ((Num p k) 2)))
+
+;; CONTRACT  name-compare
+;;   pre:  a, b names (ENC-1)
+;;   post: a total order on names; the result is (EQ) iff equal a b
+;;   rule: none (environment order, ENC-5)
+;;   uses: int-compare, codepoints-compare, name-rank
+;; Proof sketch: by induction on a.  Two names of different rank are never
+;; equal.  For equal ranks the order is lexicographic on (component, prefix),
+;; which is a total order because each part is.
+(define (name-compare a b)
+  (match a
+    ((Str p cs)
+     (match b
+       ((Str q ds) (let c (codepoints-compare cs ds)
+                     (match c ((EQ) (name-compare p q)) (_ c))))
+       (_ (int-compare 1 (name-rank b)))))
+    ((Num p k)
+     (match b
+       ((Num q m) (let c (int-compare k m)
+                    (match c ((EQ) (name-compare p q)) (_ c))))
+       (_ (int-compare 2 (name-rank b)))))
+    ((Anon) (int-compare 0 (name-rank b)))))
+
+;; CONTRACT  name?
+;;   pre:  v any value without closures
+;;   post: (True) iff v is a name of the shape ENC-1
+;;   rule: D-UPARAMS (universe parameters must be names)
+;;   uses: codepoints?
+(define (name? v)
+  (match v
+    ((Anon) (True))
+    ((Str p cs) (and (codepoints? cs) (name? p)))
+    ((Num p k) (and (int? k) (and (not (< k 0)) (name? p))))
+    (_ (False))))
+
+;; CONTRACT  codepoints?
+;;   pre:  v any value without closures
+;;   post: (True) iff v is a list of integers
+;;   rule: none (helper)
+;;   uses: none
+(define (codepoints? v)
+  (match v
+    ((Nil) (True))
+    ((Cons c rest) (and (int? c) (codepoints? rest)))
+    (_ (False))))
+
+; ------------------------------------------------------------------
+; Lists of names
+
+;; CONTRACT  distinct?
+;;   pre:  xs a list
+;;   post: (True) iff no two elements of xs are equal
+;;   rule: D-UPARAMS
+;;   uses: member?
+(define (distinct? xs)
+  (match xs
+    ((Nil) (True))
+    ((Cons x rest) (and (not (member? x rest)) (distinct? rest)))))
+
+;; CONTRACT  all?
+;;   pre:  p a closure of one argument that returns a Bool; xs a list
+;;   post: (True) iff p returns (True) for every element of xs
+;;   rule: none (helper)
+;;   uses: none
+(define (all? p xs)
+  (match xs
+    ((Nil) (True))
+    ((Cons x rest) (and (call p x) (all? p rest)))))
+
+;; CONTRACT  name-insert
+;;   pre:  xs strictly increasing in name-compare order (ENC-7)
+;;   post: the strictly increasing list of the elements of xs and n
+;;   rule: none (axiom sets, SPEC §9.5)
+;;   uses: name-compare
+(define (name-insert n xs)
+  (match xs
+    ((Nil) (list n))
+    ((Cons x rest)
+     (match (name-compare n x)
+       ((LT) (Cons n xs))
+       ((EQ) xs)
+       ((GT) (Cons x (name-insert n rest)))))))
+
+;; CONTRACT  name-union
+;;   pre:  xs, ys strictly increasing in name-compare order (ENC-7)
+;;   post: the strictly increasing list of the elements of xs and ys
+;;   rule: none (axiom sets, SPEC §9.5)
+;;   uses: name-compare
+(define (name-union xs ys)
+  (match xs
+    ((Nil) ys)
+    ((Cons x rest)
+     (match ys
+       ((Nil) xs)
+       ((Cons y more)
+        (match (name-compare x y)
+          ((LT) (Cons x (name-union rest ys)))
+          ((EQ) (Cons x (name-union rest more)))
+          ((GT) (Cons y (name-union xs more)))))))))
+
+;; CONTRACT  append
+;;   pre:  xs, ys lists
+;;   post: the elements of xs, then the elements of ys
+;;   rule: none (helper)
+;;   uses: none
+(define (append xs ys)
+  (match xs
+    ((Nil) ys)
+    ((Cons x rest) (Cons x (append rest ys)))))
