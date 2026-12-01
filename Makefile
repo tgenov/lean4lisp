@@ -4,7 +4,7 @@
 
 SBCL ?= sbcl
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench kc-kernel-bench
 
 all: test
 
@@ -52,3 +52,9 @@ kc-diff:
 
 kc-bench:
 	$(SBCL) --script kc/test/level-bench.lisp 200 1
+
+# CL kernel vs KC kernel (compiled and reference): verdict agreement and
+# kernel time on the unit corpus and on the arena corpus (if present).
+ARENA_DIR ?= corpus/arena
+kc-kernel-bench:
+	$(SBCL) --script kc/test/kernel-bench.lisp $(ARENA_DIR)

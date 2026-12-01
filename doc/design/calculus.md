@@ -230,7 +230,7 @@ For the certified path, the trust chain is:
    - (a) JSON text → KC value: a fixed, trivial mapping that each interpreter implements (objects → association lists of string keys, arrays → lists, strings → code-point lists, integers → integers);
    - (b) index resolution and record validation, written in KC (`kernel/export.kc`).
 
-   Until (b) exists, the Common Lisp reader in `src/shell/export.lisp` is a CL dependency of the trust chain. SOUNDNESS.md must say so.
+   Until (b) exists, the Common Lisp reader in `src/shell/export.lisp` (with `src/shell/json.lisp`) and the translation of its result into KC values, `src/shell/kc-bridge.lisp`, are CL dependencies of the trust chain. SOUNDNESS.md §2.4 says so.
 
 Not trusted: the KC compiler, SBCL's optimiser, the Common Lisp prototype kernel (`src/kernel`, now a differential oracle), and the tests.
 

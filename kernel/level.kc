@@ -259,7 +259,9 @@
     ((MkNF c os) (match b ((MkNF d qs) (and (int<= c (max-offset qs d)) (covered? os qs)))))))
 
 ; Maximum number of parameters to case-split on.  Above it the procedure
-; aborts with (Unsupported) (verdict UNKNOWN), never a guess.
+; aborts with tag (OutOfFuel), never a guess.  SPEC §3.3 makes this a
+; resource bound (verdict UNKNOWN [resource], the same as the CL kernel's
+; RESOURCE-EXHAUSTED); OutOfFuel is the only resource tag of calculus.md §5.
 ;; CONTRACT  level-split-limit
 ;;   pre:  none
 ;;   post: the maximum number of case-split parameters
@@ -284,13 +286,13 @@
 ; Decide [a] <= [b] for every valuation.
 ;; CONTRACT  level<=
 ;;   pre:  a, b levels
-;;   post: (True) iff a ≤ b (SPEC §3.2); aborts (Unsupported) above the split limit
+;;   post: (True) iff a ≤ b (SPEC §3.2); aborts (OutOfFuel) above the split limit
 ;;   rule: SPEC §3.2, §3.3 (O-LVL-1)
 ;;   uses: imax-rhs-params, level-split, level-split-limit, length
 (define (level<= a b)
   (let ps (imax-rhs-params b (imax-rhs-params a (Nil)))
     (if (< (level-split-limit) (length ps))
-        (abort (Unsupported) (length ps))
+        (abort (OutOfFuel) (length ps))
         (level-split ps a b))))
 
 ; Decide [a] = [b] for every valuation.

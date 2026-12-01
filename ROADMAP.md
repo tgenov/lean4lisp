@@ -14,6 +14,40 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M3 Inductive machinery | Not started. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
+| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. To do: the export reader in KC, literals, M3 in KC, proofs of the contracts. |
+
+## KC port (ARCHITECTURE.md ADR-015)
+
+Deliverables (done 2026-12-01):
+
+- `kernel/encoding.md`: the KC encoding of names, levels, expressions (de Bruijn indices for bound variables, de Bruijn levels for free variables), contexts, constants, the environment and declarations; decoding and invariants ENC-1 to ENC-7.
+- `kernel/{level,name,expr,subst,context,env,reduce,defeq,infer,decl}.kc`: the M1+M2 kernel. Entry point `(check-declaration env decl)`. Every function has a CONTRACT header with rule tags (CORRECTNESS.md §3).
+- `src/shell/kc-bridge.lisp`: CL reader structures to KC values.
+- CLI: `--engine cl|kc|kc-ref` and `--certify` (re-check on the KC reference interpreter; a difference exits 3).
+
+Exit criteria (executable):
+
+- `test/test-kc-kernel.lisp`: the CL and KC kernels give the same verdict status and category on the unit corpus (69 inputs, 1116 verdicts), targeted inputs, direct declarations, generated terms and the export fixtures; the reference interpreter on a subset.
+- `make kc-kernel-bench`: the same agreement on all 234 arena files (0 differences).
+- `make kc-diff`: `kc/test/programs/kernel.kc` runs the kernel on the CL and Python reference interpreters and the compiled path.
+- `make mutants`: the 26 `kc-*` mutants are killed.
+- `tcb-kc-every-function-has-contract`, `tcb-kc-contract-rule-tags-exist`.
+
+Measured cost (kernel time only, reading excluded; `make kc-kernel-bench`):
+
+| Input | cl | kc | kc-ref |
+|---|---|---|---|
+| unit corpus, 69 inputs (mean of 20 runs) | 0.9 ms | 12 ms (×13) | 144 ms (×150) |
+| arena files decided by the CL kernel, 46 files (mean of 10 runs) | 0.5 ms | 7 ms (×15) | 42 ms (×90) |
+| all 234 arena files, including the shell work for undecided items | 324 ms | 330 ms (×1.0) | 388 ms (×1.2) |
+
+Hash-consing and `define-memo` memoisation (ADR-016) are not implemented: no decided arena input needs them. `perf/shared-subterm` is declined (UNKNOWN) by every engine, because it uses inductive types.
+
+Next:
+
+1. The export reader in KC (`kernel/export.kc`, calculus.md §9 item 6b), so the CL reader leaves the certified trust chain.
+2. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6).
+3. Literals and M3 in KC, with the CL kernel as the oracle.
 
 ## M0 Specification and architecture: DONE
 

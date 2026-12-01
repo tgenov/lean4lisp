@@ -173,6 +173,9 @@ MUTANTS = [
      "((Some m) (int<= k m))", "((Some m) (True))"),
     ("kc-tag-outoffuel-rejects", "src/shell/verdict.lisp",
      "(\"OutOfFuel\" . resource-exhausted)", "(\"OutOfFuel\" . kernel-rejection)"),
+    ("certify-ignores-differences", "src/shell/verdict.lisp",
+     "unless (and (eq (verdict-status v) (verdict-status r))",
+     "unless (or t (eq (verdict-status v) (verdict-status r))"),
     ("kc-bridge-pi-as-lam", "src/shell/kc-bridge.lisp",
      "(pi (kc-value \"Pi\"", "(pi (kc-value \"Lam\""),
 ]

@@ -61,10 +61,10 @@
     (serious-condition () nil)))
 
 (defun report (title totals n)
-  (let ((cl (getf (car totals) :cl)))
+  (let ((cl (getf (car totals) :cl 0)))
     (format t "~&~A (~D inputs)~%" title n)
     (dolist (e *engines*)
-      (let ((secs (getf (car totals) e)))
+      (let ((secs (getf (car totals) e 0)))
         (format t "  ~8A ~10,3Fms  x~,1F~%" (string-downcase (symbol-name e)) (* 1000 secs)
                 (if (plusp cl) (/ secs cl) 0))))))
 

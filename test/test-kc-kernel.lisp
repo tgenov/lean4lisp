@@ -122,6 +122,19 @@ number of calls with their own ENV or FUEL (excluded)."
     "(theorem bad () A (bvar 0))"
     "(theorem bad () A (fun ((x A)) (bvar 1)))"))
 
+(deftest kc-kernel-level-split-limit-is-resource ()
+  ;; SPEC §3.3: above the split limit (16 parameters in IMax right
+  ;; arguments) level<= gives UNKNOWN [resource] on every engine.
+  (let* ((ps (loop for i from 1 to 17 collect (format nil "u~D" i)))
+         (l (reduce (lambda (p acc) (format nil "(imax ~A ~A)" p acc)) ps :from-end t
+                    :initial-value "u1"))
+         (src (format nil "(def bad (~{~A~^ ~}) (Sort (succ (max ~A ~A))) (Sort ~A))"
+                      ps l l l)))
+    (dolist (e '(:cl :kc :kc-ref))
+      (let ((v (first (check-all (decls src) :engine e))))
+        (check (equal (verdict-key v) '(:unknown :resource)) "~A: ~S ~A" e (verdict-key v)
+               (verdict-message v))))))
+
 (deftest kc-kernel-targeted-inputs-agree ()
   (let ((stats (make-diff-stats)))
     (dolist (src *targeted-corpus*)
@@ -272,3 +285,20 @@ Return the KC result and the KC value of the constant."
     (dolist (e '(:kc :kc-ref))
       (let ((v (first (check-all src :engine e :fuel 1))))
         (check (equal (verdict-key v) '(:unknown :resource)) "~A: ~S" e (verdict-key v))))))
+
+(deftest kc-kernel-cli-certify-exit-codes ()
+  ;; check-file --certify: agreement keeps the normal exit code and prints
+  ;; CERTIFIED; any difference prints it and exits 3.
+  (let ((path (namestring (asdf:system-relative-pathname "lean4lisp" "test/data/export/poly-id.ndjson"))))
+    (dolist (e '(:cl :kc :kc-ref))
+      (let* ((out (make-string-output-stream))
+             (code (check-file path :engine e :certify t :stream out)))
+        (check (= code 0) "~A: exit ~D" e code)
+        (check (search "CERTIFIED" (get-output-stream-string out)))))
+    (sb-int:encapsulate 'certify-report 'force-difference
+                        (lambda (f &rest args) (declare (ignore f args)) (list "forced difference")))
+    (let ((code (unwind-protect
+                     (let ((*error-output* (make-broadcast-stream)))
+                       (check-file path :engine :kc :certify t :stream (make-broadcast-stream)))
+                  (sb-int:unencapsulate 'certify-report 'force-difference))))
+      (check (= code 3) "forced certification difference: exit ~D" code))))
