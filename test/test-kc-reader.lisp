@@ -166,7 +166,10 @@
   (append
    (mapcar (lambda (h) (list "RD-1" :malformed (rd-file '() :header h)))
            '("[]" "{\"meta\":{},\"x\":1}" "{\"x\":{\"format\":{\"version\":\"3.1.0\"}}}"
-             "{\"meta\":{\"format\":{\"version\":3}}}" "{\"meta\":{\"format\":{}}}" "{\"meta\":[]}" ""))
+             "{\"meta\":{\"format\":{\"version\":3}}}" "{\"meta\":{\"format\":{}}}" "{\"meta\":[]}" ""
+             ;; A valid meta beside another key, in either order.
+             "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}},\"x\":1}"
+             "{\"x\":1,\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"))
    (list (list "RD-1" :malformed ""))
    (mapcar (lambda (v) (list "RD-2" :unsupported
                              (rd-file '() :header (format nil "{\"meta\":{\"format\":{\"version\":~S}}}" v))))
@@ -175,7 +178,9 @@
            '("[1]" "" "\"x\"" "{" "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"y\"}} x" "  " "null" "7"))
    (mapcar (lambda (l) (list "RD-4" :malformed (rd-file (list l))))
            '("{\"in\":3,\"str\":{\"pre\":0,\"str\":\"y\"},\"z\":1}" "{\"in\":3}" "{}"
-             "{\"axiom\":{},\"thm\":{}}" "{\"in\":3,\"ie\":4}" "{\"il\":3,\"in\":4}"))
+             "{\"axiom\":{},\"thm\":{}}" "{\"in\":3,\"ie\":4}" "{\"il\":3,\"in\":4}"
+             ;; Two kind fields, the first a valid declaration.
+             "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":false},\"thm\":{}}"))
    (mapcar (lambda (l) (list "RD-5" :malformed (rd-file (list l))))
            '("{\"in\":3,\"bad\":{}}" "{\"ie\":1,\"fvar\":0}" "{\"ie\":1,\"mvar\":0}" "{\"weird\":{}}"
              "{\"il\":1,\"zero\":0}" "{\"ie\":1,\"Sort\":0}" "{\"defn\":{}}" "{\"ie\":1,\"lit\":0}"))
@@ -219,6 +224,8 @@
                  "{\"ie\":1,\"mdata\":{\"expr\":0,\"data\":{\"a\":{\"b\":1,\"\\u0062\":2}}}}"
                  "{\"ie\":1,\"mdata\":{\"expr\":0,\"data\":{\"a\":1.5}}}"
                  "{\"ie\":1,\"strVal\":\"\\ud800\"}" "{\"ie\":1,\"strVal\":\"\\udc00\\ud800\"}"
+                 "{\"ie\":1,\"strVal\":\"\\udc00\"}" "{\"ie\":1,\"strVal\":\"a\\udfffb\"}"
+                 "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"\\udc00\"}}"
                  "{\"ie\":1,\"strVal\":\"\\ud800\\u0041\"}" "{\"ie\":1,\"strVal\":\"a\\x\"}"
                  (format nil "{\"ie\":1,\"strVal\":\"a~Cb\"}" (code-char 9))
                  (format nil "{\"ie\":1,\"mdata\":{\"expr\":0,\"data\":{\"a\":~A1~A}}}"
@@ -272,6 +279,40 @@
   (check-readers-agree "no final newline" (octets-of *rd-header*) :expect :ok)
   (check-readers-agree "BOM" (concatenate '(vector (unsigned-byte 8)) #(#xEF #xBB #xBF) (octets-of *rd-header*))
                        :expect :malformed))
+
+(defun rd-type-json (name all &key (unsafe t))
+  (format nil "{\"name\":~D,\"levelParams\":[],\"type\":0,\"numParams\":0,\"numIndices\":0,\"all\":~A,\"ctors\":[],\"numNested\":0,\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":~:[false~;true~]}"
+          name all unsafe))
+
+(deftest kc-reader-pending-names ()
+  ;; M-5: the names of an unsafe inductive record are its type names, their
+  ;; ctors lists and their all lists, then the ctor and rec record names.
+  ;; Here x (name 2) occurs only in the all list of A.
+  (let* ((text (rd-file (list (format nil "{\"inductive\":{\"types\":[~A],\"ctors\":[],\"recs\":[]}}"
+                                      (rd-type-json 1 "[1,2]")))))
+         (cl (check-readers-agree "unsafe inductive, all list" (octets-of text) :expect :ok)))
+    (check (equal (second cl) '((:pending ("A" "x") t))) "CL reader: ~S" cl)
+    (dolist (e '(:kc :kc-ref))
+      (let ((items (kc-read-export (octets-of text) e)))
+        (check (and (= 1 (length items)) (pending-item-p (first items))
+                    (equal (names-key (pending-item-names (first items))) '("A" "x")))
+               "~(~A~): ~S" e (mapcar #'reader-item-key items))))))
+
+(deftest kc-reader-chunk-line-numbers ()
+  ;; The driver gives read-lines the lines in chunks; the line number of a
+  ;; malformed record is its line in the file whatever the chunk size.
+  (let ((text (rd-file '("{\"in\":4,\"str\":{\"pre\":0,\"str\":\"y\"}}"
+                         "{\"ie\":1,\"sort\":0}"
+                         "{\"ie\":2,\"sort\":0}"
+                         "{\"ie\":3,\"sort\":0}"
+                         "{\"weird\":{}}"))))
+    ;; header, 3 prefix lines, 4 good lines: the bad record is line 9.
+    (check (equal (cl-reader-outcome (octets-of text)) '(:malformed 9)))
+    (dolist (size '(1 2 3 4 7 8 20000))
+      (let ((lean4lisp::*kc-read-chunk-lines* size))
+        (dolist (e '(:kc :kc-ref))
+          (let ((o (kc-reader-outcome (octets-of text) e)))
+            (check (equal o '(:malformed 9)) "chunk size ~D (~(~A~)): ~S" size e o)))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Mutated exports (fuzzing)
@@ -354,7 +395,8 @@ or moved line, a deleted or renamed field, or a changed index."
         (format nil "~A~A" (make-string 513 :initial-element #\[) (make-string 513 :initial-element #\]))
         (format nil "~A1~A" (make-string 513 :initial-element #\[) (make-string 513 :initial-element #\]))
         (format nil "\"~C\"" (code-char 127)) (format nil "\"~C\"" (code-char 31))
-        "123456789012345678901234567890" "{\"k\" : [ 1 , { } ] }" "tru" "nul" "\"\\u12\""))
+        "123456789012345678901234567890" "{\"k\" : [ 1 , { } ] }" "tru" "nul" "\"\\u12\""
+        "\"\\udc00\"" "\"a\\udfffb\"" "\"\\udbff\\udfff\""))
 
 (deftest kc-reader-python-json-step-agrees ()
   ;; interp.py --json-file gives the same line values as KC-JSON-LINES, for
