@@ -729,11 +729,16 @@ ENV is not modified."
                 do (setf (itw-ctors tw)
                          (loop for cs in (ind-type-spec-ctors (itw-spec tw))
                                for cidx from 0
-                               collect (%check-ctor w tw cs cidx owner)))
-                   (setf (itw-is-rec tw)
-                         (and (some #'cw-rec-fields (itw-ctors tw)) t))
-                   (setf (itw-is-reflexive tw)
-                         (and (some (lambda (cw) (some #'second (cw-rec-fields cw))) (itw-ctors tw)) t)))
+                               collect (%check-ctor w tw cs cidx owner))))
+          ;; isRec and isReflexive are properties of the whole block, as in
+          ;; the reference kernel: a type of a mutual block is recursive when
+          ;; some constructor of the block has a recursive field.
+          (let* ((all-ctors (loop for tw in (iw-types w) append (itw-ctors tw)))
+                 (block-rec (and (some #'cw-rec-fields all-ctors) t))
+                 (block-reflexive (and (some (lambda (cw) (some #'second (cw-rec-fields cw))) all-ctors) t)))
+            (dolist (tw (iw-types w))
+              (setf (itw-is-rec tw) block-rec
+                    (itw-is-reflexive tw) block-reflexive)))
           ;; Final type and constructor constants, in a new extension.
           (setf axioms (%block-axioms env (loop for s in specs
                                                 collect (ind-type-spec-type s)

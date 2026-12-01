@@ -136,7 +136,7 @@ Checks:
 
 On success, the environment receives the generated objects, not the exported ones. The comparison is a consistency check on the input. Soundness depends only on the generated objects.
 
-`isReflexive`: some recursive field has a Π telescope, i.e. at least one `ys`.
+`isReflexive`: some recursive field has a Π telescope, i.e. at least one `ys`. Both `isRec` and `isReflexive` are properties of the whole block (Lean v4.36.0; SPECIFICATION.md §7.7).
 
 ## 7. Iota reduction (R-IOTA, R-IOTA-K)
 
@@ -159,7 +159,7 @@ Literal majors (Nat literal → `Nat.succ`/`Nat.zero` form) come in milestone M2
 
 **Structure-like:**
 
-- a single-type, non-recursive inductive;
+- a non-recursive inductive (isRec is block-wide, so this is a member of a non-recursive block; an earlier version of this design also required a single-type block, but Lean v4.36.0 allows projections out of a member of a non-recursive mutual block: SPECIFICATION.md §4.9);
 - with exactly one constructor;
 - with zero indices.
 

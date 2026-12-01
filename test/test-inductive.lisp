@@ -235,6 +235,20 @@ accepted."
     (ind-rejects env "(inductive () 1 ((P1 (-> Type Type) ((P1.mk (pi ((a (Sort 2))) (P1 Nat)))))))"
                  "IND-CTOR")))
 
+(deftest inductive-block-wide-recursion-flags ()
+  ;; isRec and isReflexive are block-wide, as in Lean v4.36.0 (fixture
+  ;; lean-m3.ndjson, blocks MA/MB and MC/MD): MB has no recursive field and
+  ;; MD has no reflexive field, but the flags hold for the whole block.
+  (let ((env (ind-env *ind-nat* "(inductive () 0 ((MA Type ((MA.leaf (-> Nat MA)) (MA.node (-> MB MA))))
+                                         (MB Type ((MB.base (-> Nat MB))))))"
+                      "(inductive () 0 ((MC Type ((MC.mk (-> (-> Nat MC) MC))))
+                                         (MD Type ((MD.mk (-> Nat MD))))))")))
+    (flet ((iv (n) (constant-extra (env-lookup env (nm n)))))
+      (check (inductive-val-is-rec (iv "MB")))
+      (check (not (inductive-val-is-reflexive (iv "MB"))))
+      (check (inductive-val-is-rec (iv "MD")))
+      (check (inductive-val-is-reflexive (iv "MD"))))))
+
 (deftest inductive-mutual-and-imax-levels ()
   ;; I-MUTUAL compares levels by equivalence: Sort (imax 1 0) is Prop
   ;; (arena bugs/proj-of-imax-prop declares such a block).
@@ -305,7 +319,14 @@ accepted."
                  ("arena/061_typeWithTooHighTypeField.mk.ndjson" "typeWithTooHighTypeField" "IND-UNIV")
                  ("arena/056_reduceCtorType.mk.ndjson" "reduceCtorType" "IND-RESULT")
                  ("arena/052_inductWrongCtorResLevel.ndjson" "inductWrongCtorResLevel" "IND-RESULT")
-                 ("arena/138_dup_ctor_rec.ndjson" "dup_ctor_rec" "IND-FRESH")))
+                 ("arena/138_dup_ctor_rec.ndjson" "dup_ctor_rec" "IND-FRESH")
+                 ("arena/rec-rule-wrong-arg.ndjson" "W" "IND-EXPORT")
+                 ("arena/ctor-num-fields.ndjson" "_private.Test.0.S" "IND-EXPORT")
+                 ("arena/large-elim-prop-bool.ndjson" "NewBool" "IND-EXPORT")
+                 ;; Projections (SPECIFICATION.md §4.9).
+                 ("arena/proj-of-imax-prop.ndjson" "imaxProjBool" "not a proof")
+                 ("arena/proj-of-param-prop.ndjson" "obs" "not a proof")
+                 ("arena/proj-non-structure.ndjson" "bad" "not a structure-like")))
     (destructuring-bind (file name rule) row
       (let ((v (find name (file-verdicts file)
                      :key (lambda (v) (and (verdict-name v) (name-to-string (verdict-name v))))

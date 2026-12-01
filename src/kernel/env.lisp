@@ -83,21 +83,21 @@
   (k nil :type boolean :read-only t))
 
 (defun structure-like-val (env name)
-  "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9): a
-block of one type, not recursive, zero indices, exactly one constructor,
-return its INDUCTIVE-VAL and the CONSTANT-INFO of the constructor.  Else NIL."
+  "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9): its
+block is not recursive, it has zero indices and exactly one constructor,
+return its INDUCTIVE-VAL and the CONSTANT-INFO of the constructor.  Else NIL.
+While a block is staged (inductive.lisp), its constructors are not yet in
+the environment; then the answer is NIL, which only disables rules."
   (let ((info (env-lookup env name)))
     (when (and info (eq (constant-kind info) :inductive))
       (let ((iv (constant-extra info)))
         (when (and (inductive-val-p iv)
-                   (= (length (inductive-val-all iv)) 1)
                    (not (inductive-val-is-rec iv))
                    (zerop (inductive-val-num-indices iv))
                    (= (length (inductive-val-ctors iv)) 1))
           (let ((cinfo (env-lookup env (first (inductive-val-ctors iv)))))
-            (unless (and cinfo (eq (constant-kind cinfo) :constructor))
-              (invariant "the constructor of ~A is not in the environment" (name-to-string name)))
-            (values iv cinfo)))))))
+            (when (and cinfo (eq (constant-kind cinfo) :constructor))
+              (values iv cinfo))))))))
 
 (defun inductive-prop-p (env name levels)
   "True when the inductive type NAME, at the universe LEVELS, is a family of

@@ -291,7 +291,7 @@ Milestone 1 signals UNSUPPORTED. Test: `typing-unsupported-literal`.
 
 [MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. Projection index i counts non-parameter fields from 0.
 
-**Structure-like.** S is structure-like when its block has one type, S is not recursive, S has zero indices and exactly one constructor (`structure-like-val` in `env.lisp`). [LEAN] The reference kernel uses the same restriction (`is_structure_like`).
+**Structure-like.** S is structure-like when its block is not recursive (isRec is a property of the whole block, §7.7), S has zero indices, and S has exactly one constructor (`structure-like-val` in `env.lisp`). A member of a non-recursive mutual block can be structure-like. [LEAN] Lean v4.36.0 accepts a projection out of such a member (fixture `test/data/export/inductive/lean-m3.ndjson`, `saFst`).
 
 ```
 Γ ⊢ e : T     whnf(T) = S.{ls} ps     S structure-like     i < n
@@ -529,6 +529,8 @@ Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inducti
 | I-K | The recursor is K-like iff `ℓ == 0`, the block has one type, and that type has one constructor with zero fields. |
 | I-REC | For each `I_j`, the kernel generates `I_j.rec.{[u,] us} : Π ps (motive_1 … motive_m) (minor_c …) (is : X_j) (t : I_j ps is), motive_j is t`. `motive_i : Π (is : X_i) (t : I_i ps is), Sort u` (or Prop). The minors are for every constructor of the block, in block order. `minor_c : Π (bs : F) (ih_i : Π ys, motive_{m_i} idx'_i (b_i ys))…, motive_k idx_c (c ps bs)`, with one ih for each recursive field i, in order. The rule for c is `rhs = λ ps motives minors bs, minor_c bs (λ ys, I_{m_i}.rec ps motives minors idx'_i (b_i ys))…`. Each `I_j.rec` has the rules for the constructors of `I_j` only. |
 | I-EXPORT | When the input has claims, each one must equal the derived value (design §6). Types and rhs: the claim must be syntactically equal to the generated object, or it must type-check (rhs: with the required rule type) and then be definitionally equal. The type check comes first, so that proof irrelevance cannot equate an ill-typed claim (arena `rec-rule-proof-irrel`, `rec-type-proof-irrel`). The elimination level name is read from the claimed recursors. |
+
+**Block-wide flags** [LEAN]. `isRec` holds for every type of the block when some constructor of the block has a recursive field; `isReflexive` likewise for a recursive field with a non-empty telescope `ys`. Lean v4.36.0 computes them so (fixture `lean-m3.ndjson`, blocks `MA`/`MB` and `MC`/`MD`).
 
 **What enters E.** On success, E receives the types (`:inductive`), the constructors (`:constructor`) and the generated recursors (`:recursor`), with derived data. Never the claimed objects. Soundness does not depend on the claims.
 

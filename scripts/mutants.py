@@ -172,6 +172,10 @@ MUTANTS = [
     ("ind-rec-name-not-checked", "src/kernel/inductive.lisp",
      "(remove (gr-name g) (inductive-claims-recs claims)\n                            :key #'rec-claim-name :test-not #'eq)",
      "(inductive-claims-recs claims)"),
+    ("ind-is-rec-per-type", "src/kernel/inductive.lisp",
+     "(setf (itw-is-rec tw) block-rec", "(setf (itw-is-rec tw) (and (some #'cw-rec-fields (itw-ctors tw)) t)"),
+    ("structure-like-one-type-only", "src/kernel/env.lisp",
+     "(not (inductive-val-is-rec iv))", "(not (inductive-val-is-rec iv)) (= (length (inductive-val-all iv)) 1)"),
     ("ind-is-rec-not-compared", "src/kernel/inductive.lisp",
      "(%claim= (format nil \"isRec of ~A\" n) (type-claim-is-rec tc) (itw-is-rec tw))", "nil"),
     # --- Milestone 3 stage 2: iota (SPEC §5.1 R-IOTA, R-IOTA-K) ---

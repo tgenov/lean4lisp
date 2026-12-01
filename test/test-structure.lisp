@@ -12,6 +12,8 @@
    (inductive () 0 ((Two Type ((Two.a Two) (Two.b Two)))))
    (inductive () 1 ((Wrap (-> Type Type) ((Wrap.mk (pi ((a Type) (x a)) (Wrap a)))))))
    (inductive () 0 ((Inf Type ((Inf.mk (-> Inf Inf))))))
+   (inductive () 0 ((SA Type ((SA.mk (-> Nat Nat SA)))) (SB Type ((SB.mk (-> Nat SB))))))
+   (inductive () 0 ((RA Type ((RA.mk (-> Nat RB RA)))) (RB Type ((RB.mk (-> Nat RB))))))
    (inductive () 0 ((IUnit (-> Nat Type) ((IUnit.mk (IUnit Nat.zero))))))
    (inductive () 0 ((ISing (-> Nat Type) ((ISing.mk (pi ((h True)) (ISing Nat.zero)))))))")
 
@@ -22,7 +24,8 @@
    (inductive () 0 ((PN Prop ((PN.mk (pi ((n Nat) (h True)) PN))))))
    (inductive () 0 ((PDep Prop ((PDep.mk (pi ((n Nat) (h (IsNat n)) (k True)) PDep))))))
    (inductive () 0 ((PImax (Sort (imax 1 0)) ((PImax.mk (pi ((n Nat)) PImax))))))
-   (inductive () 1 ((PBox (-> Type Prop) ((PBox.mk (pi ((a Type) (v a)) (PBox a)))))))")
+   (inductive () 1 ((PBox (-> Type Prop) ((PBox.mk (pi ((a Type) (v a)) (PBox a)))))))
+   (inductive () 0 ((QD Prop ((QD.mk QD))) (QI (Sort (imax 1 0)) ((QI.mk (-> Nat QI))))))")
 
 (defun struct-env ()
   (ind-env *ind-nat* *ind-eq* *ind-misc* *ind-vec* *ind-acc* *nat-defs* *ind-structs* *ind-prop-structs*))
@@ -49,6 +52,11 @@
     (ind-rejects env "(def bad () (-> Two Two) (fun ((p Two)) (proj Two 0 p)))" "not a structure")
     (ind-rejects env "(def bad () (-> Nat Nat) (fun ((p Nat)) (proj Nat 0 p)))" "not a structure")
     (ind-rejects env "(def bad () (-> Inf Inf) (fun ((p Inf)) (proj Inf 0 p)))" "not a structure")
+    ;; A member of a non-recursive mutual block is structure-like, as in
+    ;; Lean (fixture lean-m3.ndjson, saFst); a member of a recursive block
+    ;; is not (isRec is block-wide).
+    (accepted-in env "(def saFst () (-> SA Nat) (fun ((s SA)) (proj SA 0 s)))")
+    (ind-rejects env "(def bad () (-> RB Nat) (fun ((s RB)) (proj RB 0 s)))" "not a structure")
     (ind-rejects env "(def bad () (-> (ISing Nat.zero) True) (fun ((p (ISing Nat.zero))) (proj ISing 0 p)))"
                  "not a structure")
     (ind-rejects env "(def bad () (-> Pt Nat) (fun ((p Pt)) (proj Sg 0 p)))" "whose type is not")
@@ -90,6 +98,8 @@
     (ind-rejects env "(theorem bad () (-> PDep True) (fun ((p PDep)) (proj PDep 2 p)))" "earlier data field")
     ;; Prop only up to level equivalence (bugs/proj-of-imax-prop).
     (ind-rejects env "(def bad () (-> PImax Nat) (fun ((p PImax)) (proj PImax 0 p)))" "not a proof")
+    ;; The same in a mutual block, as in bugs/proj-of-imax-prop.
+    (ind-rejects env "(def bad () (-> QI Nat) (fun ((p QI)) (proj QI 0 p)))" "not a proof")
     ;; A parameterised proposition (bugs/proj-of-param-prop).
     (ind-rejects env "(def bad () (-> (PBox Nat) Nat) (fun ((p (PBox Nat))) (proj PBox 0 p)))" "not a proof")))
 
