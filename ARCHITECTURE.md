@@ -437,6 +437,14 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Soundness argument:** the value of each variable inside and after the form is the same as with LET (single checking thread; every exit runs the cleanup). The limits only move a verdict to UNKNOWN (ADR-008). Exhaustion unwinds before every cache store (R-CACHE-1..3).
 - **Tests:** `depth-and-rule-stack-restored-after-unwind`, `heap-limit-gives-resource-exhausted`, the existing `verdict-deep-term-is-unknown`. Mutants: `depth-not-restored`, `depth-limit-off-by-many`.
 
+### ADR-022 No literal folding of open terms
+
+- **Status:** Accepted (2026-12-01). Strategy only.
+- **Context:** Arena `perf/let-fold` checks `let d := bits n 0; (rfl : d + 0 = Nat.add d 0)`. The body is checked with `d` as a local whose value is `bits n 0`. `nat-reduce` reached the value of `d` (zeta-fvar inside `whnf-nat-value`) and evaluated it, 2^n steps, before delta could unfold `HAdd.hAdd`. The reference kernel folds only terms without free variables (`reduce_nat`).
+- **Decision:** `nat-reduce` returns NIL for a term with a free variable (R-NATOP and the succ folding of C-NATLIT).
+- **Soundness argument:** the fold is an optional step; NIL makes conversion and `whnf` continue with delta and iota, which only apply rules. Fewer folds can only give fewer T results through R-NATOP, and fewer uses of assumed extensions.
+- **Tests:** `literal-no-fold-with-free-variables`. Mutant: `nat-reduce-folds-open-terms`. `perf/let-fold`: fuel decline → ACCEPTED in 0.04 s.
+
 ## 4. Mathematical semantics versus evaluation strategy
 
 The checker separates **what is true** from **how we search for it**.
