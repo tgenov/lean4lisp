@@ -1,0 +1,7 @@
+; kc/test/json/json-id.kc -- the identity on the line values of the JSON
+; step (calculus.md §10 C-14).  `interp.py json-id.kc --call id --json-file F`
+; prints the line values of F; kc/test/diff.py and test/test-kc-reader.lisp
+; compare them with the other interpreters.
+(data Json (JNull) (JTrue) (JFalse) (JInt n) (JStr codepoints) (JArr items) (JObj fields) (JBad))
+(data JsonField (JField key value))
+(define (id lines) lines)

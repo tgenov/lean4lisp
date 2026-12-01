@@ -44,17 +44,20 @@ The trusted kernel is moving into KC, a minimal calculus specified in [doc/desig
 - Arena (234 files, `perf/magma` skipped, timeout 120 s, after the KC port of M2-LIT and I-NESTED, 2026-12-01; timeouts run again alone): mode validated: `--engine cl` 0 wrong, 119 correct accept, 90 correct reject, 21 declined, 4 timeout; `--engine kc` 0 wrong, 121 correct accept, 92 correct reject, 2 declined, 10 error, 9 timeout. Mode assume: cl 0 / 120 / 91 / 22 declined / 1 timeout; kc 0 / 123 / 92 / 1 declined / 7 error / 11 timeout. No test is decided differently by the two kernels. KC decides six files that CL declines (memo table, ADR-016); CL decides `perf/beta-ladder` and `perf/let-ladder` (validated) and `perf/prop-struct-projections` (assume), which KC does not finish in 120 s. The KC "error" files (exit 3) are inputs that CL declines at its recursion depth limit: the compiled KC path exhausts the host stack, and the verdict layer then treats the image as unreliable (V-3, SOUNDNESS.md R-KC-2). `--engine kc --certify`: every accepted file that finishes is CERTIFIED (116 in the full run; 6 more after a run alone); `perf/prop-struct-projections` (accepted by KC in about 105 s) does not finish certification in 1200 s, because the reference interpreter checks everything again.
 - Done (2026-12-01): Nat and String literals with validated or reported acceleration (`kernel/literal.kc`; trust modes in the environment, ARCHITECTURE.md ADR-023) and nested inductive types through the auxiliary mutual translation (`kernel/nested.kc`). The differential tests have no allowance: any CL/KC difference fails, including the axioms and extension IDs of accepted declarations.
 - Done: inductive types (mutual, reflexive, nested), generated recursors with the I-EXPORT comparison, iota and K-iota, projections, structure and unit eta, and quotients in the KC kernel (`kernel/inductive.kc`, `kernel/quot.kc`), with the sharing strategies of ADR-016 in all three KC paths.
-- Not done: the export reader in KC. The Common Lisp reader and `src/shell/kc-bridge.lisp` are still part of the certified trust chain (SOUNDNESS.md §2.4).
+- Done (2026-12-02, ARCHITECTURE.md ADR-024, ROADMAP.md WP-R): the export reader in KC (`kernel/export.kc`, SPECIFICATION.md §8.7) after a fixed JSON step in each reference interpreter (calculus.md §10 C-14). A CERTIFIED verdict now depends on the reference interpreter with its JSON step, `kernel/*.kc`, the driver `src/shell/kc-driver.lisp` and `verdict.lisp`; the Common Lisp reader and `kc-bridge.lisp` are the differential oracle (SOUNDNESS.md §2.4). Arena with the KC reader (2026-12-01, `--engine kc`, 60 s, `--jobs 4`, SBCL 2.6.11): 122 correct accept, 92 correct reject, 0 wrong, 14 error (host stack exhaustion, verdict UNKNOWN), 10 timeout; the same class as `--reader cl` on all 238 tests. Arena with `--certify` (2026-12-02, `--engine cl`, same settings): 208 CERTIFIED (116 accept, 92 reject), 0 wrong, 27 timeout, 3 not certified (the CL engine gives UNKNOWN [resource] where the reference run accepts; exit 3).
 
 ```sh
 lean4lisp check --engine cl FILE        # CL prototype kernel (default)
 lean4lisp check --engine kc FILE        # KC kernel, compiled to SBCL
 lean4lisp check --engine kc-ref FILE    # KC kernel on the reference interpreter
-lean4lisp check --certify FILE          # then re-check every declaration on the
-                                        # KC reference interpreter: CERTIFIED or exit 3
+lean4lisp check --engine kc --reader kc FILE   # read the export file with kernel/export.kc
+lean4lisp check --certify FILE          # then read the file again with kernel/export.kc and
+                                        # re-check every declaration on the KC reference
+                                        # interpreter: CERTIFIED or exit 3
 make kc-test      # Lisp tests of the KC paths, then the level benchmark
 make kc-diff      # CL reference, Python reference and compiled path must agree
 make kc-kernel-bench   # CL vs KC kernels on the unit corpus and the arena corpus
+make kc-reader-diff ARENA_DIR=corpus/arena   # CL vs KC export reader on the arena corpus
 python3 -I kc/ref/interp.py kernel/level.kc kc/test/programs/level.kc --call t-dist
 ```
 
@@ -105,9 +108,9 @@ L4L_SEED=12345 L4L_TEST=prop-defeq make test
 
 ```
 src/kernel/   trusted logical core (package LEAN4LISP.KERNEL)
-src/shell/    readers, KC bridge, verdicts, CLI (trusted: verdict.lisp, the readers;
-              kc-bridge.lisp for the certified path)
-kernel/       the kernel in KC (M1+M2+M3, literals, nested inductives) and its encoding
+src/shell/    readers, KC bridge and driver, verdicts, CLI (trusted: verdict.lisp, the
+              readers for the CL path; kc-driver.lisp for the certified path)
+kernel/       the kernel in KC (M1+M2+M3, literals, nested inductives, export reader) and its encoding
 kc/           KC reference interpreters (kc/ref/), compiler, differential tests
 test/         tests: unit, property, metamorphic, TCB static checks
 examples/     small inputs in the test surface syntax (.l4l)

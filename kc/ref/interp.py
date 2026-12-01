@@ -6,8 +6,9 @@ Python 3 standard library only and does not depend on Lisp.
 Parts: (a) reader, C-1  (b) desugaring, section 2  (c) static check, sections 2
        and 10  (d) CEK machine, section 4 and C-9  (e) primitives, section 3
        (f) printer, section 11  (g) strategies, ADR-016 and C-13  (h) command line
-Size (section 7: at most 460 lines, and 50 lines between the marker lines of
-part g): this file has 455 lines; part (g) has 50 lines.
+       (i) JSON step, C-14 (assumption A-JSON)
+Size (section 7: at most 460 lines without part i; 50 lines between the marker
+lines of part g, 90 of part i): this file has 517 lines; part (g) has 50 lines; part (i) has 55 lines.
 Values: integer -> int; <C v1..vk> -> tuple (C, v1, .., vk) with C a str;
 closure -> Closure(params, body, env).
 Environments are association lists: None or a tuple (name, value, rest).
@@ -420,12 +421,71 @@ def memo_find(g, vals):                 # the entry (g, vals, value) or None, an
     return next((e for e in MEMO.get(h, ()) if e[0] == g and all(map(kc_equal, e[1], vals))), None), h
 # ---- (g) Strategies S-1 and S-2: end ----
 
+# ---- (i) JSON step, C-14 (calculus.md section 9 item 6a, assumption A-JSON): start ----
+# One token per match: group 1 punctuation, 2 a literal name, 3 an integer
+# (ASCII digits only), 4 the text of a string; whitespace after it is skipped.
+JSON_TOKEN = re.compile(r'(?:([][{},:])|(true|false|null)|(-?(?:0|[1-9][0-9]*))'
+                        r'|"((?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)")[ \t\n\r]*')
+JSON_WORDS = {"true": ("JTrue",), "false": ("JFalse",), "null": ("JNull",)}
+JSON_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+
+def json_lines(data):
+    """The KC list of the line values of data (bytes): split at each byte 10; no last empty line."""
+    pieces = data.split(b"\n")
+    if pieces[-1] == b"": pieces.pop()
+    return kc_list([json_line(p) for p in pieces])
+
+def json_line(raw):
+    """The KC value of one line, or (JBad): not strict UTF-8, not one JSON value, depth above 512."""
+    try:
+        text, toks = raw.decode("utf-8"), []
+        i = len(text) - len(text.lstrip(" \t\r\n"))
+        while i < len(text):
+            m = JSON_TOKEN.match(text, i)
+            if not m: return ("JBad",)
+            toks.append(m)
+            i = m.end()
+        v, k = json_value(toks, 0, 0)
+        return v if k == len(toks) else ("JBad",)
+    except (ValueError, KeyError, IndexError):     # UnicodeDecodeError is a ValueError
+        return ("JBad",)
+
+def json_str(body):
+    """Code points of a string body; a lone surrogate escape raises UnicodeDecodeError."""
+    s = re.sub(r"\\(u....|.)", lambda m: chr(int(m.group(1)[1:], 16)) if len(m.group(1)) > 1
+               else JSON_ESCAPES[m.group(1)], body)
+    return kc_list([ord(c) for c in s.encode("utf-16-le", "surrogatepass").decode("utf-16-le")])
+
+def json_value(toks, k, depth):
+    """The value that starts at token k, and the index of the token after it."""
+    if depth > 512: raise ValueError("nested too deep")
+    p, w, n, s = toks[k].groups()
+    if w: return JSON_WORDS[w], k + 1
+    if n: return ("JInt", int(n)), k + 1
+    if s is not None: return ("JStr", json_str(s)), k + 1
+    close, items, k = {"[": "]", "{": "}"}[p], [], k + 1
+    if toks[k].group(1) != close:
+        while True:
+            if p == "{":
+                if toks[k].group(4) is None or toks[k + 1].group(1) != ":": raise ValueError("bad field")
+                v, j = json_value(toks, k + 2, depth + 1)
+                items, k = items + [("JField", json_str(toks[k].group(4)), v)], j
+            else:
+                v, k = json_value(toks, k, depth + 1)
+                items.append(v)
+            if toks[k].group(1) != ",": break
+            k += 1
+        if toks[k].group(1) != close: raise ValueError("bad end")
+    return ("JArr" if p == "[" else "JObj", kc_list(items)), k + 1
+# ---- (i) JSON step: end ----
+
 # (h) Command line:
-#   interp.py PROGRAM.kc... --call FN [--args TEXT | --args-file PATH] [--fuel N] [--time]
+#   interp.py PROGRAM.kc... --call FN [--args TEXT | --args-file PATH] [--json-file PATH] [--fuel N] [--time]
+#   --json-file: the line values of the file (C-14) are one more, last argument.
 def main(argv):
     files, opts, i = [], {"--args": ""}, 0
     while i < len(argv):
-        if argv[i] in ("--call", "--args", "--args-file", "--fuel") and i + 1 < len(argv):
+        if argv[i] in ("--call", "--args", "--args-file", "--json-file", "--fuel") and i + 1 < len(argv):
             opts[argv[i]], i = argv[i + 1], i + 2
         elif argv[i] == "--time": opts["--time"], i = True, i + 1
         else: files, i = files + [argv[i]], i + 1
@@ -436,6 +496,8 @@ def main(argv):
         text = read_file(opts["--args-file"]) if "--args-file" in opts else opts["--args"]
         prog = load_program(files)
         args = parse_values(prog, text)
+        if "--json-file" in opts:
+            with open(opts["--json-file"], "rb") as f: args.append(json_lines(f.read()))
         run(prog, opts["--call"], args, 0)       # checks the entry call only
     except (KCError, RecursionError, OSError, UnicodeDecodeError) as e:
         sys.stderr.write("%s\n" % e)

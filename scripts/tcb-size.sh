@@ -40,12 +40,15 @@ printf '%-32s %6s\n' "TOTAL with interp.lisp" "$((kc + nl))"
 printf '%-32s %6s\n' "TOTAL with interp.py" "$((kc + np))"
 
 # Third report: the parts of the certified trust chain that are still in
-# Common Lisp (SOUNDNESS.md §2.4, items 6 and 7): the input translation
-# (reader, then kc-bridge.lisp) and the verdict mapping.
+# Common Lisp (SOUNDNESS.md §2.4, items 6 and 7): the driver that passes
+# values between KC runs (kc-driver.lisp) and the verdict mapping.  Since
+# ADR-024 the reader is kernel/export.kc (counted above) after the JSON step
+# of the interpreter (part i, counted above); json.lisp, export.lisp and
+# kc-bridge.lisp are the differential oracle only.
 echo
 printf '%-32s %6s\n' "certified path, CL dependencies" "code"
 cl=0
-for f in src/shell/json.lisp src/shell/export.lisp src/shell/kc-bridge.lisp src/shell/verdict.lisp; do
+for f in src/shell/kc-driver.lisp src/shell/verdict.lisp; do
   n=$(count "$f"); cl=$((cl + n))
   printf '%-32s %6s\n' "$f" "$n"
 done

@@ -435,6 +435,19 @@ are not validated."
   (handler-case (read-line stream nil nil)
     (sb-int:character-decoding-error () (%bad "the line is not valid UTF-8"))))
 
+(defun %octet-line-reader (octets)
+  "A function that returns the next line of OCTETS (a byte vector) as a
+string, or NIL after the last line.  Lines end at each byte 10, as for
+READ-LINE: a last line without byte 10 counts, and no empty line follows a
+last byte 10.  A line that is not UTF-8 is malformed."
+  (let ((start 0) (n (length octets)))
+    (lambda ()
+      (when (< start n)
+        (let ((end (or (position 10 octets :start start) n)))
+          (prog1 (handler-case (sb-ext:octets-to-string octets :external-format :utf-8 :start start :end end)
+                   (sb-int:character-decoding-error () (%bad "the line is not valid UTF-8")))
+            (setf start (1+ end))))))))
+
 (defun %read-record (obj)
   "Process one parsed line after the header.  Return an input item or NIL."
   (unless (json-object-p obj) (%bad "a record must be a JSON object"))
@@ -450,6 +463,14 @@ are not validated."
 (defun read-export (stream)
   "Read an export file in format 3.1.0 from STREAM (a character stream that
 decodes UTF-8).  Return the list of input items in file order."
+  (%read-export-lines (lambda () (%read-line-checked stream))))
+
+(defun read-export-octets (octets)
+  "READ-EXPORT for the bytes OCTETS of a file (a vector of (unsigned-byte 8))."
+  (%read-export-lines (%octet-line-reader octets)))
+
+(defun %read-export-lines (next-line)
+  "READ-EXPORT on the lines that NEXT-LINE returns, one per call, NIL at the end."
   (let ((*line* 0)
         (*names* (make-hash-table :test 'eql))
         (*levels* (make-hash-table :test 'eql))
@@ -457,7 +478,7 @@ decodes UTF-8).  Return the list of input items in file order."
         (items '()))
     (setf (gethash 0 *names*) (anonymous-name)
           (gethash 0 *levels*) (level-zero))
-    (loop for text = (progn (incf *line*) (%read-line-checked stream))
+    (loop for text = (progn (incf *line*) (funcall next-line))
           while text
           do (handler-case
                  (let ((obj (json-parse text)))

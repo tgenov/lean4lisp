@@ -19,9 +19,9 @@
    ;; surface syntax
    #:read-surface-forms #:parse-expr #:parse-level #:parse-decl #:surface-error
    ;; JSON and export format 3.1.0
-   #:json-parse #:json-error #:json-object-p #:read-export
+   #:json-parse #:json-error #:json-object-p #:read-export #:read-export-octets
    #:pending-item #:pending-item-p #:pending-item-kind #:pending-item-names
-   #:pending-item-reason #:pending-item-data
+   #:pending-item-reason #:pending-item-data #:pending-item-unsafe
    ;; verdicts
    #:verdict #:verdict-p #:verdict-status #:verdict-category #:verdict-name
    #:verdict-message #:verdict-axioms #:verdict-extensions #:check-one #:check-all #:check-input
@@ -30,5 +30,7 @@
    #:status-exit-code
    ;; KC engines
    #:kc-prepare-kernel #:certify-report #:*kc-kernel-files* #:kc-kernel-pathnames
+   #:kc-read-export #:kc-item #:kc-item-p #:kc-item-value #:kc-item-kc-name #:kc-item-name
+   #:kc-item-names #:kc-item-constants
    ;; cli
    #:main #:check-file #:call-with-large-stack))

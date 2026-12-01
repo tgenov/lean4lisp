@@ -14,7 +14,7 @@ KC input translation (SOUNDNESS.md §2.4)."
   (append (kernel-files)
           (mapcar (lambda (f) (asdf:system-relative-pathname "lean4lisp" f))
                   '("src/shell/verdict.lisp" "src/shell/json.lisp" "src/shell/export.lisp"
-                    "src/shell/kc-bridge.lisp"))))
+                    "src/shell/kc-driver.lisp" "src/shell/kc-bridge.lisp"))))
 
 (defun code-lines (path)
   "Lines of PATH with ;-comments removed (approximate: ignores ; inside strings)."
@@ -152,17 +152,24 @@ the contiguous block of ';;' comment lines just above it."
 
 (deftest tcb-kc-reference-interpreter-size ()
   ;; calculus.md §7: each reference interpreter has at most 460 lines,
-  ;; comments included, and its strategy part (S-1, S-2) has at most 50
-  ;; lines between its start and end marker lines.  The header of each
-  ;; file states the measured counts; they must be correct.
-  (dolist (f '("kc/ref/interp.lisp" "kc/ref/interp.py"))
-    (let* ((lines (file-lines (asdf:system-relative-pathname "lean4lisp" f)))
-           (start (position-if (lambda (l) (search "Strategies S-1 and S-2 (documented in the header): start" l))
-                               lines))
-           (end (position-if (lambda (l) (search "Strategies S-1 and S-2: end" l)) lines))
-           (strategy (and start end (- end start 1)))
-           (claim (format nil "this file has ~D lines; part (g) has ~D lines" (length lines) strategy)))
-      (check (<= (length lines) 460) "~A has ~D lines (at most 460)" f (length lines))
-      (check (and strategy (<= 0 strategy 50)) "~A: strategy part has ~A lines (at most 50)" f strategy)
-      (check (some (lambda (l) (search claim l)) lines)
-             "~A: the header does not say ~S" f claim))))
+  ;; comments included, without its JSON step (part i, C-14, and its two
+  ;; marker lines); its strategy part (S-1, S-2) has at most 50 lines and its
+  ;; JSON step at most 90 lines between their start and end marker lines.
+  ;; The header of each file states the measured counts; they must be correct.
+  (flet ((between (lines start end)
+           (let ((a (position-if (lambda (l) (search start l)) lines))
+                 (b (position-if (lambda (l) (search end l)) lines)))
+             (and a b (- b a 1)))))
+    (dolist (f '("kc/ref/interp.lisp" "kc/ref/interp.py"))
+      (let* ((lines (file-lines (asdf:system-relative-pathname "lean4lisp" f)))
+             (strategy (between lines "Strategies S-1 and S-2 (documented in the header): start"
+                                "Strategies S-1 and S-2: end"))
+             (json (between lines "---- (i) JSON step, C-14" "---- (i) JSON step: end"))
+             (claim (format nil "this file has ~D lines; part (g) has ~D lines; part (i) has ~D lines"
+                            (length lines) strategy json)))
+        (check (and json (<= 0 json 90)) "~A: JSON step has ~A lines (at most 90)" f json)
+        (check (and json (<= (- (length lines) json 2) 460))
+               "~A has ~D lines without the JSON step (at most 460)" f (- (length lines) (or json 0) 2))
+        (check (and strategy (<= 0 strategy 50)) "~A: strategy part has ~A lines (at most 50)" f strategy)
+        (check (some (lambda (l) (search claim l)) lines)
+               "~A: the header does not say ~S" f claim)))))

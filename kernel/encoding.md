@@ -119,7 +119,7 @@ For these four kinds `value` is `(None)` and `height` is 0. Only `DefK` and `Thm
   | `(NatAssume allowed)` | `assume` | an unvalidated operation accelerates only if its ID `(Ext op)` is in `allowed`; else the check aborts with tag `(NeedExtension)` and payload `(Ext op)` |
   | `(NatOff)` | `off` | no operation accelerates |
 
-  The mode is part of the environment, so it is part of every scope and of every memo key (ADR-016). NATOP-VALID checks the equations in an environment with the mode `(NatOff)`. The driver (`src/shell/kc-bridge.lisp`) sets the mode before each declaration. In the mode `assume` it starts with an empty `allowed` list; on a `(NeedExtension)` abort it adds the payload and runs the check again (at most once per operation). Every constant that a check in the mode `(NatAssume allowed)` adds records every element of `allowed` in its assumption set. So the report is sound for any `allowed` list: the check used at most these extensions. The loop only makes the list exact (each run is the same as the previous one up to the abort, because the kernel is deterministic).
+  The mode is part of the environment, so it is part of every scope and of every memo key (ADR-016). NATOP-VALID checks the equations in an environment with the mode `(NatOff)`. The driver (`src/shell/kc-driver.lisp`) sets the mode before each declaration. In the mode `assume` it starts with an empty `allowed` list; on a `(NeedExtension)` abort it adds the payload and runs the check again (at most once per operation). Every constant that a check in the mode `(NatAssume allowed)` adds records every element of `allowed` in its assumption set. So the report is sound for any `allowed` list: the check used at most these extensions. The loop only makes the list exact (each run is the same as the previous one up to the abort, because the kernel is deterministic).
 
 ## 6. Declarations, judgments, results
 
@@ -165,7 +165,7 @@ Each invariant holds for every value that a kernel function builds, provided tha
 | ENC-7 | The assumption list of a constant (axioms and extension IDs) is strictly increasing in `name-compare` order. |
 | ENC-8 | In every context that `kernel/inductive.kc` builds, the parameters of the block are the locals of levels 0 … p−1. A stored telescope (the index telescope of a type, the constructor type with the parameters opened) has no loose bound variable and no free variable of level ≥ p, so `open-pis` can open it at any depth ≥ p. |
 
-Input declarations come from the input translation (`src/shell/kc-bridge.lisp` today). The kernel does not assume ENC-2 or ENC-3 for them: D-CLOSED checks both (SPECIFICATION.md §7.1). A value of the wrong shape, for example a non-expression in an expression position, makes some `match` fail. The result is `abort((MatchFailure), …)`, so the verdict is UNKNOWN [internal], never ACCEPTED.
+Input declarations come from the KC reader `kernel/export.kc` (§9), or, on the default engine path and in the tests, from the CL reader through `src/shell/kc-bridge.lisp`. The kernel does not assume ENC-2 or ENC-3 for them: D-CLOSED checks both (SPECIFICATION.md §7.1). A value of the wrong shape, for example a non-expression in an expression position, makes some `match` fail. The result is `abort((MatchFailure), …)`, so the verdict is UNKNOWN [internal], never ACCEPTED.
 
 ## 8. Abort payloads
 
@@ -176,3 +176,26 @@ An internal invariant violation (a kernel bug) aborts with tag `(MatchFailure)`,
 A resource bound of the kernel itself (the level split limit, SPECIFICATION.md §3.3, and the bound of 256 auxiliary types of a nested block, §7.7.1) aborts with tag `(OutOfFuel)` and an integer payload. Its verdict is UNKNOWN [resource], the same as for machine fuel. The size guard of R-NATOP (§5.3) aborts with tag `(Unsupported)`.
 
 The tag `(NeedExtension)` (payload `(Ext op)`) occurs only in the mode `(NatAssume allowed)` (§5). The driver handles it by a new run; it never reaches the verdict layer. If it did, its verdict would be UNKNOWN [internal].
+
+## 9. Input: JSON values and reader items
+
+The JSON step of the reference interpreter (calculus.md §10 C-14) gives one value per line of the export file:
+
+```
+Json      ::= (JNull) | (JTrue) | (JFalse) | (JInt n) | (JStr cs) | (JArr items) | (JObj fields) | (JBad)
+JsonField ::= (JField key value)        key a string, value a Json; fields in file order
+```
+
+`(JBad)` is a line that is not exactly one JSON value (or not UTF-8, or nested deeper than 512). Duplicate keys stay in `fields`; `kernel/export.kc` rejects them (RD-13).
+
+`(read-export lines)` (kernel/export.kc, SPECIFICATION.md §8.7) gives `(Items items)` or aborts with `(Malformed)` (payload: a string that starts with `line N:`) or `(Unsupported)` (RD-2). An item is:
+
+```
+InputItem ::= (Check name names decl)     decl: a Declaration, InductiveDecl or QuotDecl (§6)
+            | (Pending names unsafe)       unsafe: a Bool
+```
+
+- `decl` is built by M-1 … M-7 only: every expression is the expression of its index (one value per index), an `mdata` index is its inner expression, binder names, binder info and `nondep` are dropped (§3), a `def` keeps its hint, and an `inductive` record gives `(Claims types ctors recs)` with every field of every record (never `(NoClaims)`).
+- `name` is the declaration name (the first type for an inductive block). `names` is every name that the item declares or claims, each once, at its first position: `(list name)` for a Declaration or QuotDecl; for an InductiveDecl, for each type its name, its constructor names and its recursor name `(Str name "rec")`, then for each type claim its name, `all` and `ctors`, then each ctor and rec claim name (M-6).
+- A Pending item has the names of M-5. The driver gives it the verdict UNKNOWN [unsupported] and marks its names as failed (V-4); if `unsafe` is `(True)`, a declaration that uses one of them is REJECTED (V-6).
+- The index tables of the reader are trees of §5 (`(Leaf)`, `(Node …)`), keyed by the name `(Num (Anon) i)` for the index i. The reader state is `(RdState names levels exprs items)`, items in reverse order.

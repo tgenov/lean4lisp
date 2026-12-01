@@ -1,6 +1,6 @@
 # Correctness argument: the KC kernel implements Lean's type theory
 
-Status: structure defined 2026-12-01; the KC kernel (M1+M2, M3, M2-LIT literals and I-NESTED nested inductive types) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
+Status: structure defined 2026-12-01; the KC kernel (M1+M2, M3, M2-LIT literals and I-NESTED nested inductive types), the KC export reader `kernel/export.kc` (ARCHITECTURE.md ADR-024) and their contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
 
 | # | Specification | Document |
 |---|---|---|
@@ -19,6 +19,8 @@ Goal: one competent person can read all three documents and the KC kernel, and c
 > then `⟦E⟧ ⊢ ⟦d⟧ ok` holds in the type theory of SPECIFICATION.md, and `⟦E'⟧ = ⟦E⟧, ⟦d⟧`.
 
 `⟦·⟧` is the *decoding* function from KC values to mathematical objects (§2). The theorem says nothing about abort results; those never produce ACCEPTED (calculus.md §5).
+
+For an export file, each d is the `decl` of a `(Check name names decl)` item of `(read-export lines)`, where `lines` are the values that the JSON step gives for the bytes of the file. O-READ-1 and the assumption A-JSON (§5) state that d is the declaration that the file denotes (SPECIFICATION.md §8.7).
 
 **Completeness is not claimed.** The kernel may reject or abort on valid input, like every Lean kernel, because conversion is undecidable.
 
@@ -76,7 +78,7 @@ The contract column names the KC functions whose CONTRACT headers state the obli
 | O-LVL-2 | `level-instantiate` decodes to semantic substitution | `kernel/level.kc`: level-instantiate; `kernel/subst.kc`: instantiate-levels, levels-instantiate | open |
 | O-SUB-1 | `instantiate` decodes to capture-avoiding substitution (for a closed value, ENC-2) | `kernel/subst.kc`: instantiate, instantiate-at, open-body | open |
 | O-SUB-2 | `abstract` is inverse to opening with a fresh level variable | `kernel/subst.kc`: abstract, abstract-at | open; tested |
-| O-ENV-1 | the environment tree keeps ENC-5 (search order, AVL balance), and `env-lookup` finds exactly the inserted constants | `kernel/env.kc`: env-insert, env-lookup, rebalance, rotate-left, rotate-right; `kernel/name.kc`: name-compare | open |
+| O-ENV-1 | the environment tree keeps ENC-5 (search order, AVL balance), and `env-lookup` finds exactly the inserted constants | `kernel/env.kc`: env-insert, env-lookup, tree-insert, tree-lookup, rebalance, rotate-left, rotate-right; `kernel/name.kc`: name-compare | open |
 | O-RED-1 | each `whnf` step is a reduction of SPEC §5 | `kernel/reduce.kc`: head-step, whnf-core, delta-info, unfold, whnf | open |
 | O-CONV-1 | `defeq` returning True implies Γ ⊢ a ≡ b (SPEC §6), given the precondition that a and b are well typed | `kernel/defeq.kc`: defeq, defeq-reduce, binder-defeq, lazy-delta, delta-step, structural, structural-rest, app-congruence?, proof-irrel?, proposition?, eta? | open |
 | O-INF-1 | `infer` returning T implies Γ ⊢ e : T (SPEC §4) | `kernel/infer.kc`: infer, infer-sort, infer-const, infer-pi, infer-lam, infer-app, infer-let, ensure-sort, ensure-pi, ensure-defeq, check-expr | open |
@@ -91,7 +93,7 @@ The contract column names the KC functions whose CONTRACT headers state the obli
 | O-QUOT-1 | `check-quot` returning `(Ok env')` implies Q-INIT | `kernel/quot.kc`: check-quot, quot-type, eq-shape-ok?, quot-uparams-ok? | open |
 | O-LIT-1 | literals are abbreviations: with NAT-SHAPE / STR-SHAPE, T-NATLIT, T-STRLIT, C-NATLIT and C-STRLIT are conservative (SPEC §4.8, §6.1) | `kernel/literal.kc`: nat-shape?, bool-shape?, str-shape?, enumeration-shape?, ctor-shapes?, typed-constant?, list-ctor-shape?, nat-lit-expand, str-lit-expand, char-list, whnf-nat-value, literal-defeq, str-vs, nat-lit-vs, succ-step, expr-dependencies, literal-constants, literal-kinds; `kernel/infer.kc`: infer (T-NATLIT, T-STRLIT); `kernel/reduce.kc`: whnf-expanded, iota-step, proj-step; `kernel/defeq.kc`: structural-rest | sketched (doc/proofs/O-LIT.md) |
 | O-LIT-2 | a validated operation (NATOP-VALID) computed by R-NATOP agrees with the core rules on all literals (SPEC §5.3, §7.3); an unvalidated one is used only if its extension ID is in the assumption set of the checked constant (SPEC §9.5) | `kernel/literal.kc`: nat-step, natop-step, natop-of, natop-lookup, natop-type, natop-compute, natop-guard?, bit-length, square-powers, bit-length-down, nat-pow, nat-gcd, bitwise, bitwise-split, bit-op, natop-valid?, validated-ops?, equations-hold?, natop-needs, natop-equations, allowed-assumptions; `kernel/decl.kc`: make-constant, decl-axioms; `kernel/defeq.kc`: lazy-delta | sketched (doc/proofs/O-LIT.md) |
-| O-READ-1 | the KC export reader decodes the file to the declarations it denotes (SPEC §8) | not written yet; today the CL reader and `src/shell/kc-bridge.lisp` (SOUNDNESS.md §2.4) | open |
+| O-READ-1 | `read-export` returning `(Items items)` implies that the line values satisfy RD-1 … RD-13 and that items are the declarations that M-1 … M-7 give for the file (SPEC §8.7, kernel/encoding.md §9); `read-lines` is a left fold, so the chunked runs of the driver give the same result. With A-JSON, the declarations are those of the file | `kernel/export.kc`: read-export, read-header, read-lines, read-items, rd-bad, rd-json, json-keys-ok?, json-fields-ok?, json-items-ok?, field-keys, rd-header, rd-member, rd-version-ok?, rd-split-dot, digits?, all-digits?, digits-value, digits-small, rd-record, rd-add-item, rd-has?, rd-field, rd-get, rd-object, all-members?, rd-index-record, rd-other-field, rd-key, rd-index, rd-define, rd-ref, rd-name-ref, rd-level-ref, rd-expr-ref, rd-nat, rd-bool, rd-string, rd-array, rd-names, rd-name-refs, rd-level-refs, rd-enum, rd-binder-info, rd-nat-string, rd-name-record, rd-level-record, rd-level-pair, rd-expr-record, rd-expr, rd-binder, rd-decl, rd-plain, rd-hints, rd-safety, rd-quot-kind, rd-inductive, rd-type-records, rd-ctor-records, rd-rec-records, rd-rules, rd-any-unsafe?, rd-claims, rd-pending-names, rd-type-names-lists, rd-claim-names, rd-dedup, rd-dedup-onto, rd-inductive-item, rd-ind-types, rd-ind-ctors, rd-ind-names, rd-input-names, rd-ctor-input-names, rd-type-claim-names, rd-claim-list-names; `kernel/env.kc`: tree-insert, tree-lookup (O-ENV-1) | open; tested (differential against the CL reader: fixtures, mutated exports, a negative case per RD rule) |
 | O-INT-1 | the reference interpreter implements calculus.md §4 (machine-to-rule correspondence, §7 there) | `kc/ref/interp.lisp` header | sketched |
 
 Evidence that is not a proof: the differential tests in `test/test-kc-kernel.lisp` give the same verdict status and category for the CL kernel and the KC kernel (compiled and reference) on the unit corpus, generated terms and the export fixtures. `kc/test/kernel-bench.lisp` does the same on the arena corpus, and `kc/test/programs/kernel.kc` runs the kernel on the Python reference interpreter too (`make kc-diff`).
@@ -102,12 +104,12 @@ These are listed so that nothing is assumed implicitly:
 
 - **A-META.** The metatheory of Lean's type theory. Consistency and subject reduction are not proved here. Unique typing and Π-inversion are conjectures (Lean4Lean). A kernel can only be sound *relative to* the type theory.
 - **A-HOST.** The interpreter's host computes integer arithmetic correctly and executes its program faithfully.
-- **A-JSON.** The JSON-to-value step (calculus.md §9, item 6a) is correct.
+- **A-JSON.** The JSON step of the reference interpreter (calculus.md §10 C-14, part (i) of the interpreter; calculus.md §9 item 6a) is correct: for the bytes of a file it gives exactly the line values that C-14 defines (strict UTF-8 per line, the JSON grammar with integers only, escapes and surrogate pairs decoded, at most 512 levels, `(JBad)` for every other line, members in file order with no key comparison). Everything after this step, from the line values to the declarations, is KC code with contracts (O-READ-1). Evidence, not proof: two independent implementations (Lisp, Python) agree on byte-level cases, and both agree with the CL JSON parser on every fixture and on mutated exports (SOUNDNESS.md R-JSON-1).
 - **A-EXT.** An extension ID in a verdict (`ext:Nat.div`, SPEC §9.5) is an assumption of that verdict, exactly as an axiom is. ACCEPTED with an extension ID is a statement relative to it. In the default mode `validated` no extension ID can occur. In the KC kernel, R-NATOP uses an unvalidated operation only if its ID is in the `allowed` list of the mode `(NatAssume allowed)`, and every constant checked in that mode records the whole list (kernel/encoding.md §5). So the argument does not depend on the driver loop that builds the list.
 
 ## 6. Plan
 
-1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel and for M3 (`kernel/*.kc`, including `inductive.kc` and `quot.kc`, 2026-12-01).
-2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations.
+1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel and for M3 (`kernel/*.kc`, including `inductive.kc` and `quot.kc`, 2026-12-01), and for the export reader (`kernel/export.kc`, O-READ-1, ADR-024).
+2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations. O-READ-1 depends only on O-ENV-1 (the index tables): the reader is first-order and has no binders, so its proof can come first.
 3. Write each proof as prose in `doc/proofs/O-*.md`, so a person can check it.
 4. Later, consider mechanising the obligations (for example in Lean itself, by encoding KC). Mechanising in Lean adds Lean to the trust chain of the *argument*, not of the checker.
