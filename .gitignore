@@ -5,3 +5,4 @@ result-*
 .claude/
 .DS_Store
 corpus/
+__pycache__/
