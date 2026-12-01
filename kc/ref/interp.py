@@ -3,48 +3,58 @@
 It implements doc/design/calculus.md sections 1-4 and the clarifications of
 section 10, and prints results in the format of section 11.  It uses the
 Python 3 standard library only and does not depend on Lisp.
-
-Parts: (a) reader  (b) desugaring  (c) static check  (d) CEK machine
-       (e) primitives  (f) printer  (g) command line.
-
+Parts: (a) reader, C-1  (b) desugaring, section 2  (c) static check, sections 2
+       and 10  (d) CEK machine, section 4 and C-9  (e) primitives, section 3
+       (f) printer, section 11  (g) strategies, ADR-016 and C-13  (h) command line
+Size (section 7: at most 460 lines, and 50 lines between the marker lines of
+part g): this file has 455 lines; part (g) has 50 lines.
 Values: integer -> int; <C v1..vk> -> tuple (C, v1, .., vk) with C a str;
-        closure -> Closure(params, body, env).
+closure -> Closure(params, body, env).
 Environments are association lists: None or a tuple (name, value, rest).
 
 Correspondence (section 7).  The machine has a control (an expression to
-evaluate, or a value to return), an environment and a stack of frames.
-  VAR    eval x              -> return env(x)
-  INT    eval n              -> return n
-  LAM    eval (lambda xs e)  -> return Closure(xs, e, env)
+eval, or a value to return), an environment env and a stack of frames:
+  VAR    eval x               -> return env(x)
+  INT    eval n               -> return n
+  LAM    eval (lambda xs e)   -> return Closure(xs, e, env)
   CON, PRIM, GLOBAL, CALL, ABORT
-         eval (h e1..ek)     -> push ARGS(h, done=(), todo=e1..ek, env)
-         NEXT, todo e:rest   -> replace frame by ARGS(h, done, rest); eval e
-         return v to ARGS    -> append v to done; NEXT
-         NEXT, todo empty    -> pop; CON returns (C, v..); PRIM returns
-                                prim(v..) or aborts; ABORT aborts (v1, v2);
-                                GLOBAL charges fuel (C-9) and evals the body
-                                in [xi -> vi]; CALL aborts (TypeError, v0) if
-                                v0 is not a closure of arity k (CALLERR), else
-                                charges fuel and evals the body in env'[xi -> vi]
-  LET    eval (let x e1 e2)  -> push LET(x, e2, env); eval e1
-         return v to LET     -> pop; eval e2 in env[x -> v]
-  MATCH  eval (match e cl..) -> push MATCH(cl.., env); eval e
-         return v to MATCH   -> pop; first matching clause: eval its body with
-                                the bindings; none: abort (MatchFailure, v)
+         eval (h e1..ek)      -> push ARGS(h, done=[], todo=e1..ek, env); NEXT
+         NEXT, todo = e:rest  -> set todo to rest; eval e in the env of the frame
+         return v to ARGS     -> append v to done; NEXT
+         NEXT, todo = []      -> pop the frame; conclude the rule:
+           CON    return (C, v1, .., vk)
+           PRIM   return prim(v1..vk), or abort (section 3, C-7)
+           ABORT  abort (v1, v2)
+           GLOBAL charge fuel (C-9); eval body in [xi -> vi]
+           CALL   v0 not a closure of arity k: abort (TypeError, v0) (CALLERR);
+                  else charge fuel (C-9); eval body in env'[xi -> vi]
+  LET    eval (let x e1 e2)   -> push LET(x, e2, env); eval e1
+         return v to LET      -> pop; eval e2 in env[x -> v]
+  MATCH  eval (match e cl..)  -> push MATCH(cl.., env); eval e
+         return v to MATCH    -> pop; eval the body of the first matching clause
+                                 with its bindings; none: abort (MatchFailure, v)
   An abort discards every frame (the implicit abort companion of each rule).
-Strategies (section 7, ADR-016), part (h): S-1 hash-consing (equal values
-are usually the same object; equal and the closure scan use that) and S-2
-define-memo (a table from the complete argument tuple, compared with
-kc_equal, to the value, for one run).  Both are invisible.
+  A value returned to the empty stack is the final result.
+
+Strategies (part g; invisible, because KC values have no identity and KC
+functions are pure).  S-1 hash-consing: hc replaces a new node by the node in
+HC with the same structural hash, constructor and fields (ints by value, other
+values by identity; one node per hash).  info(x) = (hash, closure-p, x), made
+once, bottom up (C-12); x stays in the entry, so that its id stays unique.
+kc_equal skips identical pairs and rejects different hashes.  S-2 memoisation:
+a define-memo call whose arguments have no closure looks up the complete
+argument tuple (compared with kc_equal) in MEMO.  A hit costs the GLOBAL fuel
+unit and skips the body; a miss stores the value of the body, never an abort.
+MEMO lives for one run.  Memory bounds: MEMO is emptied at MEMO_LIMIT entries;
+INFO and HC are emptied when INFO has INFO_LIMIT entries.
 """
+import re
 import sys
 import threading
 import time
+from functools import reduce
 
 DEFAULT_FUEL = 1000000000                       # C-9
-DIGITS = set("0123456789")
-SYMBOL_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_!?*<>=+-") | DIGITS
-WHITESPACE = set(" \t\n\r\f")
 BUILTIN = """(data Bool (False) (True)) (data List (Nil) (Cons head tail))
              (data Fault (TypeError) (MatchFailure) (OutOfFuel))"""
 PRIMS = {"+": 2, "-": 2, "*": 2, "div": 2, "mod": 2, "<": 2, "=": 2, "equal": 2, "int?": 1}
@@ -57,9 +67,8 @@ class KCError(Exception):
 class Sym(str):
     """A symbol of the source text.  A string literal is a Str, not a Sym."""
 
-class Str:
-    def __init__(self, text):
-        self.text = text
+class Str(str):
+    """A string literal of the source text."""
 
 class Closure:
     def __init__(self, params, body, env):
@@ -68,57 +77,45 @@ class Closure:
 def fail(msg):
     raise KCError("KC static error: " + msg)
 
-# (a) Reader: the token grammar of C-1.  An explicit stack builds the lists.
+# (a) Reader: the token grammar of C-1, with explicit ASCII classes.  Group 1
+# is the text of a string literal, group 2 an integer or symbol token.  An
+# explicit stack builds the lists.
+TOKEN = re.compile(r'[ \t\n\r\f]+|;[^\n]*|[()]|"((?:[^"\\]|\\["\\])*)"|([A-Za-z0-9_!?*<>=+-]+)')
+
 def read_source(text):
-    i, n, stack, top = 0, len(text), [], []
-    while i < n:
-        c = text[i]
-        if c in WHITESPACE: i += 1
-        elif c == ";":
-            while i < n and text[i] != "\n": i += 1
-        elif c == "(":
+    i, stack, top = 0, [], []
+    while i < len(text):
+        m = TOKEN.match(text, i)
+        if not m: fail("bad character, string or escape at offset %d" % i)
+        i, tok = m.end(), m.group()
+        if tok == "(":
             stack.append(top)
-            top, i = [], i + 1
-        elif c == ")":
+            top = []
+        elif tok == ")":
             if not stack: fail("unbalanced )")
-            done, top, i = top, stack.pop(), i + 1
-            top.append(done)
-        elif c == '"':
-            i, chars = i + 1, []
-            while True:
-                if i >= n: fail("unterminated string")
-                if text[i] == '"': break
-                if text[i] == "\\":
-                    if i + 1 >= n or text[i + 1] not in '"\\': fail("bad string escape")
-                    i += 1
-                chars.append(text[i])
-                i += 1
-            top.append(Str("".join(chars)))
-            i += 1
-        elif c in SYMBOL_CHARS:
-            j = i
-            while j < n and text[j] in SYMBOL_CHARS: j += 1
-            top.append(token(text[i:j]))
-            i = j
-        else: fail("character %r is not allowed" % c)
+            stack[-1].append(top)
+            top = stack.pop()
+        elif m.group(1) is not None: top.append(Str(re.sub(r'\\(.)', r'\1', m.group(1))))
+        elif m.group(2): top.append(token(tok))
     if stack: fail("unbalanced (")
     return top
 
 def token(tok):
-    digits = tok[1:] if tok[0] == "-" else tok
-    if digits and all(ch in DIGITS for ch in digits): return int(tok)
-    if tok[0] in DIGITS or (len(tok) > 1 and tok[0] in "+-" and tok[1] in DIGITS): fail("bad token " + tok)
+    """An integer or a symbol.  A token that starts like an integer must be one."""
+    if re.fullmatch(r"-?[0-9]+", tok): return int(tok)
+    if re.match(r"[+-]?[0-9]", tok): fail("bad token " + tok)
     return Sym(tok)
 
-# (b) Desugaring: the derived forms of section 2, and nothing else.
-def is_sym(x):
-    return isinstance(x, Sym)
+def read_file(path):
+    with open(path, encoding="utf-8", newline="") as f:     # no newline translation
+        return f.read()
 
-def head_is(e, name):
-    return isinstance(e, list) and len(e) > 0 and is_sym(e[0]) and e[0] == name
+# (b) Desugaring: the derived forms of section 2, and nothing else.
+def is_sym(x): return isinstance(x, Sym)
+def head_is(e, name): return isinstance(e, list) and len(e) > 0 and is_sym(e[0]) and e[0] == name
 
 def desugar(e):
-    if isinstance(e, Str): return desugar([Sym("list")] + [ord(ch) for ch in e.text])
+    if isinstance(e, Str): return desugar([Sym("list")] + [ord(ch) for ch in e])
     if not isinstance(e, list) or not e: return e
     args, n, S = e[1:], len(e) - 1, Sym
     def need(k):
@@ -130,8 +127,7 @@ def desugar(e):
         return desugar([S("if"), args[0], args[1], [S("False")]])
     if head_is(e, "or") and need(2):
         return desugar([S("if"), args[0], [S("True")], args[1]])
-    if head_is(e, "let*"):
-        need(2)
+    if head_is(e, "let*") and need(2):
         bs = args[0]
         if bs == []: return desugar(args[1])
         if isinstance(bs, list) and isinstance(bs[0], list) and len(bs[0]) == 2:
@@ -146,31 +142,25 @@ def desugar(e):
         if n == 1: fail("cond must end with else")
         return desugar([S("if"), c[0], c[1], [S("cond")] + args[1:]])
     if head_is(e, "list"):
-        acc = [S("Nil")]
-        for x in reversed([desugar(a) for a in args]):
-            acc = [S("Cons"), x, acc]
-        return acc
+        return reduce(lambda acc, x: [S("Cons"), x, acc], reversed([desugar(a) for a in args]), [S("Nil")])
     if head_is(e, "lambda") and n == 2: return [e[0], args[0], desugar(args[1])]
     if head_is(e, "let") and n == 3: return [e[0], args[0], desugar(args[1]), desugar(args[2])]
-    if head_is(e, "match") and n >= 1:
+    if head_is(e, "match") and n >= 1:                      # a pattern is not desugared
         return [e[0], desugar(args[0])] + [[c[0], desugar(c[1])] if isinstance(c, list) and len(c) == 2
                                            else c for c in args[1:]]
     return [e[0]] + [desugar(a) for a in args]
 
 # (c) Static check.  A program maps a name to an entry:
-#   ("keyword",) ("prim", k) ("type",) ("ctor", k) ("global", params, body)
+#   ("keyword",) ("prim", k) ("type",) ("ctor", k) ("global", params, body, memo-p)
 # check_expr returns a core node:
 #   ("int", n) ("var", x) ("con", C, args) ("global", g, args) ("prim", p, args)
 #   ("lam", xs, e) ("call", None, args) ("let", x, e1, e2) ("abort", None, args)
 #   ("match", e, clauses), clause = (C, xs, e) or (None, None, e) for the default
-def check_var(prog, x):
-    if not is_sym(x) or x in prog: fail("%r cannot be a variable" % (x,))
-    return x
-
 def check_params(prog, xs):
+    """xs, if it is a list of distinct variables (C-4)."""
     if not isinstance(xs, list): fail("bad parameter list")
     for i, x in enumerate(xs):
-        check_var(prog, x)
+        if not is_sym(x) or x in prog: fail("%r cannot be a variable" % (x,))
         if x in xs[i + 1:]: fail("%s occurs twice" % x)
     return xs
 
@@ -192,16 +182,14 @@ def check_expr(prog, e, scope):
     if kind[0] in ("global", "prim") and need(len(kind[1]) if kind[0] == "global" else kind[1]):
         return (kind[0], h, subs(args))
     if kind[0] != "keyword": fail("%s is not a constructor or function" % h)
-    if h == "lambda":
-        need(2)
+    if h == "lambda" and need(2):
         xs = check_params(prog, args[0])
         return ("lam", xs, check_expr(prog, args[1], xs + scope))
     if h == "call":
         if n < 1: fail("call needs a function")
         return ("call", None, subs(args))
-    if h == "let":
-        need(3)
-        x = check_var(prog, args[0])
+    if h == "let" and need(3):
+        x = check_params(prog, [args[0]])[0]
         return ("let", x, check_expr(prog, args[1], scope), check_expr(prog, args[2], [x] + scope))
     if h == "abort" and need(2):
         return ("abort", None, subs(args))
@@ -220,31 +208,27 @@ def check_clause(prog, c, scope):
         return (str(pat[0]), xs, check_expr(prog, c[1], xs + scope))
     fail("bad pattern")
 
-def declare(prog, s, info):
-    if not is_sym(s): fail("bad name")
-    if s in prog: fail("%s is declared twice" % s)
-    prog[s] = info
-
 def declare_decl(prog, d):
-    """Pass 1: enter the names of declaration d."""
+    """Pass 1: enter the names of declaration d.  No name is declared twice (C-3)."""
+    def declare(s, info):
+        if not is_sym(s) or s in prog: fail("bad or repeated name %r" % (s,))
+        prog[s] = info
     if head_is(d, "data") and len(d) >= 3:
-        declare(prog, d[1], ("type",))
+        declare(d[1], ("type",))
         for c in d[2:]:
             if not (isinstance(c, list) and c and all(is_sym(x) for x in c)): fail("bad constructor")
             if len(set(c[1:])) != len(c) - 1: fail("field twice")
-            declare(prog, c[0], ("ctor", len(c) - 1))
+            declare(c[0], ("ctor", len(c) - 1))
     elif (head_is(d, "define") or head_is(d, "define-memo")) and len(d) == 3 and isinstance(d[1], list) and d[1]:
-        declare(prog, d[1][0], ("global", d[1][1:], d[2], head_is(d, "define-memo")))
+        declare(d[1][0], ("global", d[1][1:], d[2], head_is(d, "define-memo")))
     else: fail("bad declaration")
 
 def load_program(paths):
+    """Read, desugar and check the KC files paths.  Return the program."""
     prog = {Sym(k): ("keyword",) for k in KEYWORDS}
     prog.update({Sym(p): ("prim", k) for p, k in PRIMS.items()})
-    decls = read_source(BUILTIN)
-    for p in paths:
-        with open(p, encoding="utf-8", newline="") as f:     # no newline translation
-            decls += read_source(f.read())
-    for d in decls:
+    texts = [read_file(p) for p in paths]
+    for d in read_source(BUILTIN) + [d for t in texts for d in read_source(t)]:
         declare_decl(prog, d)
     for g, info in list(prog.items()):              # pass 2: check bodies
         if info[0] == "global":
@@ -261,11 +245,8 @@ def parse_values(prog, text):
     return [const(check_expr(prog, desugar(f), [])) for f in read_source(text)]
 
 # (d) The CEK machine.
-def kc_list(items):
-    acc = ("Nil",)
-    for x in reversed(items):
-        acc = ("Cons", x, acc)
-    return acc
+OUT_OF_FUEL = ("abort", ("OutOfFuel",), 0)
+def kc_list(items): return reduce(lambda acc, x: ("Cons", x, acc), reversed(items), ("Nil",))
 
 def bind(xs, vs, env):
     for x, v in zip(xs, vs):
@@ -275,8 +256,6 @@ def bind(xs, vs, env):
 def lookup(x, env):
     while env[0] != x: env = env[2]
     return env[1]
-
-OUT_OF_FUEL = ("abort", ("OutOfFuel",), 0)
 
 def machine(prog, ctl, env, fuel):
     """Evaluate core expression ctl in env with fuel; return ("value", v) or ("abort", t, p)."""
@@ -289,49 +268,46 @@ def machine(prog, ctl, env, fuel):
             elif k == "lam": val, mode = Closure(ctl[1], ctl[2], env), "ret"
             elif k == "let": stack.append(("let", ctl[1], ctl[3], env)); ctl = ctl[2]
             elif k == "match": stack.append(("match", ctl[2], env)); ctl = ctl[1]
-            else: stack.append(("args", ctl, (), ctl[2], env)); mode = "next"
-        elif mode == "next":
+            else: stack.append(["args", ctl, [], ctl[2][::-1], env]); mode = "next"
+        elif mode == "next":                    # the top frame is ARGS(node, done, todo reversed, env)
             _, node, vals, todo, fenv = stack[-1]
             if todo:
-                stack[-1] = ("args", node, vals, todo[1:], fenv)
-                ctl, env, mode = todo[0], fenv, "eval"
+                ctl, env, mode = todo.pop(), fenv, "eval"
                 continue
             stack.pop()
-            k = node[0]
-            if k == "con": val, mode = hc((node[1],) + vals), "ret"
+            k, h = node[0], node[1]
+            if k == "con": val, mode = hc((h,) + tuple(vals)), "ret"
             elif k == "prim":
-                r = apply_prim(node[1], list(vals))
+                r = apply_prim(h, vals)
                 if r[0] == "abort": return r
                 val, mode = r[1], "ret"
             elif k == "abort": return ("abort", vals[0], vals[1])
             elif k == "global":
                 if fuel <= 0: return OUT_OF_FUEL
-                fuel, d = fuel - 1, prog[node[1]]
-                hit, h = memo_find(node[1], vals) if d[3] else (None, None)
+                fuel, d = fuel - 1, prog[h]
+                hit, key = memo_find(h, vals) if d[3] else (None, None)
                 if hit is not None:                         # S-2 hit
                     val, mode = hit[2], "ret"
                     continue
-                if h is not None: stack.append(("memo", node[1], vals, h))
+                if key is not None: stack.append(("memo", h, vals, key))     # S-2 miss
                 ctl, env, mode = d[2], bind(d[1], vals, None), "eval"
             else:                                           # call
                 f, xs = vals[0], vals[1:]
                 if not (isinstance(f, Closure) and len(f.params) == len(xs)):
-                    return ("abort", ("TypeError",), f)
+                    return ("abort", ("TypeError",), f)     # CALLERR
                 if fuel <= 0: return OUT_OF_FUEL
                 fuel, ctl, env, mode = fuel - 1, f.body, bind(f.params, xs, f.env), "eval"
-        else:                                               # ret
-            if not stack: return ("value", val)
-            fr = stack[-1]
-            if fr[0] == "args":
-                stack[-1], mode = ("args", fr[1], fr[2] + (val,), fr[3], fr[4]), "next"
-                continue
-            stack.pop()
+        elif not stack: return ("value", val)               # mode "ret" from here on
+        elif stack[-1][0] == "args":
+            stack[-1][2].append(val)
+            mode = "next"
+        else:
+            fr = stack.pop()
             if fr[0] == "memo": memo_store(fr[1], fr[2], fr[3], val)
             elif fr[0] == "let": ctl, env, mode = fr[2], (fr[1], val, fr[3]), "eval"
             else:
-                for c in fr[1]:
-                    if c[0] is None or (isinstance(val, tuple) and val[0] == c[0]): break
-                else: return ("abort", ("MatchFailure",), val)
+                c = next((c for c in fr[1] if c[0] is None or (isinstance(val, tuple) and val[0] == c[0])), None)
+                if c is None: return ("abort", ("MatchFailure",), val)
                 ctl, mode = c[2], "eval"
                 env = fr[2] if c[0] is None else bind(c[1], val[1:], fr[2])
 
@@ -344,46 +320,42 @@ def run(prog, name, args, fuel=DEFAULT_FUEL):
     return machine(prog, d[2], bind(d[1], [hc_value(a) for a in args], None), fuel - 1)
 
 # (e) Primitives (section 3, C-7, C-8).  Work lists, no recursion (C-12).
-def is_int(v):
-    return type(v) is int
-
-def has_closure(v):
-    return type(v) is not int and info(v)[1]
+def is_int(v): return type(v) is int
+def kc_bool(b): return ("True",) if b else ("False",)
 
 def kc_equal(a, b):
-    """S-1: an identical pair is equal (no closure inside: scanned first,
-    C-8); a pair with different structural hashes is not; a pair already
-    compared in this call is not compared again."""
+    """Structural equality of closure-free values.  A pair is compared once per call.
+    The closure scan comes first (C-8), so an identical pair has no closure and is equal."""
     todo, seen = [(a, b)], set()
     while todo:
         x, y = todo.pop()
         if x is y: continue
         if is_int(x):
             if not (is_int(y) and x == y): return False
-        elif not (isinstance(y, tuple) and len(x) == len(y) and x[0] == y[0]
-                  and info(x)[0] == info(y)[0]): return False
+        elif not (isinstance(y, tuple) and len(x) == len(y) and x[0] == y[0] and code(x) == code(y)):
+            return False
         elif (id(x), id(y)) not in seen:
             seen.add((id(x), id(y)))
             todo.extend(zip(x[1:], y[1:]))
     return True
 
 ARITH = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
-         "<": lambda a, b: ("True",) if a < b else ("False",),
-         "=": lambda a, b: ("True",) if a == b else ("False",),
+         "<": lambda a, b: kc_bool(a < b), "=": lambda a, b: kc_bool(a == b),
          "div": lambda a, b: a // b, "mod": lambda a, b: a % b}   # floor division and remainder
 
 def apply_prim(p, vals):
-    if p == "int?": return ("value", ("True",) if is_int(vals[0]) else ("False",))
+    """("value", v), or the TypeError abort of C-7 with the argument list as payload."""
+    if p == "int?": return ("value", kc_bool(is_int(vals[0])))
     a, b = vals
     if p == "equal":
-        if not (has_closure(a) or has_closure(b)):
-            return ("value", ("True",) if kc_equal(a, b) else ("False",))
+        if not (has_closure(a) or has_closure(b)): return ("value", kc_bool(kc_equal(a, b)))
     elif is_int(a) and is_int(b) and not (p in ("div", "mod") and b == 0): return ("value", ARITH[p](a, b))
     return ("abort", ("TypeError",), kc_list(vals))
 
-# (f) Canonical printer (section 11), with a work list (C-12).
-def show_value(v, out):
-    todo = [v]
+# (f) Canonical printer (section 11), with a work list (C-12).  A result
+# ("value", v) or ("abort", t, p) prints like a constructed value.
+def show(v):
+    out, todo = [], [v]
     while todo:
         x = todo.pop()
         if isinstance(x, str): out.append(x)
@@ -393,88 +365,62 @@ def show_value(v, out):
             out.append("(" + x[0])
             todo.append(")")
             for item in reversed(x[1:]): todo.extend((item, " "))
+    return "".join(out)
 
-def show_result(r):
-    out = ["(" + r[0]]
-    for v in r[1:]: out.append(" "); show_value(v, out)
-    return "".join(out) + ")"
-
-# (h) Strategies (section 7, ADR-016; this part is the whole of them).
-# S-1 Hash-consing.  info(x) = (hash, closure-p, x) for a node or closure: a
-#     structural hash and whether a closure occurs in it, computed once,
-#     bottom up, with a work list (C-12); x is kept so that its id stays
-#     unique.  hc returns the node in HC with the same hash, constructor and
-#     fields (ints by value, other values by identity), else it enters the
-#     new node; one node per hash, so a collision only leaves a copy.  INFO
-#     and HC are emptied when INFO reaches INFO_LIMIT entries (memory
-#     bound); the hash is structural, so MEMO stays valid.
-#     hc_value gives an argument value canonical nodes.
-# S-2 define-memo.  For a call of a memo function whose arguments contain no
-#     closure, MEMO maps the complete argument tuple (compared with
-#     kc_equal: a structural key) to the value.  A hit costs the GLOBAL fuel
-#     unit and skips the body; a miss stores the value when the body
-#     returns.  An abort is never stored.  MEMO lives for one run, and it is
-#     emptied when it holds MEMO_LIMIT entries (memory bound).
-INFO, HC, MEMO, MEMO_COUNT, MASK = {}, {}, {}, [0], (1 << 61) - 1
-MEMO_LIMIT, INFO_LIMIT = 500000, 2000000
-
+# ---- (g) Strategies S-1 and S-2 (documented in the header): start ----
+INFO, HC, MEMO = {}, {}, {}             # id(x) -> (hash, closure-p, x); hash -> node; hash -> entries
+INFO_LIMIT, MEMO_LIMIT, MASK = 2000000, 500000, (1 << 61) - 1
+MEMO_COUNT = [0]                        # the number of entries in MEMO
 def mix(h, x): return hash((h, x)) & MASK
-def code(x): return hash(x) if is_int(x) else info(x)[0]
+def code(x): return hash(x) if type(x) in (int, str) else info(x)[0]
 def parts(y): return [f for f in y[1:] if not is_int(f)] if isinstance(y, tuple) else []
+def has_closure(v): return not is_int(v) and info(v)[1]
+def post_order(x, done, visit):
+    """Call visit on x and on each part below it, parts first, but not on what is done (C-12)."""
+    todo = [] if done(x) else [x]
+    while todo:
+        new = [f for f in parts(todo[-1]) if not done(f)]
+        if new: todo.extend(new)
+        else: visit(todo.pop())
 
 def info(x):
-    if id(x) in INFO: return INFO[id(x)]
-    if len(INFO) >= INFO_LIMIT: INFO.clear(); HC.clear()
-    todo = [x]
-    while todo:
-        y = todo[-1]
-        new = [f for f in parts(y) if id(f) not in INFO]
-        if new: todo.extend(new); continue
-        todo.pop()
-        if isinstance(y, Closure): INFO[id(y)] = (7, True, y); continue
-        h = hash(y[0])
-        for f in y[1:]: h = mix(h, code(f))
-        INFO[id(y)] = (h, any(INFO[id(f)][1] for f in parts(y)), y)
+    if id(x) not in INFO:
+        if len(INFO) >= INFO_LIMIT: INFO.clear(); HC.clear()
+        post_order(x, lambda f: id(f) in INFO, set_info)
     return INFO[id(x)]
+def set_info(y):
+    if isinstance(y, Closure): INFO[id(y)] = (7, True, y)
+    else: INFO[id(y)] = (reduce(mix, map(code, y)), any(has_closure(f) for f in parts(y)), y)
 
 def hc(v):
     old = HC.get(code(v))
-    if old is not None and len(old) == len(v) and old[0] == v[0] and all(
-            (a == b if is_int(a) and is_int(b) else a is b) for a, b in zip(old[1:], v[1:])): return old
-    HC[code(v)] = v
-    return v
+    if old is None or len(old) != len(v) or not all(
+            a is b or (type(a) in (int, str) and a == b) for a, b in zip(old, v)): HC[code(v)] = old = v
+    return old
 
-def hc_value(v):
-    done, todo = {}, [v]
-    get = lambda f: done.get(id(f)) if isinstance(f, tuple) else f
-    while todo:
-        y = todo[-1]
-        if get(y) is not None: todo.pop(); continue
-        if HC.get(code(y)) is y: done[id(y)] = todo.pop(); continue
-        new = [f for f in parts(y) if get(f) is None]
-        if new: todo.extend(new); continue
-        done[id(todo.pop())] = hc(tuple(get(f) for f in y))
+def hc_value(v):                        # it does not descend into a node that is canonical
+    done = {}
+    def get(f):
+        if isinstance(f, tuple) and id(f) not in done and HC.get(code(f)) is f: done[id(f)] = f
+        return done.get(id(f)) if isinstance(f, tuple) else f
+    def visit(y): done[id(y)] = hc(tuple(map(get, y)))
+    post_order(v, lambda f: get(f) is not None, visit)
     return get(v)
 
 def memo_clear():
     MEMO.clear()
     MEMO_COUNT[0] = 0
-
 def memo_store(g, vals, h, val):
     if MEMO_COUNT[0] >= MEMO_LIMIT: memo_clear()
     MEMO_COUNT[0] += 1
     MEMO.setdefault(h, []).append((g, vals, val))
-
-def memo_find(g, vals):
-    """The entry (g, vals, value) of a memo call, or None; and its hash (None: no memo)."""
+def memo_find(g, vals):                 # the entry (g, vals, value) or None, and the hash (None: no memo)
     if any(has_closure(v) for v in vals): return None, None
-    h = hash(g)
-    for v in vals: h = mix(h, code(v))
-    for e in MEMO.get(h, ()):
-        if e[0] == g and all(a is b or kc_equal(a, b) for a, b in zip(e[1], vals)): return e, h
-    return None, h
+    h = reduce(mix, map(code, vals), hash(g))
+    return next((e for e in MEMO.get(h, ()) if e[0] == g and all(map(kc_equal, e[1], vals))), None), h
+# ---- (g) Strategies S-1 and S-2: end ----
 
-# (g) Command line:
+# (h) Command line:
 #   interp.py PROGRAM.kc... --call FN [--args TEXT | --args-file PATH] [--fuel N] [--time]
 def main(argv):
     files, opts, i = [], {"--args": ""}, 0
@@ -487,10 +433,7 @@ def main(argv):
         return sys.stderr.write("usage: interp.py PROGRAM.kc... --call FN [--args TEXT] [--fuel N] [--time]\n")
     fuel = int(opts.get("--fuel", DEFAULT_FUEL))
     try:
-        text = opts["--args"]
-        if "--args-file" in opts:
-            with open(opts["--args-file"], encoding="utf-8", newline="") as f:
-                text = f.read()
+        text = read_file(opts["--args-file"]) if "--args-file" in opts else opts["--args"]
         prog = load_program(files)
         args = parse_values(prog, text)
         run(prog, opts["--call"], args, 0)       # checks the entry call only
@@ -501,7 +444,7 @@ def main(argv):
     start = time.perf_counter()
     result = run(prog, opts["--call"], args, fuel)
     if "--time" in opts: sys.stderr.write("eval-seconds %.6f\n" % (time.perf_counter() - start))
-    print(show_result(result))
+    print(show(result))
 
 if __name__ == "__main__":
     if hasattr(sys, "set_int_max_str_digits"): sys.set_int_max_str_digits(0)   # unbounded integers

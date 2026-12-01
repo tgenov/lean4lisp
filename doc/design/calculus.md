@@ -198,7 +198,41 @@ Two independent reference interpreters are planned:
 | `kc/ref/interp.lisp` | in a small subset of Common Lisp (no macros, no CLOS, no conditions except at the top) |
 | `kc/ref/interp.py` | in Python 3 with the standard library only; shows that the kernel does not depend on Lisp |
 
-Each must stay small enough to read in one sitting: target ≤ 400 lines including comments.
+Each must stay small enough to read in one sitting: ≤ 460 lines including comments, and ≤ 50 lines for the strategy part, counted between its start and end marker lines. `test/test-tcb.lisp` enforces both limits and checks that the header of each file states the measured counts.
+
+**Budget history.** The first target was ≤ 400 lines. The M3 port took the files to 491 (Lisp) and 512 (Python) lines. A simplification pass then took them to 430 and 455 lines and kept every check:
+- one hand-written reader (Lisp) or one token expression (Python) for C-1;
+- one post-order walk for S-1;
+- a table for the integer primitives;
+- the printer of §11 also prints results.
+
+The strategy part went from 69 and 74 lines to 50 in each file. We cannot reach 400 lines without one of these:
+- removing a check;
+- removing the header text that §7 requires;
+- removing nearly all blank lines between definitions.
+
+Measured lines per part, after the pass:
+
+| Part | interp.lisp | interp.py |
+|---|---|---|
+| header: correspondence (§7) | 23 | 25 |
+| header: strategy text (§7) | 10 | 11 |
+| header: other (parts, size, values) | 16 | 14 |
+| package or imports, constants, value types | 14 | 29 |
+| (a) reader, C-1 | 44 | 33 |
+| (b) desugaring | 40 | 40 |
+| (c) static check, §2 and §10 | 98 | 94 |
+| (d) machine, entry call | 73 | 75 |
+| (e) primitives | 31 | 33 |
+| (f) printer, run boundary | 29 | 15 |
+| (g) strategies, with markers | 52 | 52 |
+| (h) command line | (in `src/shell/cli.lisp`) | 34 |
+| total | 430 | 455 |
+
+- Python with no blank lines at all would still have 417 lines. Its command line (34 lines) has no equivalent in the Lisp file.
+- The Lisp file has 30 blank lines. To reach 400, it must lose nearly all of them, or lose code that the checks need.
+
+So the budget is now 460 lines for each file, and 50 lines for each strategy part.
 
 ## 8. Accelerated path and equivalence
 
