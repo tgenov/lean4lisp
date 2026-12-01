@@ -437,13 +437,12 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Soundness argument:** the value of each variable inside and after the form is the same as with LET (single checking thread; every exit runs the cleanup). The limits only move a verdict to UNKNOWN (ADR-008). Exhaustion unwinds before every cache store (R-CACHE-1..3).
 - **Tests:** `depth-and-rule-stack-restored-after-unwind`, `heap-limit-gives-resource-exhausted`, the existing `verdict-deep-term-is-unknown`. Mutants: `depth-not-restored`, `depth-limit-off-by-many`.
 
-### ADR-022 No literal folding of open terms
+### ADR-022 No literal folding of open terms: tried and rejected
 
-- **Status:** Accepted (2026-12-01). Strategy only.
-- **Context:** Arena `perf/let-fold` checks `let d := bits n 0; (rfl : d + 0 = Nat.add d 0)`. The body is checked with `d` as a local whose value is `bits n 0`. `nat-reduce` reached the value of `d` (zeta-fvar inside `whnf-nat-value`) and evaluated it, 2^n steps, before delta could unfold `HAdd.hAdd`. The reference kernel folds only terms without free variables (`reduce_nat`).
-- **Decision:** `nat-reduce` returns NIL for a term with a free variable (R-NATOP and the succ folding of C-NATLIT).
-- **Soundness argument:** the fold is an optional step; NIL makes conversion and `whnf` continue with delta and iota, which only apply rules. Fewer folds can only give fewer T results through R-NATOP, and fewer uses of assumed extensions.
-- **Tests:** `literal-no-fold-with-free-variables`. Mutant: `nat-reduce-folds-open-terms`. `perf/let-fold`: fuel decline → ACCEPTED in 0.04 s.
+- **Status:** Rejected (2026-12-01). Recorded so that it is not tried again without new evidence.
+- **Context:** Arena `perf/let-fold` checks `let d := bits n 0; (rfl : d + 0 = Nat.add d 0)`. The body is checked with `d` as a local whose value is `bits n 0`. `nat-reduce` reaches the value of `d` (zeta-fvar inside `whnf-nat-value`) and evaluates it (2^n steps) before delta can unfold `HAdd.hAdd`. The task description says that the reference kernel folds only terms without free variables.
+- **Experiment:** (1) `nat-reduce` returned NIL for every term with a free variable; (2) only lazy delta skipped the fold on such terms. Both made `perf/let-fold` ACCEPTED in 0.04 s. Both made `Init` decline declarations that were ACCEPTED before (`Char.ofOrdinal_ordinal._proof_1_5` in mode `assume`: structural `Nat.sub` and `Nat.pow` on numerals near 10^4 exhausted the fuel, because the open terms were no longer folded).
+- **Decision:** keep folding open terms. `Init` outranks one perf test. A future attempt needs a cheaper unfolding path for open numerals first (for example, binary representations or a fold that stops at let-bound locals only).
 
 ## 4. Mathematical semantics versus evaluation strategy
 

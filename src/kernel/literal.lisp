@@ -356,13 +356,8 @@ exceed +NAT-MAX-BITS+ bits.  It reads only bit lengths, never computes."
 
 (defun nat-reduce (e)
   "E is in whnf-core.  Apply the succ folding of C-NATLIT or R-NATOP at the
-head.  Return the reduct, or NIL.
-[PERF] A term with a free variable is never folded, as in the reference
-kernel (reduce_nat): the body of a let is checked with the variable as a
-local whose value unfolds only when delta needs it, so an expensive bound
-value is not evaluated to a literal first (arena perf/let-fold, ADR-022).
-Strategy only: without the fold, delta and iota reach the same terms."
-  (when (and (app-p e) (not (expr-has-fvar e)))
+head.  Return the reduct, or NIL."
+  (when (app-p e)
     (let ((h (get-app-fn e)))
       (when (const-p h)
         (let ((name (const-name h)))

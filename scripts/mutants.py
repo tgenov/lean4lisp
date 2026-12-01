@@ -107,8 +107,6 @@ MUTANTS = [
      "       (progn ,@body))))"),
     ("depth-limit-off-by-many", "src/kernel/reduce.lisp",
      "(when (>= ,saved *max-depth*)", "(when (>= ,saved (* 1000 *max-depth*))"),
-    ("nat-reduce-folds-open-terms", "src/kernel/literal.lisp",
-     "(when (and (app-p e) (not (expr-has-fvar e)))", "(when (app-p e)"),
     # --- Milestone 2: DAG memoisation keys (ADR-010) ---
     ("lift-memo-ignores-cutoff", "src/kernel/expr.lisp",
      "(t (%memo (memo e c) (walk-node e c)))", "(t (%memo (memo e 0) (walk-node e c)))"),

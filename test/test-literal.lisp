@@ -378,16 +378,3 @@ environment, and an accepted theorem stays in it."
       (let ((v (lit-verdict env (bool-thm "g" "(Nat.gcd 6 4)" "Bool.true") :mode mode)))
         (check (eq (verdict-status v) :accepted) "~A: ~A ~A" mode (verdict-status v) (verdict-message v))
         (check (null (verdict-extensions v)))))))
-
-(deftest literal-no-fold-with-free-variables ()
-  ;; ADR-022: NAT-REDUCE does not fold a term with a free variable, even when
-  ;; the variable is a local with a literal value; WHNF still reaches the
-  ;; numeral through zeta and delta, and conversion still decides it.
-  (let ((env (natop-env)))
-    (with-checking-context (env '())
-      (let* ((x (fresh-local (nm "x") (ex "Nat") (mk-nat-lit 2)))
-             (e (mk-app (mk-app (ex "Nat.add") x) (mk-nat-lit 3))))
-        (check (null (lean4lisp.kernel::nat-reduce e)))
-        (check (lean4lisp.kernel::nat-reduce (ex "(Nat.add 2 3)")))
-        (check (defeq-p e (mk-nat-lit 5)))
-        (check (not (defeq-p e (mk-nat-lit 6))))))))
