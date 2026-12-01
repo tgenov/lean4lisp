@@ -114,6 +114,26 @@
   :conclusion
   (instantiate1 (abstract1 body-type y) val))
 
+(defrule infer-nat-lit
+    (:kind :infer :form (nat-lit n)
+     :judgment "NAT-SHAPE(E)   ⟹   Γ ⊢ natLit n : Nat"
+     :spec "SPEC §4.8 T-NATLIT")
+  :premises
+  ((side-condition (nat-shape-p)
+                   "the Nat literal ~D needs the inductive type Nat with the shape NAT-SHAPE" n))
+  :conclusion
+  (mk-const +nat+ '()))
+
+(defrule infer-str-lit
+    (:kind :infer :form (str-lit s)
+     :judgment "STR-SHAPE(E)   ⟹   Γ ⊢ strLit s : String"
+     :spec "SPEC §4.8 T-STRLIT")
+  :premises
+  ((side-condition (str-shape-p)
+                   "the string literal ~S needs String.ofList, Char.ofNat, List and Nat with the shape STR-SHAPE" s))
+  :conclusion
+  (mk-const +string+ '()))
+
 (defun proj-field-type (sname idx struct struct-type)
   "The premises of T-PROJ after the inference of STRUCT-TYPE (SPECIFICATION.md
 §4.9).  Return the type of field IDX, or REJECT."
@@ -188,8 +208,8 @@ variables."
     (lam (rule/infer-lam e))
     (pi (rule/infer-pi e))
     (let-expr (rule/infer-let e))
-    (nat-lit (unsupported "Nat literals are not supported yet (Milestone 2)"))
-    (str-lit (unsupported "String literals are not supported yet (Milestone 2)"))
+    (nat-lit (rule/infer-nat-lit e))
+    (str-lit (rule/infer-str-lit e))
     (proj (rule/infer-proj e))))
 
 (defun check-expr (e expected)

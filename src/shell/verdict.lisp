@@ -18,7 +18,7 @@
 ;;;; Status / category table:
 ;;;;   kernel-rejection        REJECTED  :kernel-rule
 ;;;;   malformed-input         REJECTED  :malformed
-;;;;   axiom policy failure    REJECTED  :axiom-policy
+;;;;   axiom policy failure    REJECTED  :axiom-policy  (axioms or extension IDs)
 ;;;;   unsupported-construct   UNKNOWN   :unsupported
 ;;;;   resource-exhausted      UNKNOWN   :resource
 ;;;;   depends on a failure    UNKNOWN   :dependency
@@ -52,22 +52,36 @@
 (defvar *image-tainted* nil
   "Set after a STORAGE-CONDITION.  When true, nothing is accepted.")
 
-(defstruct (verdict (:constructor %make-verdict (status category name message axioms)))
+(defstruct (verdict (:constructor %make-verdict (status category name message axioms
+                                                 &optional extensions)))
   (status nil :type (member :accepted :rejected :unknown) :read-only t)
   (category nil :type keyword :read-only t)
   (name nil :read-only t)
   (message "" :read-only t)
-  (axioms nil :read-only t))
+  (axioms nil :read-only t)
+  ;; Extension IDs (strings, for example "ext:Nat.div") that the accepted
+  ;; constant assumes (SPECIFICATION.md §9.5).  ACCEPTED means: valid
+  ;; relative to the reported axioms and the reported extensions.
+  (extensions nil :read-only t))
 
-(defstruct (axiom-policy (:constructor make-axiom-policy (&key (allowed :any))))
-  "ALLOWED is :ANY, or a list of axiom NAMEs that a declaration may use."
-  (allowed :any :read-only t))
+(defstruct (axiom-policy (:constructor make-axiom-policy (&key (allowed :any) (extensions :any))))
+  "ALLOWED is :ANY, or a list of axiom NAMEs that a declaration may use.
+EXTENSIONS is :ANY, or a list of extension IDs (strings) that a declaration
+may assume."
+  (allowed :any :read-only t)
+  (extensions :any :read-only t))
 
 (defun %policy-violations (policy axioms)
   (let ((allowed (axiom-policy-allowed policy)))
     (if (eq allowed :any)
         '()
         (remove-if (lambda (a) (member a allowed :test #'eq)) axioms))))
+
+(defun %extension-violations (policy extensions)
+  (let ((allowed (axiom-policy-extensions policy)))
+    (if (eq allowed :any)
+        '()
+        (remove-if (lambda (x) (member x allowed :test #'string=)) extensions))))
 
 (defun %fail (status category decl fmt &rest args)
   (%make-verdict status category (and decl (input-name decl))
@@ -90,10 +104,13 @@ maps to KERNEL-INVARIANT-VIOLATION (UNKNOWN :internal).")
 
 (defun %kernel-axioms (engine env decl fuel)
   "Run the kernel on DECL.  On success, add the constant to ENV (engine :CL)
-or to the KC session ENGINE, and return the axiom set of the new constant.
+or to the KC session ENGINE, and return the axiom set and the extension set
+of the new constant (the KC kernel has no extensions: it treats literals as
+unsupported).
 On failure, signal the condition of the CL kernel or of *KC-ABORT-CONDITIONS*."
   (cond ((not (kc-session-p engine))
-         (constant-axioms (add-input env decl :fuel fuel)))
+         (let ((info (add-input env decl :fuel fuel)))
+           (values (constant-axioms info) (constant-extensions info))))
         ((not (decl-p decl))
          ;; The KC kernel has no inductive types yet (ROADMAP: KC port of M3).
          (error 'unsupported-construct
@@ -137,15 +154,22 @@ environment) or a KC-SESSION."
                (mapcar #'name-to-string bad-deps)))))
   (let ((result
           (handler-case
-              (let* ((axioms (%kernel-axioms engine env decl fuel))
-                     (violations (%policy-violations policy axioms)))
-                (if violations
-                    (%make-verdict :rejected :axiom-policy (input-name decl)
-                                   (format nil "uses axioms outside the policy: ~{~A~^, ~}"
-                                           (mapcar #'name-to-string violations))
-                                   axioms)
-                    ;; V-1: the only construction of an ACCEPTED verdict.
-                    (%make-verdict :accepted :ok (input-name decl) "" axioms)))
+              (multiple-value-bind (axioms extensions) (%kernel-axioms engine env decl fuel)
+               (let ((violations (%policy-violations policy axioms))
+                     (ext-violations (%extension-violations policy extensions)))
+                (cond
+                  (violations
+                   (%make-verdict :rejected :axiom-policy (input-name decl)
+                                  (format nil "uses axioms outside the policy: ~{~A~^, ~}"
+                                          (mapcar #'name-to-string violations))
+                                  axioms extensions))
+                  (ext-violations
+                   (%make-verdict :rejected :axiom-policy (input-name decl)
+                                  (format nil "uses extensions outside the policy: ~{~A~^, ~}"
+                                          ext-violations)
+                                  axioms extensions))
+                  ;; V-1: the only construction of an ACCEPTED verdict.
+                  (t (%make-verdict :accepted :ok (input-name decl) "" axioms extensions)))))
             (kernel-rejection (c) (%fail :rejected :kernel-rule decl "~A" c))
             (malformed-input (c) (%fail :rejected :malformed decl "~A" c))
             (unsupported-construct (c) (%fail :unknown :unsupported decl "~A" c))
@@ -178,15 +202,19 @@ More failed names can only give fewer ACCEPTED verdicts."
             decls)))
 
 (defun check-all (decls &key (env (make-empty-environment)) (policy (make-axiom-policy))
-                             (fuel +default-fuel+) (engine :cl) certify)
+                             (fuel +default-fuel+) (engine :cl) certify
+                             (nat-extension *nat-extension*))
   "Check DECLS in order.  Return the list of verdicts and the environment.
 ENGINE is :CL, :KC (compiled KC kernel) or :KC-REF (KC kernel on the
 reference interpreter).  ENV is the CL environment; a KC engine starts from
 the empty KC environment.  If CERTIFY is true, a third value is the
 certification report (CERTIFY-REPORT), and a fourth value is the number of
 declarations that the reference interpreter checked (pending items are not
-checked)."
-  (let ((verdicts (%check-items decls env policy fuel engine)))
+checked).  NAT-EXTENSION is the trust mode of the accelerated Nat
+operations (:VALIDATED, :ASSUME or :OFF; doc/design/literals.md §4)."
+  (check-type nat-extension (member :validated :assume :off))
+  (let* ((*nat-extension* nat-extension)
+         (verdicts (%check-items decls env policy fuel engine)))
     (if certify
         (values verdicts env
                 (certify-report verdicts (%check-items decls (make-empty-environment)
@@ -218,7 +246,8 @@ names are marked failed, so no dependent is accepted (V-4)."
                  nil))
 
 (defun check-input (read-items &key (env (make-empty-environment)) (policy (make-axiom-policy))
-                                    (fuel +default-fuel+) (engine :cl) certify)
+                                    (fuel +default-fuel+) (engine :cl) certify
+                                    (nat-extension *nat-extension*))
   "Call READ-ITEMS, a function of no arguments that returns the items of one
 input, then check the items with CHECK-ALL.  Return the verdicts and ENV.
 If reading fails, return one verdict for the whole input and check nothing.
@@ -233,7 +262,8 @@ them as unreadable input (exit code 4)."
                    (storage-condition (c)
                      (setf *image-tainted* t)
                      (whole-input :unknown :resource (type-of c))))))
-      (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify))))
+      (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify
+                       :nat-extension nat-extension))))
 
 (defun aggregate-status (verdicts)
   "One status for a whole input: REJECTED if any declaration is rejected,

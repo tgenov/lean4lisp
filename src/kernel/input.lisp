@@ -24,14 +24,15 @@
     (quot-decl (list (quot-decl-name item)))))
 
 (defun input-constants (item)
-  "The names of the constants that the expressions of ITEM use."
+  "The names of the constants that the expressions of ITEM use, including the
+constants that its literals abbreviate (EXPR-DEPENDENCIES, literal.lisp)."
   (etypecase item
-    (decl (let ((acc (expr-constants (decl-type item))))
+    (decl (let ((acc (expr-dependencies (decl-type item))))
             (when (decl-value item)
-              (dolist (c (expr-constants (decl-value item))) (pushnew c acc :test #'eq)))
+              (dolist (c (expr-dependencies (decl-value item))) (pushnew c acc :test #'eq)))
             acc))
     (inductive-decl (inductive-decl-constants item))
-    (quot-decl (expr-constants (quot-decl-type item)))))
+    (quot-decl (expr-dependencies (quot-decl-type item)))))
 
 (defun add-input (env item &key (fuel +default-fuel+))
   "Check ITEM and add its constants to ENV.  Return the CONSTANT-INFO that

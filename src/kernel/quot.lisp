@@ -98,7 +98,8 @@ names US (one name; two for :LIFT)."
 signal a condition."
   (check-type decl quot-decl)
   (let ((name (quot-decl-name decl)) (us (quot-decl-level-params decl))
-        (kind (quot-decl-kind decl)))
+        (kind (quot-decl-kind decl))
+        (*extensions-used* '()))
     (with-rule (decl-fresh)
       (when (env-lookup env name) (reject "constant ~A is already declared" (name-to-string name))))
     (with-rule (quot-init)
@@ -118,7 +119,8 @@ signal a condition."
         (ensure-sort (infer-type (quot-decl-type decl)))))
     (%make-constant-info name :quot us (quot-decl-type decl) nil 0 nil
                          (%axioms-of env (list (quot-decl-type decl)) nil)
-                         kind)))
+                         kind
+                         (%extensions-of env (list (quot-decl-type decl)) *extensions-used*))))
 
 (defun add-quot (env decl &key (fuel +default-fuel+))
   (let ((info (check-quot env decl :fuel fuel)))

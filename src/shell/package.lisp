@@ -24,7 +24,7 @@
    #:pending-item-reason #:pending-item-data
    ;; verdicts
    #:verdict #:verdict-p #:verdict-status #:verdict-category #:verdict-name
-   #:verdict-message #:verdict-axioms #:check-one #:check-all #:check-input
+   #:verdict-message #:verdict-axioms #:verdict-extensions #:check-one #:check-all #:check-input
    #:aggregate-status
    #:axiom-policy #:make-axiom-policy #:*image-tainted*
    #:status-exit-code

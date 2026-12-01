@@ -226,11 +226,13 @@
 
 ;;; --- Unsupported constructs must be UNKNOWN ------------------------
 
-(deftest typing-unsupported-literal ()
+(deftest typing-literal-without-nat ()
+  ;; SPEC §4.8 T-NATLIT (Q-11): a literal without a Nat of the shape
+  ;; NAT-SHAPE is REJECTED.  Since M2-LIT; before, the verdict was UNKNOWN.
   (let ((d (make-definition-decl (nm "n") '() (ex "A") (mk-nat-lit 5))))
     (let ((v (check-one (fixture-env) d)))
-      (check (eq (verdict-status v) :unknown))
-      (check (eq (verdict-category v) :unsupported))))
+      (check (eq (verdict-status v) :rejected))
+      (check (search "NAT-SHAPE" (verdict-message v)))))
   ;; Projections are supported since M3: a projection of a term that is not
   ;; of a structure type is rejected (T-PROJ).
   (let ((d (make-definition-decl (nm "p") '() (ex "A") (mk-proj (nm "Prod") 0 (ex "a0")))))

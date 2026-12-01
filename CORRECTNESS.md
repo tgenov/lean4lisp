@@ -82,6 +82,8 @@ The contract column names the KC functions whose CONTRACT headers state the obli
 | O-INF-1 | `infer` returning T implies Γ ⊢ e : T (SPEC §4) | `kernel/infer.kc`: infer, infer-sort, infer-const, infer-pi, infer-lam, infer-app, infer-let, ensure-sort, ensure-pi, ensure-defeq, check-expr | open |
 | O-DECL-1 | `check-declaration` returning Ok implies E ⊢ d ok (SPEC §7) | `kernel/decl.kc`: check-declaration, check-fresh, check-uparams, check-closed, check-hint, check-kind, make-constant, decl-axioms | open |
 | O-IND-* | inductive checks and generated recursors (doc/design/inductive.md) | not written yet | open |
+| O-LIT-1 | literals are abbreviations: with NAT-SHAPE / STR-SHAPE, T-NATLIT, T-STRLIT, C-NATLIT and C-STRLIT are conservative (SPEC §4.8, §6.1) | CL prototype `src/kernel/literal.lisp` (KC port: not yet) | sketched (doc/proofs/O-LIT.md) |
+| O-LIT-2 | a validated operation (NATOP-VALID) computed by R-NATOP agrees with the core rules on all literals (SPEC §5.3, §7.3) | CL prototype `src/kernel/literal.lisp` (KC port: not yet) | sketched (doc/proofs/O-LIT.md) |
 | O-READ-1 | the KC export reader decodes the file to the declarations it denotes (SPEC §8) | not written yet; today the CL reader and `src/shell/kc-bridge.lisp` (SOUNDNESS.md §2.4) | open |
 | O-INT-1 | the reference interpreter implements calculus.md §4 (machine-to-rule correspondence, §7 there) | `kc/ref/interp.lisp` header | sketched |
 
@@ -94,6 +96,7 @@ These are listed so that nothing is assumed implicitly:
 - **A-META.** The metatheory of Lean's type theory. Consistency and subject reduction are not proved here. Unique typing and Π-inversion are conjectures (Lean4Lean). A kernel can only be sound *relative to* the type theory.
 - **A-HOST.** The interpreter's host computes integer arithmetic correctly and executes its program faithfully.
 - **A-JSON.** The JSON-to-value step (calculus.md §9, item 6a) is correct.
+- **A-EXT.** An extension ID in a verdict (`ext:Nat.div`, SPEC §9.5) is an assumption of that verdict, exactly as an axiom is. ACCEPTED with an extension ID is a statement relative to it. In the default mode `validated` no extension ID can occur.
 
 ## 6. Plan
 

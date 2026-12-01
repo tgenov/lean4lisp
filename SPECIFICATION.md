@@ -59,7 +59,7 @@ Unsafe and partial declarations are also excluded (§7.8).
 | Construct | Status |
 |---|---|
 | bvar, fvar, sort, const, app, λ, Π, let | Implemented |
-| Nat and String literals | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
+| Nat and String literals | Implemented (M2-LIT, §4.8, §5.3, §6.1). Accelerated Nat operations: validated or reported (§5.3, §9.5). |
 | Projections | Implemented (M3, §4.9) |
 | axiom, definition, theorem, opaque | Implemented (opaque since M2) |
 | Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
@@ -276,16 +276,37 @@ The checker does not check that the result Π is well formed. It follows from th
 
 The value v is visible to conversion inside b (R-ZETA-FVAR). Test: `typing-let`.
 
-### §4.8 Literals (UNSUPPORTED in Milestone 1)
+### §4.8 Literals — T-NATLIT, T-STRLIT
 
-[LEAN] The reference rules are [BOOK]:
+[MATH] **A literal is an abbreviation.** `natLit n` abbreviates the unary numeral `Nat.succ (… (Nat.succ Nat.zero))` (n times). `strLit s` abbreviates
 
-- `Γ ⊢ natLit n : Nat`, where n is a non-negative integer of any size.
-- `Γ ⊢ strLit s : String`.
+```
+String.ofList (List.cons.{0} Char (Char.ofNat (natLit c₁)) (… (List.cons.{0} Char (Char.ofNat (natLit cₖ)) (List.nil.{0} Char))))
+```
 
-These rules are sound only if `Nat` and `String` exist in E with the expected shape. A literal must be rejected when `Nat` is not declared [BOOK *Adversarial inputs*]. The kernel identifies `Nat`, `String` and their operations by name. That is a trust assumption (SOUNDNESS.md R-LIT-1, Q-4, Q-5).
+where c₁ … cₖ are the Unicode code points (scalar values) of s, not its UTF-8 bytes. This is the expansion of the Lean v4.36.0 kernel (evidence: doc/research/literals-v4.36.md; arena `bugs/str-lit-utf8`, `bugs/str-lit-utf8-bad`). In v4.36.0 `String` is a structure with the one constructor `String.ofByteArray (b : ByteArray) (h : b.IsValidUTF8)`, and `String.ofList : List Char → String` is a definition; there is no `String.mk`.
 
-Milestone 1 signals UNSUPPORTED. Test: `typing-unsupported-literal`.
+The typing rules give a literal the type of its expansion. The shape checks below make sure that the expansion has that type. Then each derivation that uses literals becomes a derivation without literals when each literal is replaced by its expansion (C-NATLIT, C-STRLIT, §6.1). So T-NATLIT, T-STRLIT, C-NATLIT and C-STRLIT add no assumption, and the bodies of `String.ofList` and `Char.ofNat` need no validation. The constants of the expansion count as constants of the declaration for axiom and extension tracking (§9.5) and for dependencies (V-4) (`expr-dependencies`, `literal.lisp`).
+
+```
+NAT-SHAPE(E)                         STR-SHAPE(E)
+──────────────────── T-NATLIT        ────────────────────── T-STRLIT
+Γ ⊢ natLit n : Nat                   Γ ⊢ strLit s : String
+```
+
+**NAT-SHAPE.** `Nat` is a checked inductive type, alone in its block, with no universe parameters, type `Sort 1`, zero parameters and zero indices, and exactly the constructors `Nat.zero : Nat` and `Nat.succ : Nat → Nat`, in this order. The types are compared syntactically (`expr-equal`).
+
+**BOOL-SHAPE.** The same for `Bool` with the constructors `Bool.false : Bool` and `Bool.true : Bool`, in this order. R-NATOP needs it for `Nat.beq` and `Nat.ble`.
+
+**STR-SHAPE.** NAT-SHAPE, and syntactically: `Char : Sort 1`; `Char.ofNat : Nat → Char`; `String.ofList : List.{0} Char → String`; `List.nil.{u} : Π (α : Sort (u+1)), List.{u} α`; `List.cons.{u} : Π (α : Sort (u+1)), α → List.{u} α → List.{u} α` (u is the constant's own parameter). By T-CONST and T-APP the expansion then has type `String`.
+
+[MATH] Why the shape checks are necessary: without NAT-SHAPE, a user `inductive Nat : Type` with no constructors would get the inhabitant `natLit 0`, and then `False`. The same holds for String.
+
+- A literal when the shape does not hold is REJECTED (Q-11 resolved). The rule names the missing shape.
+- The checks read only checked constants. E is monotone (ENV-2) and a name is declared once (D-FRESH), so a shape that holds stays true. The checks run at each use; there is no cache.
+- [LEAN] The reference kernel types a literal as the constant `Nat` or `String` without a shape check [SRC-K]. Our rule is stricter: it can give a false REJECTED for an exotic prelude, never a false ACCEPTED.
+
+Tests: `r-lit-2-literal-typing-needs-shape`, `r-lit-3-expansion-axioms-are-tracked`, `literal-string-typing-and-expansion`, `literal-nat-conversion`, `literal-nat-conversion-property`, `export-expected-outcomes` (`nat-values.ndjson`: literals without Nat are REJECTED).
 
 ### §4.9 Projections — T-PROJ
 
@@ -335,7 +356,7 @@ Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 
 `whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-QUOT and R-IOTA (with R-IOTA-K and R-IOTA-ETA) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
 
-**Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise (`natLit`, `strLit`) needs the literal extension: the kernel signals UNSUPPORTED (milestone M2-LIT). Structure eta on the major premise (R-IOTA-ETA) applies only to structure-like types that are not propositions (R-PROP-1; arena `075_typeSingletonRecReduction`, `125_accRecNoEta`).
+**Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise is first replaced by its expansion (C-NATLIT: one step, `Nat.zero` or `Nat.succ (natLit (n-1))`; C-STRLIT: the whnf of the expansion). R-PROJ does the same for a string literal. Structure eta on the major premise (R-IOTA-ETA) applies only to structure-like types that are not propositions (R-PROP-1; arena `075_typeSingletonRecReduction`, `125_accRecNoEta`).
 
 **K.** [MATH] R-IOTA-K replaces a major premise only after the conversion check of the two types, which includes the indices. Without it, a hypothesis `h : Eq a b` would reduce as `Eq.refl a` (SOUNDNESS.md R-K-5; arena `tutorial/100_ruleKbad`, `bugs/k-rec-conv`). `infer-type` checks fully (R-PI-1). Tests: `r-k-5-k-iota-checks-indices`, `iota-nat-rec`, `iota-extra-arguments-and-list-rec`.
 
@@ -350,13 +371,64 @@ Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 
 ### §5.2 Future reductions
 
-These are not implemented. Each is listed with its source.
+None at present. Literal reductions are in §5.3.
 
-| Rule | Description | Source |
-|---|---|---|
-| R-IOTA (literal major) | A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. Now UNSUPPORTED. | [BOOK *Reduction*] |
-| R-NAT | `natLit` arithmetic on literal arguments (§6.2). | [LEAN] |
-| R-STR | `strLit s` expands to `String.mk` of a `List Char` (representation: Q-5). | [LEAN] |
+### §5.3 Accelerated Nat operations — R-NATOP
+
+```
+whnf(a) = natLit m (or Nat.zero, m = 0)    whnf(b) = natLit n (or Nat.zero)
+Nat.op one of the 14 operations    type(Nat.op) = Nat → Nat → Nat  (→ Bool for beq, ble)
+NAT-SHAPE (BOOL-SHAPE)    size guard    Nat.op validated (NATOP-VALID, §7.3) or mode = assume
+──────────────────────────────────────────────────────────────────────────────── R-NATOP
+Nat.op a b  ~>  natLit (op(m, n))      (Bool.true or Bool.false for beq, ble)
+```
+
+[LEAN] **The operations** of Lean v4.36.0, from the official checker (doc/research/literals-v4.36.md): `Nat.add`, `Nat.sub` (truncated at 0), `Nat.mul`, `Nat.div` (`x / 0 = 0`), `Nat.mod` (`x % 0 = x`), `Nat.gcd`, `Nat.beq`, `Nat.ble`, `Nat.land`, `Nat.lor`, `Nat.xor`, `Nat.shiftLeft`, `Nat.shiftRight`, `Nat.pow`, plus the succ folding of C-NATLIT. `Nat.log2`, `Nat.pred` and every other constant are not accelerated; they unfold by delta (arena `bugs/nat-log2-not-native-bad`).
+
+**Where.** `whnf` tries R-NATOP and the succ folding after whnf-core and before delta. Lazy delta (§6.1 step 3) tries them on both sides before each unfolding step, as the reference kernel does [SRC-K] (`nat-reduce` in `literal.lisp`).
+
+**Modes** (CLI `--nat-extension`, kernel variable `*nat-extension*`; it is constant during a run):
+
+| Mode | Behaviour |
+|---|---|
+| `validated` (default) | Only validated operations accelerate. The others unfold by delta. Nothing is assumed. |
+| `assume` | Every one of the 14 operations with the exact type accelerates. A use of an operation that is not validated records the extension ID `ext:Nat.<op>` (§9.5). |
+| `off` | No operation accelerates. Literal typing and C-NATLIT stay. |
+
+**Size guard** [ARCH]. Before it computes, the kernel checks bit lengths, with the bound B = 2²² bits:
+
+- `add`, `sub`, `div`, `mod`, `gcd`, `beq`, `ble`, `land`, `lor`, `xor`: both operands have at most B bits;
+- `mul`: the sum of the operand lengths is at most B;
+- `pow`: `a ≤ 1`, or `b = 0`, or `len(a) · b ≤ B`;
+- `shiftLeft`: `a = 0` (result 0 for every count), or `len(a) + b ≤ B`;
+- `shiftRight`: `len(a) ≤ B`; a count `b ≥ len(a)` gives 0 without a shift.
+
+A failed guard signals UNSUPPORTED (UNKNOWN), never a hang and never "not equal". B is small because SBCL bignum multiplication is quadratic (one multiplication of two 2²⁴-bit numbers takes about 50 s). [LEAN] The reference kernel refuses `pow` with a too large result, and `shiftLeft` with a count that is not a 32-bit integer, with an error (doc/research/literals-v4.36.md).
+
+[MATH] **Soundness.** Let `Nat.op` be validated. Then for all m, n, `Nat.op (natLit m) (natLit n) ≡ natLit (op(m,n))` is derivable by the core rules and C-NATLIT, without R-NATOP. Proof for `add`, by induction on n:
+
+1. NATOP-VALID derived, for fresh variables x, y : Nat, `add x Nat.zero ≡ x` and `add x (Nat.succ y) ≡ Nat.succ (add x y)`.
+2. Definitional equality is closed under the substitution of well-typed closed terms for free variables. So both equations hold for x := natLit m and y := natLit n.
+3. Case n = 0: `natLit 0 ≡ Nat.zero` (C-NATLIT), then the first equation.
+4. Case n+1: `natLit (n+1) ≡ Nat.succ (natLit n)` (C-NATLIT), the second equation, the induction hypothesis under congruence, and C-NATLIT again give `natLit (m+n+1)`.
+
+The other validated operations are the same:
+
+- `sub`: induction on n, with the two equations of `Nat.pred`;
+- `mul`: induction on n, with the lemma for `add` (so `add` must be validated first);
+- `pow`: induction on n, with the lemma for `mul`;
+- `shiftLeft`: induction on n for all m, with the lemma for `mul` (`shiftLeft x (succ y) ≡ shiftLeft (mul 2 x) y`);
+- `beq`, `ble`: induction on m for all n, with a case split on n (four constructor cases).
+
+Premises of the argument:
+
+- The validated constant is the constant that R-NATOP finds by name later. E is monotone and names are unique (ENV-2, D-FRESH), and the validation flag is kernel data in the constant (`:natop-validated` in its `extra` slot), never input.
+- C-NATLIT is sound because a literal is an abbreviation (§4.8).
+- The Lisp function of each operation is the mathematical function of the equations, with Lean's conventions for `sub`, `div` and `mod`. This is a trusted fact about 14 short Lisp forms and SBCL's integers (SOUNDNESS.md §2.2).
+
+`div`, `mod`, `gcd`, `land`, `lor`, `xor` and `shiftRight` are not validated. `div` and `mod` recurse on fuel (`Nat.div.go`). `gcd`, `land`, `lor` and `xor` use well-founded recursion (`_unary`). `shiftRight` steps through `div`. Their defining equations are not decidable by cheap conversion. In mode `validated` they unfold by delta; in mode `assume` each use is reported.
+
+Tests: `literal-natop-validated-acceleration`, `r-lit-1-fake-nat-add-is-not-trusted`, `r-lit-5-natop-size-guard`, `literal-natop-assume-reports-extension`, `r-lit-4-log2-is-not-accelerated`, `r-lit-6-natop-needs-exact-type`; mutants `natop-skip-validation`, `natop-skip-guard`, `natop-trust-by-name`, `natop-skip-type-check`, `natop-validation-ignores-dependencies`, `natop-assumed-use-not-recorded`.
 
 ---
 
@@ -380,6 +452,8 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 | C-PROJ | `e ≡ e'`  ⟹  `proj S i e ≡ proj S i e'` [MATH] |
 | C-ETA-STRUCT | `t = c.{ls} ps b₀ … bₙ₋₁` is a fully applied constructor of a structure-like S, `S.{ls} ps` is not a proposition (conservative test, §4.9), `type(s) ≡ type(t)`, and `proj S i s ≡ bᵢ` for every i  ⟹  `s ≡ t`. Both directions. [MATH; outside the published proof, R-META] Not for a partial constructor application (arena `bugs/eta-ctor-alias`). |
 | C-UNIT | `whnf(type(s)) = S.{ls} ps` with S structure-like and its constructor has zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` [MATH] |
+| C-NATLIT | NAT-SHAPE ⟹ `natLit 0 ≡ Nat.zero` and `natLit (n+1) ≡ Nat.succ (natLit n)`. Also the reduction `Nat.succ a ~> natLit (n+1)` when `whnf(a)` is `natLit n` (or `Nat.zero`, n = 0). [MATH: an abbreviation, §4.8] |
+| C-STRLIT | STR-SHAPE ⟹ `strLit s ≡ String.ofList (List.cons.{0} Char (Char.ofNat (natLit c₁)) (… (List.nil.{0} Char)))`, c₁ … cₖ the code points of s. [MATH: an abbreviation, §4.8] |
 
 **Algorithm.** `defeq-p` in `src/kernel/defeq.lisp`:
 
@@ -399,17 +473,13 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 
 **Semi-decision.** Definitional equality is undecidable in Lean [L4L §3.2.4]. A result of T means "derivable by the rules above". A result of NIL means "this algorithm found no derivation". NIL is **not** a proof of inequality. A failed conversion premise yields REJECTED, as in the reference kernel (Q-8).
 
-A literal that reaches structural comparison signals UNSUPPORTED, so the verdict is UNKNOWN.
+**Literals in step 4** (`literal-defeq-p`, `literal.lisp`). Two Nat literals are equal iff their values are equal; two string literals iff their strings are equal (otherwise NIL, which is no claim of inequality). A Nat literal and a whnf that is not a literal: `natLit 0` against `Nat.zero`, `natLit (n+1)` against `Nat.succ x` by `natLit n ≡ x`, and NIL for any other whnf (a whnf of type Nat that is not a constructor application is not a numeral; Nat is not a structure and not a proposition). The comparison does not build `Nat.succ (natLit n)`, because the succ folding would turn it back into `natLit (n+1)`. A string literal against any other term: replace the literal by its expansion and compare again.
 
 Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-eta`, `typing-conversion-sort-levels`, `prop-defeq-reflexive-symmetric`.
 
 ### §6.2 Future conversion rules
 
-| Rule | Statement | Class |
-|---|---|---|
-| C-NAT-LIT | `natLit 0 ≡ Nat.zero`. `natLit (n+1) ≡ Nat.succ (natLit n)`. | [LEAN] |
-| C-NAT-OP | Literal evaluation of `Nat.add, sub, mul, div, mod, gcd, beq, ble, land, lor, xor, shiftLeft, shiftRight, pow, log2` (list: Q-4). `sub` truncates. `div x 0 = 0`. `mod x 0 = x`. `pow` and `shiftLeft` need size guards (arena `nat-shift-huge`). | [LEAN] |
-| C-STR-LIT | `strLit s ≡ String.mk (list of Char.ofNat (natLit c))` (representation: Q-5). Arena test `str-lit-utf8-bad`. | [LEAN] |
+None at present. C-NATLIT and C-STRLIT are in §6.1.
 
 The reference kernel's rule order is recorded in `doc/research/kernel-rules.md` §4 [SRC-K]. Order affects performance and completeness, not soundness.
 
@@ -453,6 +523,27 @@ The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 
 - [ARCH] The checker computes the definitional height itself: 1 + the maximum height of the definitions in v.
 - [PERF] Reducibility hint: `:opaque`, `:abbrev` or `(:regular n)` (`make-definition-decl … :hint`, surface `(hint …)`). The kernel validates the shape. A bad shape, or a hint on a declaration that is not a definition, is MALFORMED. The kernel records the hint in the constant. No rule reads it: the computed height sets the unfolding order. **Decision:** a definition with hint `:opaque` is still a definition, and it still unfolds. In Lean this hint only makes lazy delta unfold the definition last [BOOK *lazy delta*]. It is not an opaque declaration. Test: `decl-definition-hints`.
+
+**NATOP-VALID** (`natop-validate` in `literal.lisp`). After a definition is checked, if its name is `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.beq` or `Nat.ble`, the kernel checks the defining equations of the operation:
+
+| Operation | Equations (x, y fresh variables of type Nat) | Needs validated |
+|---|---|---|
+| add | `add x zero ≡ x`;  `add x (succ y) ≡ succ (add x y)` | — |
+| sub | `pred zero ≡ zero`;  `pred (succ x) ≡ x`;  `sub x zero ≡ x`;  `sub x (succ y) ≡ pred (sub x y)` (`Nat.pred : Nat → Nat`, a definition) | — |
+| mul | `mul x zero ≡ zero`;  `mul x (succ y) ≡ add (mul x y) x` | add |
+| pow | `pow x zero ≡ succ zero`;  `pow x (succ y) ≡ mul (pow x y) x` | mul |
+| shiftLeft | `shiftLeft x zero ≡ x`;  `shiftLeft x (succ y) ≡ shiftLeft (mul (succ (succ zero)) x) y` | mul |
+| beq | `beq zero zero ≡ true`;  `beq zero (succ y) ≡ false`;  `beq (succ x) zero ≡ false`;  `beq (succ x) (succ y) ≡ beq x y` (BOOL-SHAPE) | — |
+| ble | `ble zero zero ≡ true`;  `ble zero (succ y) ≡ true`;  `ble (succ x) zero ≡ false`;  `ble (succ x) (succ y) ≡ ble x y` (BOOL-SHAPE) | — |
+
+- The type of the definition must be exactly `Nat → Nat → Nat` (or `Nat → Nat → Bool`), with no universe parameters, and NAT-SHAPE must hold.
+- The new constant is staged in an extension of E (as for inductive types). The equations are checked in a new checking context: a new conversion cache, and the mode `off`, so no acceleration, validated or assumed, takes part. Only the core rules and C-NATLIT are used.
+- If an equation is not derivable (NIL), the definition is still accepted. It is only not validated, so R-NATOP never uses it in mode `validated`.
+- If the check of an equation exhausts fuel, the declaration gets UNKNOWN (a resource limit, R-T-1). The real v4.36.0 operations need few steps.
+- In mode `off` the kernel does not validate.
+- The soundness argument is in §5.3.
+
+Tests: `literal-natop-validated-acceleration`, `r-lit-1-fake-nat-add-is-not-trusted`.
 
 ### §7.4 Theorem — D-THM
 
@@ -721,7 +812,17 @@ Codes 0, 1 and 2 match the arena contract [ARENA]. The arena scores 3 and 4 as e
 
 CLI options: `--allow-axioms A,B` and `--no-axioms`.
 
-Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
+**Extensions** (doc/design/literals.md §2). An assumed extension is tracked as an axiom is.
+
+- An extension ID is a string such as `ext:Nat.div`. It is not a name, so it can never be confused with a Lean constant of the same spelling.
+- When a check uses R-NATOP for an operation that is not validated (mode `assume`), the kernel records `ext:Nat.<op>` (`*extensions-used*`).
+- Each checked constant records its transitive extension set: the IDs that its own check recorded, plus the extension sets of every constant in its type and value. For an inductive block: of the constants in its types; the block shares one set. The constants that a literal abbreviates count (§4.8).
+- ACCEPTED means: valid relative to the reported axioms **and** the reported extensions. The CLI prints them as `extensions: ext:Nat.div, …` under the verdict.
+- An extension policy is `:any` or a list of allowed IDs. A declaration whose extension set exceeds it is REJECTED, category `axiom-policy`. CLI: `--allow-extensions X,Y` and `--no-extensions`. `--no-axioms` and `--allow-axioms` do not restrict extensions; use both options for a strict check.
+- Validated operations, C-NATLIT and C-STRLIT record nothing (§4.8, §5.3).
+
+Tests: `decl-axiom-tracking`, `decl-axiom-policy`, `literal-natop-assume-reports-extension`, `literal-extension-policy`, `literal-extensions-are-transitive`.
+
 
 ---
 
@@ -733,9 +834,9 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 
 **Q-3. Theorem unfolding.** RESOLVED in M3, 2026-12-01: theorems unfold (§5.1 R-DELTA). History: M2 did not unfold theorems, with this argument: a theorem is always a proof, so C-PROOF-IRREL equates it with every other proof of its proposition, and no M2 position needs a proof to reduce. M3 adds iota, and iota needs the major premise to reduce to a constructor. The major premise of `Acc.rec` (well-founded recursion) is a proof, often a theorem. Evidence: Lean v4.36.0 `leanchecker` accepts `theorem accVal_eq : accVal = Nat.zero := Eq.refl Nat.zero`, where `accVal := Acc.rec … Nat.zero acc0` and `acc0` is a theorem (`test/data/export/inductive/lean-m3.ndjson`; the Lean elaborator refuses the same `rfl`, so the theorem was appended to the export by hand). Thus the reference kernel unfolds theorems. Unfolding a checked theorem is sound: its equation `c ≡ v` holds. Test: `decl-theorems-unfold`; mutant `theorem-does-not-unfold`.
 
-**Q-4. Nat extension operations.** The list of 15 operations, the `pow` guard (exponent ≤ 2²⁴?) and the exact `shiftLeft` guard are [SRC-K]. The book lists only add, sub, mul, pow, div, mod, beq and ble.
+**Q-4. Nat extension operations.** RESOLVED 2026-12-01. The official v4.36.0 checker accelerates `Nat.succ` and exactly 14 binary operations (add, sub, mul, div, mod, gcd, beq, ble, land, lor, xor, shiftLeft, shiftRight, pow), by name, even for a fake definition. It does not accelerate `log2`, `pred` or `sqrt`. Evidence and the guard probes: doc/research/literals-v4.36.md. Our guards (§5.3) are size guards of our own; they give UNKNOWN where the reference kernel gives an error.
 
-**Q-5. String literal representation in v4.36.** The export emits `Char.ofNat` and `String.ofList` before a `strVal`. Older descriptions use `String.mk` with `List Char`. The expansion target must match the v4.36 prelude.
+**Q-5. String literal representation in v4.36.** RESOLVED 2026-12-01. `String` is a structure with the constructor `String.ofByteArray`; the literal expands to `String.ofList` of `Char.ofNat (natLit c)` over the code points (§4.8; doc/research/literals-v4.36.md). All 12 arena tests with `strVal` are v4.36.0 exports and declare `String.ofList`.
 
 **Q-6. Mutual and nested inductives.** Mutual blocks: RESOLVED in M3 (§7.7 I-REC). The order of motives (block order), minors (all constructors in block order), the motive names and the elimination level name agree with Lean v4.36.0 (test `inductive-export-matches-lean-syntactically`). Nested blocks: OPEN. The exact auxiliary translation, the naming of `rec_i`, and nested occurrences under binders need a precise statement; until then I-NESTED gives UNKNOWN.
 
@@ -745,9 +846,9 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 
 **Q-9. Level procedure divergence (D-1).** Our procedure is complete for §3.2. The reference kernel's procedure may be incomplete. An arena "must reject" test that relies on an incompleteness of Lean would see us accept a semantically valid equation. Arena tests `level-imax-leq` and `level-imax-normalization` are consistent with us: we reject `u ≤ imax u v` (test `level-leq`).
 
-**Q-10. Init.Prelude identity.** The arena promises that Init.Prelude declarations are absent or official. Trusting this, to identify `Nat` and `String`, is an [ASSUMPTION]. An alternative is to verify their shapes and defining equations (R-LIT-1).
+**Q-10. Init.Prelude identity.** RESOLVED 2026-12-01 by verification, not by trust: NAT-SHAPE, BOOL-SHAPE and STR-SHAPE (§4.8) check the shapes, NATOP-VALID (§7.3) checks the defining equations, and an operation that is not validated is reported when it is used (mode `assume`) or not accelerated (mode `validated`). The arena promise is used only to explain why `assume` agrees with the reference kernel.
 
-**Q-11. Literal without Nat.** What is the exact behaviour when a literal appears and `Nat` is absent or has the wrong shape? [BOOK] says reject. The exact shape check is unspecified.
+**Q-11. Literal without Nat.** RESOLVED 2026-12-01: REJECTED by T-NATLIT or T-STRLIT, with the shape checks of §4.8.
 
 **Q-12. Export format minor versions.** The reader accepts every version 3.x with x ≥ 1. A later minor version can add a record kind or a field. The reader then gives REJECTED [malformed], which is a false REJECT, not a soundness defect. Strict 3.1.0 would give UNKNOWN instead. Decide when a 3.2 exporter exists.
 

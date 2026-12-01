@@ -46,7 +46,10 @@
    #:environment #:make-empty-environment #:env-lookup #:env-constants
    #:constant-info #:constant-info-p #:constant-name #:constant-kind
    #:constant-level-params #:constant-type #:constant-value #:constant-height
-   #:constant-axioms #:constant-hint #:env-size
+   #:constant-axioms #:constant-hint #:env-size #:constant-extensions
+   ;; literals (literal.lisp)
+   #:*nat-extension* #:nat-shape-p #:str-shape-p #:bool-shape-p
+   #:nat-lit-expand #:str-lit-expand #:expr-dependencies #:natop-validated-p
    ;; rules
    #:defrule #:*rule-registry* #:rule-info #:rule-info-name #:rule-info-kind
    #:rule-info-judgment #:rule-info-premises #:rule-info-spec
