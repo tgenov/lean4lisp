@@ -104,6 +104,62 @@ number of calls with their own ENV or FUEL (excluded)."
               (length calls) (ds-compared stats) (ds-excluded stats) excluded-calls))))
 
 ;;; ------------------------------------------------------------------
+;;; 1b. Targeted inputs: each separates one rule or check of the kernel that
+;;; the unit corpus does not separate (found by scripts/mutants.py).
+
+(defparameter *targeted-corpus*
+  '(;; C-PI / C-LAM: binder congruence compares the domains.
+    "(def bad () (-> A A) (fun ((x B)) a0))"
+    "(axiom Q () (-> (-> A A) Prop)) (axiom q () (Q (fun ((x A)) x)))
+     (theorem bad () (Q (fun ((x B)) a0)) q)"
+    "(def ok () (-> A A) (fun ((x A)) a0))"
+    ;; R-ZETA-FVAR: the value of a let variable is visible to conversion
+    ;; inside the let body.
+    "(def t () B (let y A a0 ((fun ((z (P a0))) b0) (pa y))))"
+    "(def bad () B (let y A (h a0 a0) ((fun ((z (P a0))) b0) (pa y))))"
+    ;; D-CLOSED comes before the kind check: a theorem whose type is not a
+    ;; proposition and whose value has a loose bound variable is malformed.
+    "(theorem bad () A (bvar 0))"
+    "(theorem bad () A (fun ((x A)) (bvar 1)))"))
+
+(deftest kc-kernel-targeted-inputs-agree ()
+  (let ((stats (make-diff-stats)))
+    (dolist (src *targeted-corpus*)
+      (diff-decls src (append (fixture-decls) (decls src)) stats :engines '(:kc :kc-ref)))
+    (check (plusp (ds-compared stats)))))
+
+(defun kc-whnf-of-constant (setup name engine)
+  "White box: check SETUP (surface source) after the fixture on ENGINE, then
+run the KC function whnf on the constant NAME in the resulting environment.
+Return the KC result and the KC value of the constant."
+  (let ((session (lean4lisp::make-kc-session engine)))
+    (dolist (d (append (fixture-decls) (decls setup)))
+      (check-one (make-empty-environment) d :engine session))
+    (let* ((c (lean4lisp::kc-encode-expr (ex name) (make-hash-table :test 'eq)))
+           (scope (lean4lisp::kc-value "Scope" (lean4lisp::kc-session-env session)
+                                       (lean4lisp.kc:kc-list '())
+                                       (lean4lisp::kc-value "Ctx" 0 (lean4lisp.kc:kc-list '()))))
+           (args (list scope c)))
+      (values (if (eq engine :kc)
+                  (lean4lisp.kc:kc-compiled-run (lean4lisp::kc-compiled-program) "whnf" args)
+                  (lean4lisp.kc:kc-run (lean4lisp::kc-reference-program) "whnf" args))
+              c))))
+
+(deftest kc-kernel-delta-scope ()
+  ;; R-DELTA unfolds definitions only (SPEC §5.1, Q-3, D-OPAQUE).  Proof
+  ;; irrelevance hides this at the verdict level for theorems, so this is a
+  ;; white-box check, as decl-theorems-do-not-unfold is for the CL kernel.
+  (dolist (engine '(:kc :kc-ref))
+    (dolist (c '(("(theorem t () (P a0) (pa a0))" "t" nil)
+                 ("(opaque t () A a0)" "t" nil)
+                 ("(def t () A a0)" "t" t)))
+      (multiple-value-bind (r value) (kc-whnf-of-constant (first c) (second c) engine)
+        (check (eq (first r) :value) "~A: whnf aborted: ~S" engine r)
+        (check (eq (third c) (not (lean4lisp.kc::kc-equal (second r) value)))
+               "~A: ~A: whnf of ~A ~A" engine (first c) (second c)
+               (if (third c) "must unfold" "must not unfold"))))))
+
+;;; ------------------------------------------------------------------
 ;;; 2. Declarations built directly (input values the surface syntax cannot
 ;;; write)
 

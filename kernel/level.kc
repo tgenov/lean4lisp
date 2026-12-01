@@ -35,21 +35,58 @@
 ; ------------------------------------------------------------------
 ; General helpers
 
+;; CONTRACT  not
+;;   pre:  b a Bool
+;;   post: the negation of b
+;;   rule: none (helper)
+;;   uses: none
 (define (not b) (if b (False) (True)))
+
+;; CONTRACT  int<=
+;;   pre:  a, b integers
+;;   post: (True) iff a ≤ b
+;;   rule: none (helper)
+;;   uses: not
 (define (int<= a b) (not (< b a)))
+
+;; CONTRACT  int-max
+;;   pre:  a, b integers
+;;   post: the larger of a and b
+;;   rule: none (helper)
+;;   uses: none
 (define (int-max a b) (if (< a b) b a))
 
+;; CONTRACT  length
+;;   pre:  xs a list
+;;   post: the number of elements of xs
+;;   rule: none (helper)
+;;   uses: none
 (define (length xs)
   (match xs ((Nil) 0) ((Cons h t) (+ 1 (length t)))))
 
+;; CONTRACT  member?
+;;   pre:  xs a list; x and the elements of xs contain no closure
+;;   post: (True) iff some element of xs is equal to x
+;;   rule: none (helper)
+;;   uses: none
 (define (member? x xs)
   (match xs
     ((Nil) (False))
     ((Cons h t) (or (equal x h) (member? x t)))))
 
+;; CONTRACT  adjoin
+;;   pre:  as member?
+;;   post: xs if x is in xs, else (Cons x xs); so no duplicate is added
+;;   rule: none (helper)
+;;   uses: member?
 (define (adjoin x xs) (if (member? x xs) xs (Cons x xs)))
 
 ; The value paired with key k in a list of (MkPair key value).
+;; CONTRACT  lookup
+;;   pre:  alist a list of (MkPair key value)
+;;   post: (Some v) for the first pair (MkPair k v) of alist, else (None)
+;;   rule: none (helper)
+;;   uses: none
 (define (lookup k alist)
   (match alist
     ((Nil) (None))
@@ -59,6 +96,11 @@
 ; Syntactic operations
 
 ; Replace parameters by levels.  subst is a list of (MkPair name level).
+;; CONTRACT  level-instantiate
+;;   pre:  subst a list of (MkPair name level)
+;;   post: l with every parameter p in subst replaced by subst(p); so [l[subst]]V = [l]V' with V'(p) = [subst(p)]V
+;;   rule: SPEC §3 (level substitution, O-LVL-2)
+;;   uses: lookup
 (define (level-instantiate l subst)
   (match l
     ((Zero) l)
@@ -68,6 +110,11 @@
     ((Param n) (match (lookup n subst) ((None) l) ((Some v) v)))))
 
 ; The parameter names in l (no duplicates), added to acc.
+;; CONTRACT  level-params-of
+;;   pre:  acc a list of names with no duplicates
+;;   post: acc plus the parameter names of l, with no duplicates
+;;   rule: SPEC §3.2 (params(l), for well-scopedness)
+;;   uses: adjoin
 (define (level-params-of l acc)
   (match l
     ((Zero) acc)
@@ -82,6 +129,11 @@
 ; For a level whose parameters all occur under Succ: True if [l] = 0 for
 ; every valuation, False if [l] >= 1 for every valuation.  A bare parameter
 ; here is a kernel bug, so it aborts with an internal tag.
+;; CONTRACT  definitely-zero?
+;;   pre:  every parameter of l occurs under Succ (after step 1)
+;;   post: (True) iff [l]V = 0 for every V; (False) iff [l]V ≥ 1 for every V (lemma L-ZERO)
+;;   rule: SPEC §3.3 L-ZERO
+;;   uses: none
 (define (definitely-zero? l)
   (match l
     ((Zero) (True))
@@ -91,6 +143,11 @@
     ((Param n) (abort (MatchFailure) l))))
 
 ; The parameters that occur in the right argument of some IMax in l.
+;; CONTRACT  imax-rhs-params
+;;   pre:  acc a list of names with no duplicates
+;;   post: acc plus the parameters that occur in the right argument of some IMax in l
+;;   rule: SPEC §3.3 step 1
+;;   uses: level-params-of
 (define (imax-rhs-params l acc)
   (match l
     ((Zero) acc)
@@ -99,15 +156,30 @@
     ((IMax a b) (imax-rhs-params a (level-params-of b acc)))
     ((Param n) acc)))
 
+;; CONTRACT  shift-offsets
+;;   pre:  os a list of (MkPair p m)
+;;   post: os with k added to every offset m
+;;   rule: SPEC §3.3 step 2 (succ adds 1 to every entry)
+;;   uses: none
 (define (shift-offsets os k)
   (match os
     ((Nil) (Nil))
     ((Cons e rest) (match e ((MkPair p m) (Cons (MkPair p (+ m k)) (shift-offsets rest k)))))))
 
+;; CONTRACT  nf-shift
+;;   pre:  nf = (MkNF c os) denotes max(c, pi+mi)
+;;   post: the normal form of max(c, pi+mi) + k
+;;   rule: SPEC §3.3 step 2
+;;   uses: shift-offsets
 (define (nf-shift nf k)
   (match nf ((MkNF c os) (MkNF (+ c k) (shift-offsets os k)))))
 
 ; Add the entry (MkPair p k) to offsets: keep the larger offset for p.
+;; CONTRACT  insert-offset
+;;   pre:  os has at most one entry per parameter
+;;   post: os with the entry (MkPair p k) merged in: the larger offset for p is kept
+;;   rule: SPEC §3.3 step 2 (max is pointwise)
+;;   uses: int-max
 (define (insert-offset p k os)
   (match os
     ((Nil) (list (MkPair p k)))
@@ -117,17 +189,32 @@
                          (Cons (MkPair q (int-max m k)) rest)
                          (Cons e (insert-offset p k rest))))))))
 
+;; CONTRACT  merge-offsets
+;;   pre:  os, acc have at most one entry per parameter
+;;   post: acc with every entry of os merged in
+;;   rule: SPEC §3.3 step 2
+;;   uses: insert-offset
 (define (merge-offsets os acc)
   (match os
     ((Nil) acc)
     ((Cons e rest) (match e ((MkPair p k) (merge-offsets rest (insert-offset p k acc)))))))
 
+;; CONTRACT  nf-max
+;;   pre:  a, b normal forms
+;;   post: the normal form of max(a, b)
+;;   rule: SPEC §3.3 step 2
+;;   uses: int-max, merge-offsets
 (define (nf-max a b)
   (match a
     ((MkNF c1 os1) (match b ((MkNF c2 os2) (MkNF (int-max c1 c2) (merge-offsets os2 os1)))))))
 
 ; Normal form of l.  Every parameter of an IMax right argument must already
 ; be substituted away (step 1).
+;; CONTRACT  normal-form
+;;   pre:  every IMax right argument of l is definitely zero or definitely positive (after step 1)
+;;   post: (MkNF c os) with [l]V = max(c, pi+mi) for every V
+;;   rule: SPEC §3.3 step 2
+;;   uses: nf-shift, nf-max, definitely-zero?
 (define (normal-form l)
   (match l
     ((Zero) (MkNF 0 (Nil)))
@@ -138,12 +225,22 @@
                     (nf-max (normal-form a) (normal-form b))))
     ((Param n) (MkNF 0 (list (MkPair n 0))))))
 
+;; CONTRACT  max-offset
+;;   pre:  os a list of (MkPair p m)
+;;   post: the maximum of acc and every offset m in os
+;;   rule: SPEC §3.3 step 3 (a)
+;;   uses: int-max
 (define (max-offset os acc)
   (match os
     ((Nil) acc)
     ((Cons e rest) (match e ((MkPair p m) (max-offset rest (int-max acc m)))))))
 
 ; Condition (b): every pi+ki of os is covered by some qj+mj of qs.
+;; CONTRACT  covered?
+;;   pre:  os, qs offset lists
+;;   post: (True) iff for each pi+ki in os there is pi+mj in qs with mj ≥ ki
+;;   rule: SPEC §3.3 step 3 (b)
+;;   uses: lookup, int<=
 (define (covered? os qs)
   (match os
     ((Nil) (True))
@@ -152,14 +249,29 @@
        ((MkPair p k) (and (match (lookup p qs) ((None) (False)) ((Some m) (int<= k m)))
                           (covered? rest qs)))))))
 
+;; CONTRACT  nf<=
+;;   pre:  a, b normal forms
+;;   post: (True) iff [a]V ≤ [b]V for every V
+;;   rule: SPEC §3.3 step 3 (proof sketch there)
+;;   uses: max-offset, covered?, int<=
 (define (nf<= a b)
   (match a
     ((MkNF c os) (match b ((MkNF d qs) (and (int<= c (max-offset qs d)) (covered? os qs)))))))
 
 ; Maximum number of parameters to case-split on.  Above it the procedure
 ; aborts with (Unsupported) (verdict UNKNOWN), never a guess.
+;; CONTRACT  level-split-limit
+;;   pre:  none
+;;   post: the maximum number of case-split parameters
+;;   rule: SPEC §3.3 (resource bound)
+;;   uses: none
 (define (level-split-limit) 16)
 
+;; CONTRACT  level-split
+;;   pre:  ps contains every parameter of an IMax right argument of a or b that is not split yet
+;;   post: (True) iff [a]V ≤ [b]V for every V
+;;   rule: SPEC §3.3 step 1 (case split)
+;;   uses: nf<=, normal-form, level-instantiate
 (define (level-split ps a b)
   (match ps
     ((Nil) (nf<= (normal-form a) (normal-form b)))
@@ -170,6 +282,11 @@
             (level-split rest (level-instantiate a succ) (level-instantiate b succ)))))))
 
 ; Decide [a] <= [b] for every valuation.
+;; CONTRACT  level<=
+;;   pre:  a, b levels
+;;   post: (True) iff a ≤ b (SPEC §3.2); aborts (Unsupported) above the split limit
+;;   rule: SPEC §3.2, §3.3 (O-LVL-1)
+;;   uses: imax-rhs-params, level-split, level-split-limit, length
 (define (level<= a b)
   (let ps (imax-rhs-params b (imax-rhs-params a (Nil)))
     (if (< (level-split-limit) (length ps))
@@ -177,5 +294,10 @@
         (level-split ps a b))))
 
 ; Decide [a] = [b] for every valuation.
+;; CONTRACT  level-equiv
+;;   pre:  a, b levels
+;;   post: (True) iff a == b (SPEC §3.2)
+;;   rule: SPEC §3.2 (O-LVL-1)
+;;   uses: level<=
 (define (level-equiv a b)
   (or (equal a b) (and (level<= a b) (level<= b a))))
