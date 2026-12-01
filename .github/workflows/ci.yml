@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install SBCL, ripgrep, fd
         run: |
           sudo apt-get update
@@ -24,7 +24,8 @@ jobs:
       - name: Executable exit codes
         run: |
           make exe
-          expect() { want=$1; shift; ./build/lean4lisp "$@" </dev/null >/dev/null 2>&1; got=$?;
+          # Steps run under bash -e: capture the exit code without aborting the step.
+          expect() { want=$1; shift; got=0; ./build/lean4lisp "$@" </dev/null >/dev/null 2>&1 || got=$?;
                      echo "lean4lisp $* -> $got (want $want)"; test "$got" -eq "$want"; }
           expect 0 check examples/accept-basics.l4l
           expect 1 check examples/reject-mismatch.l4l
@@ -47,7 +48,7 @@ jobs:
   mutants:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install SBCL, ripgrep, fd
         run: |
           sudo apt-get update
@@ -59,7 +60,12 @@ jobs:
   nix:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: cachix/install-nix-action@v27
       - name: Nix flake check (runs the test suite)
         run: nix flake check -L
+      - name: Upload flake.lock (commit it if the repository has none)
+        uses: actions/upload-artifact@v4
+        with:
+          name: flake-lock
+          path: flake.lock
