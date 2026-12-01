@@ -249,3 +249,30 @@
     (with-checking-context (env (list (name-from-string "v")))
       (check (eq t (defeq-p (ex "(const idT (max v v))") (ex "(const idT v)"))))
       (check (not (defeq-p (ex "(const idT (succ v))") (ex "(const idT v)")))))))
+
+(deftest depth-and-rule-stack-restored-after-unwind ()
+  ;; ADR-021: WITH-DEPTH and WITH-RULE restore *DEPTH* and *CURRENT-RULES*
+  ;; with UNWIND-PROTECT; after a rejection or exhaustion both are as before.
+  (let ((env (church-env)))
+    (with-checking-context (env (quote ()))
+      (check (eq :exhausted (handler-case (let ((*fuel* 20)) (defeq-p (ex "(add two two)") (ex "(add two (add two two))")))
+                              (resource-exhausted () :exhausted))))
+      (check (zerop lean4lisp.kernel::*depth*))
+      (check (null *current-rules*))
+      (check (eq :rejected (handler-case (infer-type (ex "(two two)")) (kernel-rejection () :rejected))))
+      (check (zerop lean4lisp.kernel::*depth*))
+      (check (null *current-rules*)))))
+
+(deftest heap-limit-gives-resource-exhausted ()
+  ;; ADR-021: when the after-GC hook finds the live heap above *HEAP-LIMIT*,
+  ;; the next tick signals RESOURCE-EXHAUSTED (UNKNOWN, not a crash), and
+  ;; clears the flag.
+  (let ((env (church-env)))
+    (with-checking-context (env (quote ()))
+      (let ((*heap-limit* (list 1 1)) (*heap-ceiling* 1) (lean4lisp.kernel::*heap-exceeded* nil))
+        (note-heap-after-gc)
+        (check lean4lisp.kernel::*heap-exceeded*)
+        (check (eq :exhausted
+                   (handler-case (defeq-p (ex "(add two two)") (ex "(add two (add two two))"))
+                     (resource-exhausted (c) (and (search "heap" (princ-to-string c)) :exhausted)))))
+        (check (null lean4lisp.kernel::*heap-exceeded*))))))

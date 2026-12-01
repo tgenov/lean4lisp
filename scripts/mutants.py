@@ -101,6 +101,12 @@ MUTANTS = [
     ("expr-hash-uses-binder-name", "src/kernel/expr.lisp",
      "(hash (%mix 6 (expr-hash type) (expr-hash body)))",
      "(hash (%mix 6 (expr-hash type) (expr-hash body) (sxhash (princ-to-string name))))"),
+    # --- Resource control without dynamic bindings (ADR-021) ---
+    ("depth-not-restored", "src/kernel/reduce.lisp",
+     "       (unwind-protect (progn ,@body)\n         (setf *depth* ,saved)))))",
+     "       (progn ,@body))))"),
+    ("depth-limit-off-by-many", "src/kernel/reduce.lisp",
+     "(when (>= ,saved *max-depth*)", "(when (>= ,saved (* 1000 *max-depth*))"),
     # --- Milestone 2: DAG memoisation keys (ADR-010) ---
     ("lift-memo-ignores-cutoff", "src/kernel/expr.lisp",
      "(t (%memo (memo e c) (walk-node e c)))", "(t (%memo (memo e 0) (walk-node e c)))"),

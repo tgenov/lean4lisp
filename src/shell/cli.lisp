@@ -207,6 +207,12 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
   "Control stack size for the checking thread.  This is reserved address
 space, not committed memory.")
 
+(defparameter *stack-bytes-per-depth* 4096
+  "Control stack bytes reserved for one level of *MAX-DEPTH*.  Measured
+(2026-12-01, arena perf/gf3-matrix-product): about 600 bytes for each level
+of the deepest kernel recursion (whnf-core, iota, proj, whnf).  The margin
+covers the term walkers that run between two levels (ADR-021).")
+
 (defun call-with-large-stack (fn &optional (bytes *checker-stack-bytes*))
   "Call FN in a new thread whose control stack has BYTES bytes, and return
 its value.  SBCL has no public API for this; we set the runtime variable
@@ -218,7 +224,12 @@ kernel depth limit (SOUNDNESS.md R-RES-1) still applies."
                        t)
               (serious-condition () nil))))
     (if ok
-        (sb-thread:join-thread (sb-thread:make-thread fn :name "lean4lisp checker"))
+        ;; The depth limit follows the stack: BYTES / *STACK-BYTES-PER-DEPTH*
+        ;; (262144 levels for 1 GiB), never less than the kernel default.
+        (let ((depth (max *max-depth* (floor bytes *stack-bytes-per-depth*))))
+          (sb-thread:join-thread
+           (sb-thread:make-thread (lambda () (let ((*max-depth* depth)) (funcall fn)))
+                                  :name "lean4lisp checker")))
         (funcall fn))))
 
 (defun %tune-gc ()
@@ -228,7 +239,14 @@ and with SBCL's default nursery (about 50 MB) most of the time went to
 garbage collection (Init.Data.Nat.Gcd: 10 s of GC in 15 s).  This changes
 only when the collector runs, never a result."
   (setf (sb-ext:bytes-consed-between-gcs)
-        (min (* 1024 1024 1024) (floor (sb-ext:dynamic-space-size) 8))))
+        (min (* 1024 1024 1024) (floor (sb-ext:dynamic-space-size) 8)))
+  ;; A declaration that raises the live heap by more than 1/4 of the heap,
+  ;; or above 1/2 of it, gets UNKNOWN (resource), not a fatal heap
+  ;; exhaustion.  The copying collector needs free space of the size of the
+  ;; generation that it collects, so the cap is well below the heap size.
+  (setf *heap-limit* (list (floor (sb-ext:dynamic-space-size) 4)
+                           (floor (sb-ext:dynamic-space-size) 2)))
+  (pushnew 'note-heap-after-gc sb-ext:*after-gc-hooks*))
 
 (defun %run-checker-in-this-process ()
   "Run MAIN with the debugger disabled.  Return an exit code; any condition

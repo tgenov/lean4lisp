@@ -55,9 +55,16 @@
     (cl:sort rules #'string< :key (lambda (r) (symbol-name (rule-info-name r))))))
 
 (defmacro with-rule ((name) &body body)
-  "Run BODY with NAME on the diagnostic rule stack."
-  `(let ((*current-rules* (cons ',name *current-rules*)))
-     ,@body))
+  "Run BODY with NAME on the diagnostic rule stack.  [PERF] The stack is
+pushed and popped with UNWIND-PROTECT, not bound with LET: a dynamic binding
+uses SBCL's binding stack (1 MiB for each thread), which deep checks would
+exhaust long before the 1 GiB control stack (ADR-021).  The value seen by
+BODY, and the value after any exit, are those of the LET form."
+  (let ((saved (gensym "SAVED")))
+    `(let ((,saved *current-rules*))
+       (setf *current-rules* (cons ',name ,saved))
+       (unwind-protect (progn ,@body)
+         (setf *current-rules* ,saved)))))
 
 (defmacro defrule-doc (name &key kind judgment spec doc)
   "Register a rule that is implemented by ordinary code (reduction and

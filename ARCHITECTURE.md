@@ -253,7 +253,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Context:** Lean's conversion is undecidable (the Abel–Coquand counterexample) [MATH]. Deep terms can exhaust the Lisp stack. In SBCL, control stack exhaustion is sometimes fatal rather than a catchable condition. We observed this in development.
 - **Decision:**
   - **Fuel.** Every `whnf-core`, `defeq-p`, `infer-type` and unfold step decrements `*fuel*` (default 10^7 per declaration). Exhaustion signals RESOURCE-EXHAUSTED, which gives UNKNOWN. Fuel never produces "not equal".
-  - **Depth limit.** `*max-depth*` (20000) bounds the nesting of `infer-type`, `whnf-core` and `defeq-p`.
+  - **Depth limit.** `*max-depth*` (kernel default 20000; the shell sets stack size / 4096, ADR-021) bounds the nesting of `infer-type`, `whnf`, `whnf-core` and `defeq-p`.
   - **Level split limit.** `*level-split-limit*` (16).
   - **Large stack.** The shell runs checking in a thread with a 1 GiB control stack. It sets SBCL's `thread_control_stack_size` runtime variable, an internal interface; if that fails it falls back to the current thread.
   - **Iteration.** Traversals that do not need recursion, such as `%fold-expr`, are iterative.
@@ -417,7 +417,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Status:** Accepted (2026-12-01). [PERF] Strategy only.
 - **Context:** Arena `perf/discarded-argument` exhausted 10^7 fuel: the same subterms were reduced again and again (the reference kernel caches `whnf` and `whnf_core`), the conversion cache kept one alist for each left term and the alist grew to thousands of entries (`%assoc-eq` 50 % of the time), and `expr-equal` walked long numerals that differ only at the end.
 - **Decision:**
-  1. **Reduction cache.** `whnf-core` and `whnf` store their results in `*whnf-cache*`, two EQ tables for each declaration (bound by `with-checking-context`, renewed by `%stage`, ignored under another Δ). Sorts, binders, constants, literals and fvars without a value are not stored.
+  1. **Reduction cache.** `whnf-core` and `whnf` store their results in `*whnf-cache*`, two EQ tables for each declaration (bound by `with-checking-context`, renewed by `%stage`, ignored under another Δ). Sorts, binders, constants, literals and fvars without a value are not stored. A table with more than 200000 entries is emptied before the next store (it keeps every reduced term alive; Init in mode `validated` exhausted the heap without the cap).
   2. **Two-level conversion cache.** The entry of a left term in `*defeq-cache*` is an alist, and an EQ hash table after 16 entries. The key and the stored values are unchanged (R-CACHE-1).
   3. **Structural hash (invariant E-2).** Each expression node has a hash slot, computed at construction from the hashes of its children (names: SXHASH of the components). It ignores binder names, binder info and levels. `expr-equal` answers NIL at once when the hashes differ.
 - **Soundness argument:**
@@ -425,6 +425,17 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   2. The same map from (a, b) to a result, in another data structure.
   3. E-2 holds by construction: two EXPR-EQUAL terms have the same node kinds, the same indices, fvar ids, constant names and literals, and recursively equal children, and the hash reads only these. `expr-equal` uses the hash only to answer NIL. A NIL from `expr-equal` can only make a rule fail, never give T. If E-2 were false, the result would be a false REJECTED or UNKNOWN, never a false ACCEPTED.
 - **Tests:** `prop-whnf-cache-transparency`, `prop-expr-hash-consistent`, the existing `prop-alpha-renaming-invariance` and DAG tests. Mutants: `whnf-cache-wrong-entry`, `expr-hash-uses-binder-name`, `cache-key-ignores-second-term` (moved to the two-level entry). Equivalent: `whnf-cache-ignores-level-params`. `--no-whnf-cache` switches the reduction cache off for comparison on real input.
+
+### ADR-021 Resource limits sized to the machine: depth from the stack, a heap guard, no dynamic bindings per level
+
+- **Status:** Accepted (2026-12-01). Resource control only (ADR-008).
+- **Context:** With `*max-depth*` 20000 the deep arena tests (`perf/gf3-matrix-product`, `bugs/nat-shift-huge`) stopped at the depth limit. A larger limit crashed in SBCL's binding stack (1 MiB for each thread), because `with-depth` and `with-rule` bound `*depth*` and `*current-rules*` with LET at each level. Measured on gf3: about 600 bytes of control stack for each depth level. A deep evaluation can also fill the heap; a heap exhaustion inside the collector is fatal (R-RES-2: exit 3, "error" for the arena).
+- **Decision:**
+  - `with-depth` and `with-rule` set and restore their variable with UNWIND-PROTECT (no binding stack). `whnf` now counts as one depth level, like `whnf-core`.
+  - The shell sets `*max-depth*` in the checking thread to the stack size / 4096 bytes (262144 for the 1 GiB stack), never below the kernel default 20000.
+  - `*heap-limit*`: every 4096 fuel ticks, if the dynamic space in use is above the limit, the kernel runs a full collection; if it is still above, it signals RESOURCE-EXHAUSTED. The shell sets the limit to 2/5 of the dynamic space (the copying collector needs free space).
+- **Soundness argument:** the value of each variable inside and after the form is the same as with LET (single checking thread; every exit runs the cleanup). The limits only move a verdict to UNKNOWN (ADR-008). Exhaustion unwinds before every cache store (R-CACHE-1..3).
+- **Tests:** `depth-and-rule-stack-restored-after-unwind`, `heap-limit-gives-resource-exhausted`, the existing `verdict-deep-term-is-unknown`. Mutants: `depth-not-restored`, `depth-limit-off-by-many`.
 
 ## 4. Mathematical semantics versus evaluation strategy
 

@@ -71,28 +71,70 @@ comparison (lean4lisp check --no-hints).")
           (*whnf-cache* (and *use-whnf-cache*
                              (list *level-params* (make-hash-table :test 'eq)
                                    (make-hash-table :test 'eq)))))
+     (%start-heap-budget)
      ,@body))
 
 (defvar *max-depth* 20000
-  "Maximum nesting of INFER-TYPE, WHNF-CORE and DEFEQ-P calls.  Exceeding it
+  "Maximum nesting of INFER-TYPE, WHNF, WHNF-CORE and DEFEQ-P calls.  The shell
+raises it to the size of the checking thread's stack (ADR-021).  Exceeding it
 signals RESOURCE-EXHAUSTED (verdict UNKNOWN) before the Lisp control stack
 can overflow (SOUNDNESS.md R-RES-1).")
 
 (defvar *depth* 0)
 
 (defmacro with-depth (&body body)
-  "Run BODY one nesting level deeper; signal RESOURCE-EXHAUSTED at the limit."
-  `(let ((*depth* (1+ *depth*)))
-     (when (> *depth* *max-depth*)
-       (error 'resource-exhausted :rule (first *current-rules*)
-                                  :message "recursion depth limit reached"))
-     ,@body))
+  "Run BODY one nesting level deeper; signal RESOURCE-EXHAUSTED at the limit.
+[PERF] *DEPTH* is incremented and restored with UNWIND-PROTECT, not bound
+with LET, so deep checks do not exhaust SBCL's binding stack (ADR-021)."
+  (let ((saved (gensym "SAVED")))
+    `(let ((,saved *depth*))
+       (when (>= ,saved *max-depth*)
+         (error 'resource-exhausted :rule (first *current-rules*)
+                                    :message "recursion depth limit reached"))
+       (setf *depth* (1+ ,saved))
+       (unwind-protect (progn ,@body)
+         (setf *depth* ,saved)))))
+
+(defvar *heap-limit* nil
+  "NIL, or a list (GROWTH CAP) of byte counts.  A declaration may raise the
+live heap by GROWTH over its value at the start of the check, and never above
+CAP.  The shell installs NOTE-HEAP-AFTER-GC as a hook that runs after each
+garbage collection; when the live heap is above the ceiling, the hook sets
+*HEAP-EXCEEDED*, and the next fuel tick signals RESOURCE-EXHAUSTED (UNKNOWN)
+before a fatal heap exhaustion (SOUNDNESS.md R-RES-2, ADR-021).  The kernel
+default is NIL (no limit).")
+
+(defvar *heap-live* nil "The dynamic space in use after the last collection.")
+(defvar *heap-ceiling* nil "The heap ceiling of the current declaration.")
+(defvar *heap-exceeded* nil
+  "Set by NOTE-HEAP-AFTER-GC.  TICK clears it when it signals.")
+
+(defun note-heap-after-gc ()
+  "For SB-EXT:*AFTER-GC-HOOKS* (it may run in another thread, so it reads and
+sets only global values): record the live heap and compare it with the
+ceiling."
+  (let ((used (sb-kernel:dynamic-usage)))
+    (setf *heap-live* used)
+    (when (and *heap-ceiling* (> used *heap-ceiling*))
+      (setf *heap-exceeded* t))))
+
+(defun %start-heap-budget ()
+  "Called when a check starts (WITH-CHECKING-CONTEXT)."
+  (when *heap-limit*
+    (destructuring-bind (growth cap) *heap-limit*
+      (setf *heap-exceeded* nil
+            *heap-ceiling* (min cap (+ (or *heap-live* 0) growth))))))
 
 (declaim (inline tick))
 (defun tick ()
-  (when (<= (decf *fuel*) 0)
-    (error 'resource-exhausted :rule (first *current-rules*)
-                               :message "reduction fuel exhausted")))
+  (let ((f (decf *fuel*)))
+    (when (<= f 0)
+      (error 'resource-exhausted :rule (first *current-rules*)
+                                 :message "reduction fuel exhausted"))
+    (when *heap-exceeded*
+      (setf *heap-exceeded* nil)
+      (error 'resource-exhausted :rule (first *current-rules*)
+                                 :message "heap limit reached"))))
 
 (defrule-doc beta :kind :reduction
   :judgment "(λx:A. b) a  ~>  b[a/x]" :spec "SPEC §5.1 R-BETA")
@@ -301,6 +343,9 @@ application is first put in whnf-core (a nested call)."
     (fvar (and (fvar-value e) (with-rule (zeta-fvar) (fvar-value e))))
     (t nil)))
 
+(defconstant +reduction-cache-cap+ 200000
+  "Largest number of entries in one table of the reduction cache.")
+
 (defmacro %with-reduction-cache ((accessor e) &body body)
   "Return the stored result for E in the table (ACCESSOR *WHNF-CACHE*), or
 evaluate BODY and store its value.  [PERF] (ARCHITECTURE.md ADR-020,
@@ -318,7 +363,13 @@ not change during a check.  Only a normal return is stored."
              (multiple-value-bind (,val ,hit) (gethash ,e ,table)
                (if ,hit
                    ,val
-                   (setf (gethash ,e ,table) (progn ,@body)))))
+                   (let ((,val (progn ,@body)))
+                     ;; [PERF] A table that grows past the cap is emptied: it
+                     ;; holds every reduced term alive.  Forgetting entries
+                     ;; cannot change a result.
+                     (when (> (hash-table-count ,table) +reduction-cache-cap+)
+                       (clrhash ,table))
+                     (setf (gethash ,e ,table) ,val)))))
            (progn ,@body)))))
 
 (defun whnf-core (e)
@@ -371,7 +422,7 @@ literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta).
 [PERF] The result is stored in the reduction cache (%WITH-REDUCTION-CACHE)."
   (typecase e
     ((or sort pi lam nat-lit str-lit bvar) e)
-    (t (%with-reduction-cache (third e) (%whnf e)))))
+    (t (%with-reduction-cache (third e) (with-depth (%whnf e))))))
 
 (defun %whnf (e)
   (loop
