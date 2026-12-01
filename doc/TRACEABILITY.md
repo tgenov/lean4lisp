@@ -75,7 +75,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `ind-fresh` | SPEC §7.7 I-FRESH | names(I_j), names(c), I_j.rec ∉ dom(E), pairwise distinct | `src/kernel/inductive.lisp` |
 | `ind-k` | SPEC §7.7 I-K | k ⟺ ℓ == 0, one type, one ctor, zero fields | `src/kernel/inductive.lisp` |
 | `ind-mutual` | SPEC §7.7 I-MUTUAL | P_j ≡ P_1 (same parameter fvars),  ℓ_j == ℓ_1 | `src/kernel/inductive.lisp` |
-| `ind-nested` | SPEC §7.7 I-NESTED | a field J As (J an existing inductive, some I_j in As) is a nested occurrence: UNSUPPORTED | `src/kernel/inductive.lisp` |
+| `ind-nested` | SPEC §7.7 I-NESTED | a field J.{ls} As idx (J an existing inductive, some I_j in the parameter arguments As, As closed) becomes aux ps idx; the translated mutual block is checked; its recursors are translated back (I_1.rec_k) | `src/kernel/inductive.lisp` |
 | `ind-pos` | SPEC §7.7 I-POS | pos(F): whnf F has no occurrence, or is Π y:D. E with no occurrence in D and pos(E), or is I_j.{us} ps idx with no occurrence in idx | `src/kernel/inductive.lisp` |
 | `ind-rec` | SPEC §7.7 I-REC | I_j.rec.{[u,] us} : Π ps motives minors (is : X_j) (t : I_j ps is), motive_j is t;  rules: c ↦ λ ps motives minors bs, minor_c bs ihs | `src/kernel/inductive.lisp` |
 | `ind-result` | SPEC §7.7 I-RESULT | R = I_k.{us} ps idx  (syntactic),  no I_j occurs in idx | `src/kernel/inductive.lisp` |

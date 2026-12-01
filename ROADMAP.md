@@ -11,7 +11,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M0 Specification and architecture | Done (2026-11-30). Documents are kept up to date as work proceeds. |
 | M1 Minimal dependent type theory | Done (2026-11-30). |
 | M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (recorded only), conversion cache, DAG-aware walkers, Nat and String literals with validated or reported acceleration (M2-LIT, `src/kernel/literal.lisp`). To do: mdata, dependent generator. |
-| M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Open: nested inductives (stage 5, UNKNOWN until then). |
+| M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Stage 5 done: nested inductives through the auxiliary mutual translation (`src/kernel/nested.lisp`, SPEC §7.7.1, [ASSUMPTION]). The arena `init-prelude` and the full `Init.Core` export are accepted. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
 | KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. To do: the export reader in KC, literals, M3 in KC, proofs of the contracts. |
@@ -119,7 +119,7 @@ Status, per stage (design: `doc/design/inductive.md`; arena numbers: `doc/resear
 | 2 | R-IOTA, R-IOTA-K, Q-3 revisit (theorems unfold) | Done 2026-12-01 |
 | 3 | T-PROJ, R-PROJ, C-PROJ, structure eta (C-ETA-STRUCT, R-IOTA-ETA), unit eta (C-UNIT) | Done 2026-12-01 |
 | 4 | Quotients (Q-INIT, R-QUOT) | Done 2026-12-01 |
-| 5 | Nested inductives | To do (UNKNOWN until then) |
+| 5 | Nested inductives (I-NESTED): translation to a mutual block, check, translation back; `I_1.rec_k`; R-IOTA with the constructor's parameter count | Done 2026-12-01 |
 
 Deliverables:
 
@@ -138,7 +138,7 @@ Exit criteria:
 
 Risks:
 
-- Nested inductives have no published soundness proof (Lean4Lean). Mitigation: a written argument in SOUNDNESS.md, plus differential tests.
+- Nested inductives have no published soundness proof (Lean4Lean). Mitigation: a written argument (SPECIFICATION.md §7.7.1, [ASSUMPTION], SOUNDNESS.md R-META), checks after the translation back (R-NEST-1, R-NEST-2), and syntactic comparison with Lean's recursors (fixture `lean-nested.ndjson`).
 - Recursor generation is the largest TCB addition. Mitigation: template notation (ARCHITECTURE §5.3).
 
 ## M4 Interoperability

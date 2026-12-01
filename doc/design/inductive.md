@@ -48,7 +48,7 @@ Constructor c of I_k with type C:
      - If `occ(w)` is false: OK.
      - If w is `Π (y : D), E`: require `occ(D)` false, then `pos(E[y])`.
      - If w is `I_j a_1 … a_q`: the first p arguments must be *syntactically* the parameter fvars (expr-equal), and no index argument may contain an occurrence.
-     - Otherwise: if the head is an existing inductive J and some block type occurs in the arguments, this is a **nested occurrence** (§9). Else REJECT (non-positive occurrence).
+     - Otherwise: REJECT (non-positive occurrence). Nested occurrences were translated before the checks (§9); an untranslated one in a parameter argument of an existing inductive gives UNSUPPORTED (§9.2).
 4. **I-RESULT.** The telescope body is `I_k params idx`. The head must be the constant I_k with exactly the level-param list `us` (as `param` levels). The params must be exactly the parameter fvars. No index may contain an occurrence of any block type.
 
 Derived data per constructor: `cidx` (position within I_k's list), `numFields = n`, and which fields are recursive. A field is recursive when the result of its whnf telescope is some `I_j …`.
@@ -127,7 +127,7 @@ Checks:
 - Per type: `numParams = p`, `numIndices`, `isRec`, `isReflexive`, `numNested`, and the `ctors` list equal the derived values.
 - Per ctor: `induct`, `cidx`, `numParams`, `numFields`, and the type (the input, so nothing to compare).
 - Per rec:
-  - the name is `I_j.rec`, and there is exactly one rec per block type (plus nested auxiliaries, §9);
+  - the name is `I_j.rec`, and there is exactly one rec per block type, plus one `I_1.rec_k` per auxiliary type of a nested block (§9);
   - `levelParams` as above;
   - `numParams`, `numIndices`, `numMotives`, `numMinors` and `k` are equal;
   - `type ≡ generated type` (defeq; syntactic equality is expected and should be tried first);
@@ -189,10 +189,64 @@ Try both directions.
 
 ## 9. Nested inductives (I-NESTED)
 
-A field such as `List I` is a nested occurrence. Lean translates the block into a mutual block with auxiliary types (`List I` becomes `I.aux_1` with List's constructors instantiated) and checks that block. It then translates the generated recursors back: auxiliary types become `J As`, and auxiliary constructors become J's constructors. The extra recursors are named `I.rec_1`, … (`numNested` counts them).
+Status: implemented 2026-12-01 in `src/kernel/nested.lisp` (second delivery). Rules: SPECIFICATION.md §7.7.1. The correctness argument is an [ASSUMPTION] outside the published metatheory (SOUNDNESS.md R-META).
 
-- First delivery: a nested occurrence gives **UNSUPPORTED** (verdict UNKNOWN).
-- Second delivery: implement the translation as a separate, documented module. Its correctness argument is the semantic equivalence of the nested and mutual forms. This is an [ASSUMPTION] outside the published metatheory (SOUNDNESS.md R-META).
+A field such as `List I` is a *nested occurrence*: a subterm `J.{ls} As idx` of a constructor type where J is an inductive of E and a block type occurs in the parameter arguments `As`. The kernel follows the reference kernel (`elim_nested_inductive`): translate, check, translate back.
+
+### 9.1 Translation
+
+1. Open the p parameters of the first type with fvars ps (syntactically). Open each constructor type with ps (its first p binders must be manifest Πs). If one of these is not possible, there is no translation; the block is checked as it is.
+2. Walk each constructor body top-down, function before argument, binder domain before body. At each subterm `J.{ls} As idx` with J an inductive of E, `|As| = nparams(J)`, and a block type (or an auxiliary type) in As:
+   - REJECT if some `As_i` has a loose bound variable (it mentions a field) [LEAN: "nested inductive datatypes parameters cannot contain local variables"], or if `|ls|` is not the level arity of J;
+   - if an auxiliary type for `J.{ls} As` (syntactic equality) exists, reuse it;
+   - else create one auxiliary type for **each** member J' of J's block, in block order: type `Π ps, T_J'[ls][As]`, constructors `aux'.s : Π ps, C[ls][As]` for each constructor C of J' (s is the last component of the name);
+   - replace the subterm by `aux.{us} ps idx`, and do not walk into it.
+3. Worklist: the constructors of the original types in block order, then those of each auxiliary type in creation order. The constructors of an auxiliary type can contain more nested occurrences (Array I → List I) and references to existing auxiliary types (List (List I)).
+4. The auxiliary names are internal and fresh (`I_1.aux_k`, with their constructors and recursors not in E). They never enter E.
+
+Facts from Lean v4.36.0 exports (fixture `test/data/export/inductive/lean-nested.ndjson`):
+
+| Block | Auxiliary types, in order | Recursors |
+|---|---|---|
+| `Tree.node : List Tree → Tree` | List Tree | Tree.rec, Tree.rec_1 |
+| `ATree.node : Array (ATree α) → ATree α` | Array (ATree α), List (ATree α) | ATree.rec, ATree.rec_1 (Array), ATree.rec_2 (List) |
+| `LL.mk : List (List LL) → LL` | List (List LL), List LL | LL.rec_1, LL.rec_2 |
+| `MT.mk : List MU → MT`, `MU.mk : Option MT → MU` | List MU, Option MT | MT.rec, MU.rec, MT.rec_1, MT.rec_2 |
+| `PT.mk : Nat → List (Prod PT PT) → PT` | List (Prod PT PT), Prod PT PT | PT.rec_1, PT.rec_2 |
+| `MJ.mk : OdL MJ → MJ` (OdL in a mutual block with EvL) | EvL MJ, OdL MJ | MJ.rec_1 (EvL), MJ.rec_2 (OdL) |
+
+- The auxiliary recursors are named after the **first** type of the block (`MT.rec_1`, also in the block of MU).
+- `numNested` = the number of auxiliary types, on every type of the block. `isRec` and `isReflexive` are those of the translated block (`RT.mk : (Nat → List RT) → RT` is reflexive).
+- The motives are `motive_1 … motive_{m+n}`: the original types, then the auxiliary types. The minors follow the same order.
+- Each recursor's `all` is the original names only.
+- The export does not sort the recursors (ATree: rec, rec_2, rec_1). I-EXPORT matches them by name.
+
+### 9.2 Check
+
+The translated block is an ordinary mutual block. §2–§5 apply to it unchanged: I-UNIV, I-POS, I-ELIM (a Prop block with a nested occurrence has more than one type, so it eliminates only into Prop), I-K (never K-like) and I-REC.
+
+I-POS: after the translation, an occurrence of a block type in a parameter argument of an inductive of E is one that only whnf exposes (for example `MyList I` with `MyList := List`). It gives UNSUPPORTED. An occurrence in an index argument of an inductive of E is not positive: REJECT.
+
+### 9.3 Translation back
+
+For each generated recursor (type, rule rhs, rule type), open the p parameter binders with fvars ps' and replace:
+
+- `aux ps' rest` by `J.{ls} As[ps := ps'] rest`;
+- `aux.s ps' rest` by `J.c.{ls} As[ps := ps'] rest`;
+- `aux.rec` by `I_1.rec_k`.
+
+The rules of `I_1.rec_k` are for J's constructors, in J's order. Its major premise type (`recursor-val-induct`) is J, so R-IOTA-ETA uses J's structure eta (Array, Prod). R-IOTA takes the field offset from the constructor's own parameter count (`List.cons` has 1 parameter, `Tree.rec_1` has 0).
+
+### 9.4 Checks after the translation back
+
+1. Each original constructor type is a type, and its parameter types are definitionally equal to the parameter types (R-NEST-1: the translation can drop an argument of As).
+2. The translation back of each translated constructor body is syntactically the original body (INVARIANT).
+3. No auxiliary name remains (INVARIANT).
+4. Self-check of the translated-back recursors (§5) in an extension of E with only the original types, the original constructors and these recursors (INVARIANT).
+5. I-FRESH for the names `I_1.rec_k`.
+6. I-EXPORT (§6) against the original block: per type `numNested` = number of auxiliary types; one recursor claim for each `I_j.rec` and each `I_1.rec_k`.
+
+E receives the original types (with the flags of the translated block), the original constructors and the translated-back recursors.
 
 ## 10. Quotients (Q-INIT, R-QUOT)
 
@@ -236,4 +290,5 @@ R-QUOT:
   - `orphan-ctor`, `orphan-rec`, `inductive-forged-all`, `inductive-split-all`, `extra-rec`;
   - `nat-rec-k-lie`, `rec-k-lie`, `nat-rec-rules`, `rec-rule-wrong-arg`, `rec-missing-ih`, `unit-rec-rule`;
   - `ctor-num-fields`, `inductive-undeclared-universe`, `large-elim-*`, `proj-*`, `quot-bad-type`.
-- **Mutants:** drop the positivity check; drop I-UNIV; set K by trusting the export; skip the K index check; skip the rhs comparison.
+- **Mutants:** drop the positivity check; drop I-UNIV; set K by trusting the export; skip the K index check; skip the rhs comparison; the `nested-*` mutants of §9.
+- **Nested (§9):** List-of-I tree, Array-of-I, nested in a mutual block, nested through two levels, nesting through a mutual J; rejections (a field in a parameter argument, an index occurrence, a negative occurrence, a wrong level count, an ill-typed parameter argument that the translation drops); the generated recursors are syntactically equal to Lean's (`lean-nested.ndjson`); arena `nested-*` and `rec-rule-proof-irrel-nested` are rejected.

@@ -221,13 +221,19 @@ reduct, or NIL if no iota step applies."
                 (setf major (%k-major rv major)))
               (unless (constructor-app-p major)
                 (setf major (%struct-eta-major rv major)))
+              ;; The fields start after the parameters of the CONSTRUCTOR.
+              ;; For the recursor of an auxiliary type of a nested block
+              ;; (I.rec_k), the constructor belongs to the nested inductive
+              ;; J, whose parameter count is not the recursor's (nested.lisp).
               (let* ((mh (get-app-fn major))
                      (margs (get-app-args major))
-                     (p (recursor-val-num-params rv))
                      (rule (and (const-p mh)
                                 (find (const-name mh) (recursor-val-rules rv)
-                                      :key #'recursor-rule-ctor :test #'eq))))
-                (when (and rule (= (length margs) (+ p (recursor-rule-nfields rule))))
+                                      :key #'recursor-rule-ctor :test #'eq)))
+                     (cinfo (and rule (env-lookup *env* (const-name mh))))
+                     (p (and cinfo (eq (constant-kind cinfo) :constructor)
+                             (constructor-val-num-params (constant-extra cinfo)))))
+                (when (and rule p (= (length margs) (+ p (recursor-rule-nfields rule))))
                   (let ((ls (const-levels h))
                         (ps (constant-level-params info)))
                     (unless (= (length ls) (length ps))
@@ -235,7 +241,8 @@ reduct, or NIL if no iota step applies."
                                  (name-to-string (const-name h)) (length ls) (length ps)))
                     (apply #'mk-app*
                            (expr-instantiate-levels (recursor-rule-rhs rule) (mapcar #'cons ps ls))
-                           (append (subseq args 0 (+ p (recursor-val-num-motives rv)
+                           (append (subseq args 0 (+ (recursor-val-num-params rv)
+                                                     (recursor-val-num-motives rv)
                                                      (recursor-val-num-minors rv)))
                                    (nthcdr p margs)
                                    (nthcdr (1+ mi) args)))))))))))))

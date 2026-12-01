@@ -256,6 +256,9 @@ make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 -
 | V-6: a safe declaration that uses an unsafe or partial constant is rejected | 0 | 102 | 79 | 0 | 53 | 0 | 0 |
 | M2-LIT, `--nat-extension validated` (default) | 0 | 118 | 86 | 0 | 25 | 0 | 5 |
 | M2-LIT, `--nat-extension assume` | 0 | 119 | 87 | 0 | 25 | 0 | 3 |
+| M3 stage 5: nested inductives (I-NESTED), `-j 3` on a loaded machine | 0 | 119 | 90 | 0 | 12 | 0 | 13 |
+| M3 stage 5, the 13 timeouts again with `-j 1` | 0 | 119 | 90 | 0 | 20 | 0 | 5 |
+| M3 stage 5, executable rebuilt, `-j 3`, machine less loaded | 0 | 119 | 90 | 0 | 20 | 0 | 5 |
 
 Notes on stage 1:
 
@@ -293,6 +296,42 @@ Notes on M2-LIT (literals; doc/design/literals.md, doc/research/literals-v4.36.m
 - `validated` differs from `assume` on `bugs/nat-log2-not-native` (accept in both), `bugs/nat-shift-huge` (declined: `Nat.shiftRight` is not validated and unfolds on 2^64), `bugs/str-lit-utf8-bad` (timeout: refuting it computes UTF-8 encodings through `Nat.div` and `Nat.mod`, which unfold), and more perf timeouts. That is the expected cost of never trusting an unvalidated operation.
 - On the v4.36 preludes of the corpus (`init-prelude`, `perf/short-circuit-and`, `perf/gf3-matrix-product`, `bugs/nat-shift-huge`), NATOP-VALID validates add, sub, mul, pow, shiftLeft, beq and ble; div, mod, gcd, land, lor, xor and shiftRight stay unvalidated.
 - `perf/app-lam` crashed with a fatal heap exhaustion in GC under the old 1 GiB heap (exit 1, a wrong reject; SOUNDNESS.md R-RES-2). With 4 GiB it is UNKNOWN (fuel).
+
+Notes on M3 stage 5 (nested inductives; SPECIFICATION.md §7.7.1, `src/kernel/nested.lisp`):
+
+- No nested-inductive decline remains. `init-prelude` is accepted (1840 declarations).
+- The 5 nested `bad/` tests are rejected: `nested-name-capture` (the claimed rhs mentions `_nested.Cov_1.rec`, which is not a constant: INFER-CONST), `nested-rec-hijack` (`Tree.rec_1` is already declared: I-FRESH), `nested-rec-rule-nfields` (I-EXPORT), `nested-unused-param` (the original constructor type is ill-typed; the translation drops the bad parameter argument: R-NEST-1), `rec-rule-proof-irrel-nested` (the claimed rhs does not have the rule type).
+- The machine was loaded (other jobs, plus the `Init` run below), so the `-j 3` run has 13 timeouts. Run alone (`-j 1`), 8 of them stop before 60 s with a resource decline, and 5 stay timeouts: `bugs/str-lit-utf8-bad`, `perf/fueled-chain`, `perf/grind-field-kernel-cancel`, `perf/grind-ring-5`, `perf/proj-lazy-struct`.
+- Every remaining decline is a resource limit (fuel or depth), not a missing feature:
+  - fuel: `church-numerals`, `discarded-argument`, `discarded-argument-match`, `let-fold`, `refute-cheap-last`, `shared-subterm`, `app-lam` (`dag_app_binder`), `proj-applied-struct-bad`, `proj-applied-struct-arg-bad`, `unfold-before-literal(-bad, -fallback)`;
+  - depth limit (`*max-depth*` = 20000) in conversion, recursion `defeq-p → app-congruence-p → lazy-delta-step`: `bugs/nat-shift-huge` (`natShiftRightHuge`), `perf/gf3-matrix-product` (`Gf3Bench.big._proof_1_1`), and the Omega preludes of `ite-taken-branch(-bad)`, `loop-unfolded-once(-bad)`, `short-circuit-and(-bad)`. Their first decline is `_private.Init.Data.Nat.Gcd.0.Nat.gcd._unary.eq_def` (or `Lean.Omega.IntList.sub_eq_add_neg`, `mul_distrib_left`, `sum_add`). `--nat-extension assume` gives the same result.
+- CAUTION: `run-arena.py` stores a truncated stdout for each test in `build/arena-results.json`. To find the first decline of a large test, run the test alone.
+
+## Real modules of the v4.36.0 toolchain
+
+Export (the export is gitignored, in `corpus/modules/`):
+
+```sh
+TC=~/.elan/toolchains/leanprover--lean4---v4.36.0
+LEAN_PATH=$TC/lib/lean $TC/bin/leanexport Init.Core > corpus/modules/Init.Core.ndjson
+```
+
+Without `--`, `leanexport MOD` exports every constant of MOD and of its imports. The export of `Init.Prelude` is byte-identical to the arena `good/init-prelude.ndjson`.
+
+Results (2026-12-01, same machine, loaded; our time is user CPU of `./build/lean4lisp check --format ndjson`, mode `validated`; leanchecker is `leanchecker --from-export`):
+
+| Module | Size | Declarations | Our verdict | Our time | leanchecker | leanchecker time, RSS |
+|---|---:|---:|---|---:|---|---:|
+| `Init.Prelude` | 3.8 MB | 1840 | ACCEPTED | 6.2 s | accepts | 0.7 s, 62 MB |
+| `Init.Core` | 6.5 MB | 3480 | ACCEPTED | 9.8 s | accepts | 1.1 s, 65 MB |
+| `Init.Data.Nat.Gcd` | 16.8 MB | 7630 | UNKNOWN: 7502 accepted, 7 resource declines, 121 dependencies | 22.3 s | accepts | 1.6 s, 82 MB |
+| `Init` | 348 MB (6.5 M lines) | — | not finished: stopped after 80 min wall (37 min CPU, machine loaded; the CLI prints only at the end) | > 37 min | accepts | 118 s, 572 MB |
+
+First failures (`Init.Data.Nat.Gcd`; all depth limit in conversion, INFER-APP): `_private.Init.Data.Nat.Gcd.0.Nat.gcd._unary.eq_def` (first in file order), `Array.reverse.loop._unary.eq_def`, `_private.Init.Data.Array.Basic.0.Array.eraseIdx._unary.eq_def`, `Array.mapM.map._unary.eq_def`, `Array.zipWithMAux._unary.eq_def`, `instMonadAttachExceptTOfMonad`, `List.unzip_eq_unzipTR`. Most are the `eq_def` equations of definitions by well-founded recursion (`._unary`). Probe: with `*max-depth*` = 2 000 000 in a thread with a large control stack, `ite-taken-branch-bad` exhausts the control stack in the same recursion before any verdict, so the descent does not end within a larger limit. A bigger limit does not fix it; the conversion algorithm must avoid the descent (for example, Lean's order of lazy delta steps and argument comparison).
+
+`Init` contains `Init.Data.Nat.Gcd` and its imports, so it has at least the 7 declines above. Our checker is 9 to 14 times slower than leanchecker on these modules; on `Init` the factor is more than 18.
+
+This is the path to Mathlib: the next blocker is the conversion strategy on well-founded recursion and the depth of `defeq-p`, not a missing kernel feature.
 
 ## Our checker before the NDJSON reader (historical)
 

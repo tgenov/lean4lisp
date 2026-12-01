@@ -38,6 +38,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "infer")
                (:file "decl")
                (:file "inductive")
+               (:file "nested")
                (:file "quot")
                (:file "input")))
 
@@ -85,6 +86,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-json")
                (:file "test-export")
                (:file "test-inductive")
+               (:file "test-nested")
                (:file "test-structure")
                (:file "test-quot")
                (:file "test-literal")
