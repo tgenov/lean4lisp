@@ -12,9 +12,9 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 | M1 Minimal dependent type theory | Done (2026-11-30). |
 | M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (they order lazy delta only, ADR-019), conversion cache, DAG-aware walkers, Nat and String literals with validated or reported acceleration (M2-LIT, `src/kernel/literal.lisp`). To do: mdata, dependent generator. |
 | M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Stage 5 done: nested inductives through the auxiliary mutual translation (`src/kernel/nested.lisp`, SPEC §7.7.1, [ASSUMPTION]). The arena `init-prelude` and the full `Init.Core` export are accepted. |
-| M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
+| M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`; in KC: `kernel/export.kc`, ADR-024) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Started 2026-12-01: performance stage for real modules (ADR-017 to ADR-021; ADR-022 rejected): conversion loops and the reference order with hints, inference and reduction caches, structural hash, resource limits sized to the machine, incremental output. `Init.Data.Nat.Gcd` is ACCEPTED. Results: doc/research/arena-corpus.md, "Performance stage". |
-| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. M2-LIT and I-NESTED done (2026-12-01): `kernel/literal.kc`, `kernel/nested.kc`, the trust modes in the environment (ADR-023); the differential tests have no allowance any more. To do: the export reader in KC, proofs of the contracts. |
+| KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. M2-LIT and I-NESTED done (2026-12-01): `kernel/literal.kc`, `kernel/nested.kc`, the trust modes in the environment (ADR-023); the differential tests have no allowance any more. WP-R done (2026-12-01): the export reader in KC (`kernel/export.kc`) after a fixed JSON step in each interpreter (ADR-024); the CL reader leaves the certified trust chain. To do: proofs of the contracts. |
 
 ## KC port (ARCHITECTURE.md ADR-015)
 
@@ -22,7 +22,7 @@ Deliverables (done 2026-12-01):
 
 - `kernel/encoding.md`: the KC encoding of names, levels, expressions (de Bruijn indices for bound variables, de Bruijn levels for free variables), contexts, constants, the environment and declarations; decoding and invariants ENC-1 to ENC-7.
 - `kernel/{level,name,expr,subst,context,env,reduce,defeq,infer,decl}.kc`: the M1+M2 kernel. Entry point `(check-declaration env decl)`. Every function has a CONTRACT header with rule tags (CORRECTNESS.md §3).
-- `src/shell/kc-bridge.lisp`: CL reader structures to KC values.
+- `src/shell/kc-bridge.lisp`: CL reader structures to KC values (since ADR-024 the oracle path only; the driver is `src/shell/kc-driver.lisp`).
 - CLI: `--engine cl|kc|kc-ref` and `--certify` (re-check on the KC reference interpreter; a difference exits 3).
 
 Exit criteria (executable):
@@ -74,10 +74,17 @@ Exit criteria (executable):
 - `make mutants`: the M2-LIT and I-NESTED `kc-*` mutants are killed; the equivalent ones are in `EQUIVALENT` with a justification.
 - Arena and `--certify`: see README.md *Status*.
 
+WP-R, the export reader in KC (ARCHITECTURE.md ADR-024), done 2026-12-01:
+
+- calculus.md §10 C-14: the JSON step, part (i) of each reference interpreter (at most 90 lines; the rest of each file stays at most 460 lines).
+- `kernel/export.kc`: RD-1 … RD-13 and M-1 … M-7, now normative in SPECIFICATION.md §8.7, with a CONTRACT for every function (O-READ-1).
+- `src/shell/kc-driver.lisp` (split from `kc-bridge.lisp`): the driver of the KC reader and of the KC kernel. CLI `--reader cl|kc`; `--certify` reads the file again with the KC reader on the reference interpreter.
+- Exit criteria: `test/test-kc-reader.lisp` (the CL and KC readers agree on every fixture and on mutated exports, a negative case for each RD rule, the verdicts agree with both readers, every fixture certifies, the Python JSON step agrees); `make kc-diff` (JSON step and `read-export` on three paths); `make kc-reader-diff` on the arena corpus; the `kc-read-*` and `kc-json-*` mutants are killed.
+
 Next:
 
-1. The export reader in KC (`kernel/export.kc`, calculus.md §9 item 6b), so the CL reader leaves the certified trust chain.
-2. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6).
+1. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6), starting with O-READ-1 (the reader is first-order and has no binders).
+2. A memory bound for the hash-consing table that does not walk a large live value again after each clear (SOUNDNESS.md R-KC-8).
 
 ## M0 Specification and architecture: DONE
 

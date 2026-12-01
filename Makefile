@@ -6,7 +6,7 @@
 # out of heap while compiling the KC kernel with its default).
 SBCL ?= sbcl --dynamic-space-size 4096
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench kc-kernel-bench
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench kc-kernel-bench kc-reader-diff
 
 all: test
 
@@ -61,3 +61,9 @@ kc-bench:
 ARENA_DIR ?= corpus/arena
 kc-kernel-bench:
 	$(SBCL) --script kc/test/kernel-bench.lisp $(ARENA_DIR)
+
+# CL reader vs KC reader (kernel/export.kc, ADR-024) on every file of the
+# arena corpus: the same outcome and the same items.  Files up to 1 MB also
+# on the reference interpreter.
+kc-reader-diff:
+	$(SBCL) --script kc/test/reader-diff.lisp $(ARENA_DIR)

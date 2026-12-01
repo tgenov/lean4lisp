@@ -38,8 +38,11 @@
 ;;;;   any other result         invariant violation     UNKNOWN   :internal
 ;;;; Certification (CHECK-ALL :CERTIFY T): after the chosen engine, every item
 ;;;; is checked again on the KC reference interpreter, with its own
-;;;; environment.  The input is CERTIFIED iff each declaration has the same
-;;;; status and category on both runs.  So every ACCEPTED declaration is
+;;;; environment.  For an export file (CHECK-INPUT :REFERENCE-READ), the
+;;;; reference run first reads the file again with kernel/export.kc on the
+;;;; reference interpreter (ADR-024), so it does not use the items of the
+;;;; engine run.  The input is CERTIFIED iff both runs give the same number of
+;;;; verdicts and each position has the same name, status and category.  So every ACCEPTED declaration is
 ;;;; (Ok env') on the reference interpreter.  A difference (also OutOfFuel on
 ;;;; the reference side) means "not certified": CERTIFY-REPORT lists it.
 ;;;; For a whole input (CHECK-INPUT), a failure while reading gives one verdict:

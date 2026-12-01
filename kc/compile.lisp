@@ -152,9 +152,9 @@ global function.  Return a compiled program."
     (let ((*fuel* fuel) (args (mapcar #'hc-value args)))
       (catch 'kc-abort (list :value (apply (gethash name (cprog-fns cprog)) args))))))
 
-(defun kc-compiled-run-text (pathnames name args-text &key (fuel *default-fuel*))
+(defun kc-compiled-run-text (pathnames name args-text &key (fuel *default-fuel*) json)
   (kc-run-text pathnames name args-text :fuel fuel :load #'kc-compile-program
-               :run #'kc-compiled-run :table #'cprog-table))
+               :run #'kc-compiled-run :table #'cprog-table :json json))
 
 (defun kc-call-with-large-stack (fn &optional (bytes (* 1024 1024 1024)))
   "Call FN in a new thread with a control stack of BYTES.  Compiled KC code

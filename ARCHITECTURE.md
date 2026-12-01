@@ -99,6 +99,10 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 | `src/kernel/decl.lisp` | yes | `DECL`, `check-declaration`, `add-declaration`, axiom tracking. |
 | `src/shell/package.lisp` | no | Shell package. |
 | `src/shell/surface.lisp` | no | S-expression test syntax. It resolves names to de Bruijn indices and does nothing else. |
+| `src/shell/json.lisp`, `src/shell/export.lisp` | yes (CL path) | Export reader of SPEC §8; for `--certify` only the differential oracle of `kernel/export.kc` (ADR-024). |
+| `src/shell/kc-bridge.lisp` | no | CL structures → KC values, for `--reader cl` and the tests (oracle). |
+| `src/shell/kc-driver.lisp` | yes (certified path) | Runs the KC reader and the KC kernel, one run at a time; threads their values (ADR-024). |
+| `kernel/*.kc` | yes (certified path) | The KC kernel, with the export reader `kernel/export.kc`. |
 | `src/shell/verdict.lisp` | yes | Verification contract V-1..V-4; axiom policy; aggregation; exit codes. |
 | `src/shell/cli.lisp` | no | Command line; large-stack thread. |
 | `test/*.lisp` | no | Test framework, PRNG, generators, unit, property and TCB tests. |
@@ -463,6 +467,26 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - Cost: at most one extra run per distinct operation (14), and only in mode `assume`.
   - The calculus has one more abort tag (calculus.md §5). It never reaches the verdict layer.
 
+### ADR-024 The export reader in KC; a fixed JSON step in each interpreter
+
+- **Status:** Accepted and implemented 2026-12-01 (`kernel/export.kc`, part (i) of `kc/ref/interp.lisp` and `kc/ref/interp.py`, `src/shell/kc-driver.lisp`; doc/design/calculus.md §9 item 6, §10 C-14; SPECIFICATION.md §8.7).
+- **Context:**
+  - Until now a CERTIFIED verdict depended on Common Lisp code for its input: the JSON parser `src/shell/json.lisp`, the reader `src/shell/export.lisp` and the translation `src/shell/kc-bridge.lisp` (about 720 code lines). A bug there could make the KC kernel check a term that is not in the file (R-READ-1, R-BRIDGE-1).
+  - KC has no input primitive. Some fixed step must turn bytes into KC values.
+  - KC has no construct that catches an abort, so one KC run cannot check a declaration, record a failure and go on with the next one.
+- **Decision:**
+  - Each reference interpreter has a JSON step (calculus.md §10 C-14), at most 90 lines in a marked part (i): bytes → one KC value per line, `(JNull) (JTrue) (JFalse) (JInt n) (JStr cs) (JArr vs) (JObj fields)` with keys in file order, or `(JBad)` for a line that is not exactly one JSON value. The step knows nothing of the export format. It checks UTF-8, the integer-only number grammar, escapes and surrogate pairs, and the depth of 512 (so no deep value reaches a KC run). It does not compare keys: `kernel/export.kc` rejects a duplicate key. The step stays assumption A-JSON.
+  - `kernel/export.kc` implements RD-1 … RD-13 and M-1 … M-7 (SPECIFICATION.md §8.7), the rules that `export.lisp` implements. It returns the input items: `(Check name names decl)` with the kernel declaration value, or `(Pending names unsafe)`. The index tables are the AVL tree of `kernel/env.kc`, keyed by `(Num (Anon) i)`, so a lookup costs a logarithmic number of steps for an index of any size. A natVal is converted by divide and conquer (calculus.md §3: fuel does not bound the cost of one multiplication).
+  - The driver `src/shell/kc-driver.lisp` runs `read-header`, then `read-lines` on chunks of 20 000 lines, then `read-items`. This is `read-export` by the left-fold contract of `read-lines`. Then it runs `check-declaration` once per item and threads the environment, as before. The `(NeedExtension)` loop (ADR-023) stays in the driver: a KC run cannot catch the abort, so each new attempt must be a new run.
+  - The driver decodes the declared names (V-5) and computes the used constants (V-4, V-6) for the verdict layer. These only select between REJECTED and UNKNOWN categories; the KC value that the kernel checks is the reader's value, unchanged.
+  - CLI: `--reader cl|kc` selects the reader of the engine run (default `cl`; `kc` needs a KC engine). `--certify` always reads the file again with `kernel/export.kc` on the reference interpreter. The certification report also compares the number of verdicts and the name of each one, so a reader difference is a certification failure.
+  - The CL reader and `kc-bridge.lisp` stay as the differential oracle and as the fast default path.
+- **Consequences:**
+  - A CERTIFIED verdict depends on: the reference interpreter with its JSON step, `kernel/*.kc` (with `export.kc`), the driver `kc-driver.lisp` and `verdict.lisp`. `make tcb-size` (certified path with interp.lisp): 3 867 → 3 973 code lines. The CL code in the chain goes from 935 to 491 lines; KC gains 460 lines (`export.kc`) and interp.lisp 90 lines (part i).
+  - The interpreter budget changes (calculus.md §7): at most 460 lines without part (i), and at most 90 lines in part (i).
+  - Cost on the reference interpreter (2026-12-01, this machine): `init-prelude` (3.8 MB, 65 406 lines) reads in about 34 s, `perf/fueled-chain` (0.9 MB) in about 8 s, `perf/grind-ring-5` (10 MB) in about 180 s. One run with the whole file as one argument took more than 6 minutes on `init-prelude`: the hash-consing table of the interpreter (C-13 S-1) is emptied at 2 million entries, and a value larger than that is walked again after each clear. Chunks keep each argument small (R-KC-8).
+  - The used constants were first computed in KC (`expr-dependencies` per declaration). That took about 40 % of the reading time, and with chunks the memo table is new for each run. Because these constants only select a verdict category, the driver computes them.
+
 ## 4. Mathematical semantics versus evaluation strategy
 
 The checker separates **what is true** from **how we search for it**.
@@ -530,7 +554,7 @@ Export data that is redundant is untrusted: recursors, rules, `k`, `isRec`, `all
 
 ### 5.4 Export ingestion (M4)
 
-- The reader for format 3.1.0 (NDJSON) is `src/shell/json.lisp` plus `src/shell/export.lisp`. It is trusted for faithfulness (SOUNDNESS.md R-READ-1). Implemented 2026-12-01.
+- The reader for format 3.1.0 (NDJSON) is `src/shell/json.lisp` plus `src/shell/export.lisp`. It is trusted for faithfulness on the CL path (SOUNDNESS.md R-READ-1). Implemented 2026-12-01. Since ADR-024, `kernel/export.kc` implements the same rules for the certified path.
 - Three index tables (names `in`, levels `il`, exprs `ie`) are hash tables. Sparse and out-of-order indices are allowed. Duplicate definitions, uses before definition and undefined indices give REJECTED [malformed].
 - The reader checks the header format version and gives UNKNOWN for unknown versions.
 - `unsafe` and `partial` declarations give UNKNOWN [unsupported] unless a policy rejects them.

@@ -234,6 +234,12 @@ Measured lines per part, after the pass:
 
 So the budget is now 460 lines for each file, and 50 lines for each strategy part.
 
+**JSON step (ADR-024).** Each interpreter also contains the JSON step of C-14, in a part (i) between a start and an end marker line. Part (i) is input translation, not evaluation: it implements no rule of §4. Its size is counted separately, so that it cannot hide inside the evaluator budget:
+- the file without part (i) and its two marker lines: at most 460 lines;
+- part (i), between its markers: at most 90 lines.
+
+Measured on 2026-12-01: part (i) has 88 lines in interp.lisp (it decodes UTF-8 by hand, so it does not depend on the host decoder) and 55 in interp.py (it uses the strict UTF-8 decoder of the standard library and one token expression). Without part (i) the files have 432 and 460 lines. We did not put the step into a separate file: the Python file must run with `python3 -I`, which does not import modules from its directory. `test/test-tcb.lisp` enforces both limits and the counts in each header.
+
 ## 8. Accelerated path and equivalence
 
 `kc/compile.lisp` translates a KC program into Common Lisp. The translation is compositional: one translation rule per syntax form, listed in its header.
@@ -262,14 +268,15 @@ For the certified path, the trust chain is:
 4. one reference interpreter;
 5. its host: the language runtime's integer arithmetic, recursion and memory, the operating system and the hardware;
 6. the input translation:
-   - (a) JSON text → KC value: a fixed, trivial mapping that each interpreter implements (objects → association lists of string keys, arrays → lists, strings → code-point lists, integers → integers);
-   - (b) index resolution and record validation, written in KC (`kernel/export.kc`).
+   - (a) JSON text → KC value: the JSON step of C-14, a fixed mapping that each interpreter implements in its part (i) (assumption A-JSON, CORRECTNESS.md §5);
+   - (b) index resolution and record validation, written in KC (`kernel/export.kc`, SPECIFICATION.md §8.7, ADR-024);
+   - (c) the driver `src/shell/kc-driver.lisp`, which passes the values between the runs unchanged (read-header, read-lines on chunks of lines, read-items, then one check-declaration per item).
 
-   Until (b) exists, the Common Lisp reader in `src/shell/export.lisp` (with `src/shell/json.lisp`) and the translation of its result into KC values, `src/shell/kc-bridge.lisp`, are CL dependencies of the trust chain. SOUNDNESS.md §2.4 says so.
+   The Common Lisp reader (`src/shell/json.lisp`, `src/shell/export.lisp`) and `src/shell/kc-bridge.lisp` are not in this chain any more. They are the differential oracle of (a) and (b), and the default reader of the engine run (`--reader cl`). SOUNDNESS.md §2.4.
 
 Not trusted: the KC compiler, SBCL's optimiser, the Common Lisp prototype kernel (`src/kernel`, now a differential oracle), and the tests.
 
-`make tcb-size` reports items 2, 4 and 6 in lines.
+`make tcb-size` reports items 2, 4 (with its part (i)) and 6 (c) in lines.
 
 ## 10. Clarifications
 
@@ -312,6 +319,19 @@ Every other character outside strings and comments (for example `.`, `'`, `` ` `
 - S-2 memoisation: a call of a `define-memo` function whose arguments contain no closure looks up the complete argument tuple, compared with `equal`, in a table that lives for one run and is emptied when it holds 500 000 entries (a memory bound). A hit consumes the one fuel unit of the GLOBAL step and skips the body. A miss evaluates the body and stores its value; an abort is never stored.
 
 So fuel counts the GLOBAL and CALL steps that the memo table did not skip. A value result is the same as without the strategies (§4, "fuel only changes a result into OutOfFuel").
+
+**C-14 JSON step (ADR-024).** An interpreter can give a run one more argument: the *line values* of a file of bytes. This is the only input translation of the certified path; it knows nothing of the export format. The line values are defined exactly as follows. Every interpreter must give the same value for the same bytes.
+
+1. *Lines.* The bytes are split at each byte 10 (LF). If the last byte is 10, no empty line follows it. A file of 0 bytes has no line. The result is the KC list of the values of the lines, in order.
+2. *UTF-8.* The bytes of a line must be strict UTF-8 (RFC 3629): no overlong form, no encoded surrogate (U+D800 … U+DFFF), no code point above U+10FFFF, no cut sequence. Otherwise the value of the line is `(JBad)`.
+3. *Grammar.* The code points of the line must be exactly one JSON value (RFC 8259), with optional whitespace (space, tab, LF, CR) before and after it, and these restrictions:
+   - a number is `-?(0|[1-9][0-9]*)` with ASCII digits only: no fraction and no exponent. `-0` is 0;
+   - in a string, a code point below U+0020 is not allowed; the escapes are `\" \\ \/ \b \f \n \r \t` and `\uXXXX` (four hex digits, either case). A `\u` escape of a high surrogate (D800 … DBFF) must be followed at once by a `\u` escape of a low surrogate (DC00 … DFFF); the pair gives one code point. Any other surrogate escape is not allowed;
+   - a value may have at most 512 enclosing arrays and objects. The value of the line has 0; an element of an array or object with k has k + 1. An empty array or object at 512 is allowed.
+   If the line does not satisfy this, its value is `(JBad)`. A BOM is not whitespace, so a line that starts with one is `(JBad)`.
+4. *Values.* `null` → `(JNull)`, `true` → `(JTrue)`, `false` → `(JFalse)`, a number → `(JInt n)`, a string → `(JStr cs)` with cs the list of its code points (escapes decoded), an array → `(JArr vs)` with vs the list of the values of its elements, an object → `(JObj fs)` with fs the list of `(JField key value)`, one per member, in file order, key the code points of the key. Two members with equal keys both stay: the step does not compare keys (`kernel/export.kc` rejects them, RD-13).
+
+`kernel/export.kc` declares these constructors (`data Json`, `data JsonField`). The reference interpreter in Lisp provides the step as `kc-json-lines` (and `kc-run-text … :json PATH`); the Python one as the option `--json-file PATH`. `make kc-diff` and `test/test-kc-reader.lisp` compare the two with byte-level cases. Assumption A-JSON (CORRECTNESS.md §5) is that this step is implemented correctly.
 
 ## 11. Canonical result format
 
