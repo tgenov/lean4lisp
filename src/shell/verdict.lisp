@@ -105,14 +105,16 @@ maps to KERNEL-INVARIANT-VIOLATION (UNKNOWN :internal).")
 (defun %kernel-axioms (engine env decl fuel)
   "Run the kernel on DECL.  On success, add the constant to ENV (engine :CL)
 or to the KC session ENGINE, and return the axiom set and the extension set
-of the new constant (the KC kernel has no extensions: it treats literals as
-unsupported).
+of the new constant.
 On failure, signal the condition of the CL kernel or of *KC-ABORT-CONDITIONS*."
   (cond ((not (kc-session-p engine))
          (let ((info (add-input env decl :fuel fuel)))
            (values (constant-axioms info) (constant-extensions info))))
-        (t (multiple-value-bind (status axioms-or-tag message) (kc-session-check engine decl fuel)
-             (if (eq status :ok) axioms-or-tag (%signal-kc-abort axioms-or-tag message))))))
+        (t (multiple-value-bind (status axioms-or-tag message-or-extensions)
+               (kc-session-check engine decl fuel)
+             (if (eq status :ok)
+                 (values axioms-or-tag message-or-extensions)
+                 (%signal-kc-abort axioms-or-tag message-or-extensions))))))
 
 (defun check-one (env decl &key (policy (make-axiom-policy)) (failed (make-hash-table :test 'eq))
                                 (fuel +default-fuel+) (engine :cl))

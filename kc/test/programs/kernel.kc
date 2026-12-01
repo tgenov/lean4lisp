@@ -12,6 +12,7 @@
 ;;@include kernel/defeq.kc
 ;;@include kernel/infer.kc
 ;;@include kernel/decl.kc
+;;@include kernel/literal.kc
 ;;@include kernel/inductive.kc
 ;;@include kernel/quot.kc
 ;;@ (t-fixture) => (value 11)
@@ -43,7 +44,8 @@
     ((Nil) env)
     ((Cons d rest) (match (check-declaration env d) ((Ok env2) (check-all env2 rest))))))
 
-(define (size t) (match t ((Leaf) 0) ((Node h l k v r) (+ 1 (+ (size l) (size r))))))
+(define (size e) (match e ((Env t m) (tree-size t))))
+(define (tree-size t) (match t ((Leaf) 0) ((Node h l k v r) (+ 1 (+ (tree-size l) (tree-size r))))))
 
 ; A B C : Type, a0 : A, b0 : B, c0 : C, f : A -> B, g : B -> C,
 ; h : A -> A -> A, P : A -> Prop, pa : (x : A) -> P x

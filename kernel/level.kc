@@ -30,7 +30,7 @@
 (data Pair (MkPair fst snd))
 (data Option (None) (Some val))
 (data NF (MkNF const offsets))
-(data KernelError (Reject) (Malformed) (Unsupported))
+(data KernelError (Reject) (Malformed) (Unsupported) (NeedExtension))
 
 ; ------------------------------------------------------------------
 ; General helpers

@@ -30,7 +30,7 @@
 ;;   rule: D-FRESH, Q-INIT (O-QUOT-1)
 ;;   uses: check-fresh, quot-name, quot-uparams-ok?, eq-shape-ok?,
 ;;         quot-type, ensure-sort, infer, env-insert, axioms-of-names,
-;;         expr-constants
+;;         expr-dependencies, allowed-assumptions
 (define (check-quot env name us type q)
   (let* ((fresh (check-fresh env name))                                  ; D-FRESH
          (s (Scope env us (empty-context))))
@@ -47,7 +47,8 @@
        (let u (ensure-sort s (infer s type))
          (Ok (env-insert env name
                          (Constant name (QuotK q) us type (None) 0 (NoHint)
-                                   (axioms-of-names env (expr-constants type (Nil)) (Nil))))))))))
+                                   (allowed-assumptions env (axioms-of-names env (expr-dependencies type (Nil)) (Nil)))
+                                   (False)))))))))
 
 ;; CONTRACT  quot-name
 ;;   pre:  q a QuotKind

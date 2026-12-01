@@ -166,17 +166,26 @@
 
 ;; CONTRACT  make-constant
 ;;   pre:  every check of decl passed in env
-;;   post: the constant of decl, with its definitional height and its
-;;         transitive axiom set (ENC-6, ENC-7)
-;;   rule: SPEC §7.3 (height), SPEC §9.5 (axiom tracking)
-;;   uses: decl-height, decl-axioms
+;;   post: the constant of decl, with its definitional height, its
+;;         transitive assumption set (axioms and extension IDs) and its
+;;         NATOP-VALID flag (ENC-6, ENC-7).  The flag is (True) only for a
+;;         definition that passed NATOP-VALID; the mode (NatOff) never
+;;         validates (SPEC §7.3).
+;;   rule: SPEC §7.3 (height), SPEC §9.5 (axiom and extension tracking),
+;;         NATOP-VALID
+;;   uses: decl-height, decl-axioms, natop-valid?, env-mode
 (define (make-constant env decl)
   (match decl
     ((Declaration kind name us type value hint)
-     (Constant name kind us type value
-               (decl-height env kind value)
-               hint
-               (decl-axioms env kind name type value)))))
+     (let plain (Constant name kind us type value (decl-height env kind value) hint
+                          (decl-axioms env kind name type value) (False))
+       (match kind
+         ((DefK) (match (env-mode env)
+                   ((NatOff) plain)
+                   (_ (Constant name kind us type value (decl-height env kind value) hint
+                                (decl-axioms env kind name type value)
+                                (natop-valid? env plain)))))
+         (_ plain))))))
 
 ;; CONTRACT  decl-height
 ;;   pre:  value closed; every constant in value is in env
@@ -207,15 +216,19 @@
 
 ;; CONTRACT  decl-axioms
 ;;   pre:  type, value closed; every constant in them is in env
-;;   post: the union of the axiom sets of the constants in type and value,
-;;         plus name if kind is AxiomK; strictly increasing (ENC-7)
-;;   rule: SPEC §9.5 (transitive axiom tracking)
-;;   uses: expr-constants, axioms-of-names, name-insert
+;;   post: the union of the assumption sets of the constants in type and
+;;         value (with the constants that their literals abbreviate), the
+;;         extension IDs that the mode allowed, and name if kind is AxiomK;
+;;         strictly increasing (ENC-7)
+;;   rule: SPEC §9.5 (transitive axiom and extension tracking), T-NATLIT,
+;;         T-STRLIT (the expansion counts)
+;;   uses: expr-dependencies, axioms-of-names, allowed-assumptions,
+;;         name-insert
 (define (decl-axioms env kind name type value)
   (let* ((names (match value
-                  ((None) (expr-constants type (Nil)))
-                  ((Some v) (expr-constants v (expr-constants type (Nil))))))
-         (deps (axioms-of-names env names (Nil))))
+                  ((None) (expr-dependencies type (Nil)))
+                  ((Some v) (expr-dependencies v (expr-dependencies type (Nil))))))
+         (deps (allowed-assumptions env (axioms-of-names env names (Nil)))))
     (match kind
       ((AxiomK) (name-insert name deps))
       (_ deps))))

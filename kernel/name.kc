@@ -10,6 +10,9 @@
 ; component first, because names that differ usually differ there.
 
 (data Ordering (LT) (EQ) (GT))
+; An extension ID (SPEC §9.5): (Ext op) with op the name of the operation,
+; for example (Ext Nat.div) for ext:Nat.div.  It is not a name.
+(data ExtensionId (Ext op))
 
 ; ------------------------------------------------------------------
 ; Integers and integer lists
@@ -45,23 +48,28 @@
 ; Names
 
 ;; CONTRACT  name-rank
-;;   pre:  n a name
-;;   post: 0, 1 or 2 for Anon, Str, Num
+;;   pre:  n a name or an extension ID (Ext op)
+;;   post: 0, 1, 2 or 3 for Anon, Str, Num, Ext
 ;;   rule: none (helper)
 ;;   uses: none
 (define (name-rank n)
-  (match n ((Anon) 0) ((Str p cs) 1) ((Num p k) 2)))
+  (match n ((Anon) 0) ((Str p cs) 1) ((Num p k) 2) ((Ext op) 3)))
 
 ;; CONTRACT  name-compare
-;;   pre:  a, b names (ENC-1)
-;;   post: a total order on names; the result is (EQ) iff equal a b
-;;   rule: none (environment order, ENC-5)
+;;   pre:  a, b names (ENC-1) or extension IDs (Ext op), op a name
+;;   post: a total order; the result is (EQ) iff equal a b
+;;   rule: none (environment order, ENC-5; assumption sets, ENC-7)
 ;;   uses: int-compare, codepoints-compare, name-rank
-;; Proof sketch: by induction on a.  Two names of different rank are never
+;; Proof sketch: by induction on a.  Two values of different rank are never
 ;; equal.  For equal ranks the order is lexicographic on (component, prefix),
-;; which is a total order because each part is.
+;; which is a total order because each part is; (Ext op) values compare
+;; by op.  An extension ID is not a name (SPEC §9.5), so it is never equal
+;; to a name.
 (define (name-compare a b)
   (match a
+    ((Ext op) (match b
+                ((Ext oq) (name-compare op oq))
+                (_ (int-compare 3 (name-rank b)))))
     ((Str p cs)
      (match b
        ((Str q ds) (let c (codepoints-compare cs ds)

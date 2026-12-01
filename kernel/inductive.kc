@@ -337,7 +337,7 @@
        ((TypeInfo n ty tele nidx cs)
         (stage-type-list
          (env-insert env n (Constant n (InductiveK p nidx names (ctor-names cs) is-rec is-refl lvl)
-                                     us ty (None) 0 (NoHint) axioms))
+                                     us ty (None) 0 (NoHint) axioms (False)))
          us p names lvl rest is-rec is-refl axioms))))))
 
 ;; CONTRACT  stage-ctors
@@ -362,7 +362,7 @@
      (match c
        ((CtorInfo n ty owner cidx ctele nf lvls pos idx)
         (stage-ctor-list
-         (env-insert env n (Constant n (CtorK (nth names owner) cidx p nf) us ty (None) 0 (NoHint) axioms))
+         (env-insert env n (Constant n (CtorK (nth names owner) cidx p nf) us ty (None) 0 (NoHint) axioms (False)))
          us p names rest axioms))))))
 
 ;; CONTRACT  stage-recs
@@ -391,30 +391,31 @@
 ;;   post: the union of the axiom sets of those constants (ENC-7)
 ;;   rule: SPEC §9.5 (axiom tracking: every constant of the block has the
 ;;         axioms of the constants used in its types)
-;;   uses: block-constants, remove-names, axioms-of-names
+;;   uses: block-constants, remove-names, axioms-of-names,
+;;         allowed-assumptions
 (define (block-axioms env types names)
-  (axioms-of-names env (remove-names (block-constants types (Nil)) names) (Nil)))
+  (allowed-assumptions env (axioms-of-names env (remove-names (block-constants types (Nil)) names) (Nil))))
 
 ;; CONTRACT  block-constants
 ;;   pre:  types a list of (IndType …); acc a list of names, no duplicates
 ;;   post: acc plus the constants of every type and constructor type
 ;;   rule: SPEC §9.5
-;;   uses: expr-constants, ctors-constants
+;;   uses: expr-dependencies, ctors-constants
 (define (block-constants types acc)
   (match types
     ((Nil) acc)
     ((Cons t rest)
-     (match t ((IndType n ty cs) (block-constants rest (ctors-constants cs (expr-constants ty acc))))))))
+     (match t ((IndType n ty cs) (block-constants rest (ctors-constants cs (expr-dependencies ty acc))))))))
 
 ;; CONTRACT  ctors-constants
 ;;   pre:  ctors a list of (IndCtor …); acc as block-constants
 ;;   post: acc plus the constants of every constructor type
 ;;   rule: SPEC §9.5
-;;   uses: expr-constants
+;;   uses: expr-dependencies
 (define (ctors-constants ctors acc)
   (match ctors
     ((Nil) acc)
-    ((Cons c rest) (match c ((IndCtor n ty) (ctors-constants rest (expr-constants ty acc)))))))
+    ((Cons c rest) (match c ((IndCtor n ty) (ctors-constants rest (expr-dependencies ty acc)))))))
 
 ;; CONTRACT  remove-names
 ;;   pre:  xs, names lists of names
@@ -988,7 +989,7 @@
                (GenRec (Constant (rec-name n)
                                  (RecK n p nidx (length types) (length ctors)
                                        (gen-rules sn blk mine rec-us) k)
-                                 rec-us rtype (None) 0 (NoHint) axioms)
+                                 rec-us rtype (None) 0 (NoHint) axioms (False))
                        (rule-types sn blk mine)))))))))))
 
 ;; CONTRACT  ctors-of
