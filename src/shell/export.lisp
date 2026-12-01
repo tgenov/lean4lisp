@@ -62,8 +62,9 @@
 ;;;;   M-2  mdata is transparent: its index maps to the inner expression.
 ;;;;   M-3  binderInfo becomes a keyword; nondep is dropped.
 ;;;;   M-4  axiom (isUnsafe false), def (safety safe), thm and opaque
-;;;;        (isUnsafe false) become kernel declarations.  hints and all are
-;;;;        dropped.
+;;;;        (isUnsafe false) become kernel declarations.  all is dropped;
+;;;;        the hints of a def are passed to the kernel, which uses them only
+;;;;        to order unfolding (ADR-019).
 ;;;;   M-5  axiom or opaque with isUnsafe true, and def with safety unsafe or
 ;;;;        partial, become a PENDING-ITEM.  So does an inductive
 ;;;;        record with an unsafe type, ctor or rec, or with no types.  A
@@ -312,11 +313,12 @@ other key and its value."
                      "unsafe/partial declarations are outside proof checking" r t)
            (make-axiom-decl (getf r :name) (getf r :level-params) (getf r :type)))))
     ((string= kind "def")
-     ;; HINTS and ALL are untrusted and have no effect on checking.
+     ;; HINTS and ALL are untrusted.  ALL has no effect.  HINTS only orders
+     ;; unfolding in lazy delta (ADR-019); the kernel validates its shape.
      (let ((r (%record v +def-spec+ kind)))
        (if (eq (getf r :safety) :safe)
            (make-definition-decl (getf r :name) (getf r :level-params)
-                                 (getf r :type) (getf r :value))
+                                 (getf r :type) (getf r :value) :hint (getf r :hints))
            (%pending :definition (list (getf r :name))
                      "unsafe/partial declarations are outside proof checking" r t))))
     ((string= kind "thm")

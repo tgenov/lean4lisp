@@ -120,6 +120,8 @@ MUTANTS = [
      "(dolist (n (pending-item-names item))\n    (identity n))"),
     ("verdict-unsafe-dependency-not-rejected", "src/shell/verdict.lisp",
      "(remove-if-not (lambda (c) (eq (gethash c failed) :unsafe))", "(remove-if-not (lambda (c) (and c nil))"),
+    ("reader-drops-hints", "src/shell/export.lisp",
+     "(getf r :type) (getf r :value) :hint (getf r :hints))", "(getf r :type) (getf r :value))"),
     ("reader-allow-duplicate-index", "src/shell/export.lisp",
      "(when (nth-value 1 (gethash index table))", "(when nil"),
     ("reader-allow-extra-fields", "src/shell/export.lisp",
