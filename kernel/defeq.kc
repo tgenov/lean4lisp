@@ -1,0 +1,234 @@
+; kernel/defeq.kc -- definitional equality (SPECIFICATION.md §6.1).
+;
+; defeq is a semi-decision procedure.  (True) means E; Δ; Γ ⊢ a ≡ b is
+; derivable by the rules below.  (False) means only "this algorithm found
+; no derivation"; it is not a proof of non-equality (SPEC §6.1, Q-8).
+;
+; Soundness obligation O-CONV-1: each branch that returns (True) is an
+; instance of one rule, applied to sub-results that are derivations.  Each
+; such branch is tagged with its rule below.  A (False) from a sub-call
+; never causes a (True); it only makes the algorithm try the next rule or
+; give up.
+;
+; Precondition of every function here (SPEC §6.1): a and b are well typed in
+; the scope (checked terms, or reducts of checked terms), and satisfy ENC-2
+; and ENC-3.  It is needed only for completeness: C-ETA and C-PROOF-IRREL
+; call infer, which checks every premise, so a false precondition gives an
+; abort (Reject), never (True) (SOUNDNESS.md R-PI-1).
+;
+; Strategy (order of the rules) is the same as src/kernel/defeq.lisp, so
+; that the differential tests see the same verdicts:
+;   1. quick checks: C-REFL, C-SORT, binder congruence (final answers);
+;   2. whnf-core both sides; if either changed, compare the reducts (C-RED);
+;   3. C-PROOF-IRREL;
+;   4. lazy delta: same head constant first (C-APP + C-CONST), else unfold
+;      the side with the greater height, or both on equal heights (C-RED);
+;   5. structural comparison of weak-head normal forms, then C-ETA.
+; The order affects only cost and completeness, never soundness.
+
+;; CONTRACT  defeq
+;;   pre:  s a scope; a, b well typed in s (see the file header)
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
+;;   rule: C-REFL, C-SORT, C-PI, C-LAM, C-RED (O-CONV-1)
+;;   uses: level-equiv, binder-defeq, head-reducible?, whnf-core,
+;;         proof-irrel?, lazy-delta
+(define (defeq s a b)
+  (cond
+    ((equal a b) (True))                                       ; C-REFL
+    (else
+     (match a
+       ((Sort u) (match b
+                   ((Sort v) (level-equiv u v))                ; C-SORT
+                   (_ (defeq-reduce s a b))))
+       ((Lam da ba) (match b
+                      ((Lam db bb) (binder-defeq s da ba db bb)) ; C-LAM
+                      (_ (defeq-reduce s a b))))
+       ((Pi da ba) (match b
+                     ((Pi db bb) (binder-defeq s da ba db bb))  ; C-PI
+                     (_ (defeq-reduce s a b))))
+       (_ (defeq-reduce s a b))))))
+
+;; CONTRACT  defeq-reduce
+;;   pre:  as defeq; the quick checks did not decide
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
+;;   rule: C-RED, C-PROOF-IRREL
+;;   uses: head-reducible?, whnf-core, defeq, proof-irrel?, lazy-delta
+(define (defeq-reduce s a b)
+  (if (or (head-reducible? s a) (head-reducible? s b))
+      (defeq s (whnf-core s a) (whnf-core s b))                ; C-RED
+      (or (proof-irrel? s a b)                                 ; C-PROOF-IRREL
+          (lazy-delta s a b))))
+
+;; CONTRACT  binder-defeq
+;;   pre:  (Lam da ba) and (Lam db bb) well typed in s, or the same with Pi
+;;   post: (True) only if da ≡ db and Γ, x:da ⊢ ba[x] ≡ bb[x]; then the
+;;         two binders are definitionally equal
+;;   rule: C-PI, C-LAM
+;;   uses: defeq, scope-push, scope-depth, open-body
+(define (binder-defeq s da ba db bb)
+  (and (defeq s da db)
+       (let* ((k (scope-depth s))
+              (inner (scope-push s (LocalDecl da))))
+         (defeq inner (open-body ba k) (open-body bb k)))))
+
+;; CONTRACT  levels-equiv?
+;;   pre:  ls1, ls2 lists of levels
+;;   post: (True) iff the lists have the same length and the levels are
+;;         pairwise equivalent (SPEC §3.2)
+;;   rule: C-CONST
+;;   uses: level-equiv
+(define (levels-equiv? ls1 ls2)
+  (match ls1
+    ((Nil) (match ls2 ((Nil) (True)) (_ (False))))
+    ((Cons l rest)
+     (match ls2
+       ((Nil) (False))
+       ((Cons m more) (and (level-equiv l m) (levels-equiv? rest more)))))))
+
+;; CONTRACT  args-defeq?
+;;   pre:  xs, ys lists of well-typed terms of the same length
+;;   post: (True) only if every pair is definitionally equal
+;;   rule: C-APP
+;;   uses: defeq
+(define (args-defeq? s xs ys)
+  (match xs
+    ((Nil) (True))
+    ((Cons x rest)
+     (match ys
+       ((Cons y more) (and (defeq s x y) (args-defeq? s rest more)))))))
+
+;; CONTRACT  app-congruence?
+;;   pre:  a, b well typed in s
+;;   post: (True) only if a = f x1 … xn, b = g y1 … yn, f ≡ g and xi ≡ yi
+;;   rule: C-APP
+;;   uses: app-args, app-head, defeq, args-defeq?
+(define (app-congruence? s a b)
+  (let* ((xs (app-args a)) (ys (app-args b)))
+    (and (= (length xs) (length ys))
+         (and (defeq s (app-head a) (app-head b))
+              (args-defeq? s xs ys)))))
+
+;; CONTRACT  proposition?
+;;   pre:  ty well typed in s
+;;   post: (True) only if Γ ⊢ ty : Sort u with u == 0, so ty is a
+;;         proposition.  The level test is equivalence, not syntax:
+;;         Sort (imax 1 0) is Prop too.
+;;   rule: C-PROOF-IRREL (premise Γ ⊢ T : Prop)
+;;   uses: infer, whnf, level-equiv
+(define (proposition? s ty)
+  (match (whnf s (infer s ty))
+    ((Sort u) (level-equiv u (Zero)))
+    (_ (False))))
+
+;; CONTRACT  proof-irrel?
+;;   pre:  a, b well typed in s
+;;   post: (True) only if Γ ⊢ a : T, Γ ⊢ T : Prop, Γ ⊢ b : T' and T ≡ T'.
+;;         infer checks a and b fully, so these premises are derived, not
+;;         assumed.
+;;   rule: C-PROOF-IRREL
+;;   uses: infer, proposition?, defeq
+(define (proof-irrel? s a b)
+  (let ta (infer s a)
+    (and (proposition? s ta)
+         (defeq s ta (infer s b)))))
+
+;; CONTRACT  same-head-const?
+;;   pre:  a, b expressions
+;;   post: (True) iff both heads are constants with the same name
+;;   rule: none (strategy)
+;;   uses: app-head
+(define (same-head-const? a b)
+  (match (app-head a)
+    ((Const n ls) (match (app-head b)
+                    ((Const m ms) (equal n m))
+                    (_ (False))))
+    (_ (False))))
+
+;; CONTRACT  head-levels
+;;   pre:  the head of e is a constant
+;;   post: the universe levels of that constant
+;;   rule: none (accessor)
+;;   uses: app-head
+(define (head-levels e)
+  (match (app-head e) ((Const n ls) ls)))
+
+;; CONTRACT  lazy-delta
+;;   pre:  a, b well typed in s, and no head step applies to them
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
+;;   rule: C-APP, C-CONST, C-RED (R-DELTA)
+;;   uses: delta-info, same-head-const?, levels-equiv?, app-congruence?,
+;;         unfold, defeq, structural
+;; Unfold the side with the greater definitional height first; on equal
+;; heights unfold both [PERF].  The order affects only performance.
+(define (lazy-delta s a b)
+  (match (delta-info s a)
+    ((None)
+     (match (delta-info s b)
+       ((None) (structural s a b))
+       ((Some cb) (defeq s a (unfold cb b)))))                   ; C-RED
+    ((Some ca)
+     (match (delta-info s b)
+       ((None) (defeq s (unfold ca a) b))                        ; C-RED
+       ((Some cb)
+        (or (and (same-head-const? a b)                          ; C-APP + C-CONST
+                 (and (levels-equiv? (head-levels a) (head-levels b))
+                      (app-congruence? s a b)))
+            (let* ((ha (constant-height ca)) (hb (constant-height cb)))
+              (cond
+                ((< hb ha) (defeq s (unfold ca a) b))            ; C-RED
+                ((< ha hb) (defeq s a (unfold cb b)))            ; C-RED
+                (else (defeq s (unfold ca a) (unfold cb b))))))))))) ; C-RED
+
+;; CONTRACT  structural
+;;   pre:  a, b well typed in s and in weak-head normal form
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b.  Aborts (Unsupported) if a
+;;         literal or projection is reached (SPEC §6.1).
+;;   rule: C-SORT, C-PI, C-LAM, C-CONST, C-APP, C-ETA
+;;   uses: level-equiv, binder-defeq, levels-equiv?, app-congruence?, eta?,
+;;         literal-or-proj?
+(define (structural s a b)
+  (match a
+    ((Sort u) (match b ((Sort v) (level-equiv u v)) (_ (structural-rest s a b))))   ; C-SORT
+    ((Lam da ba) (match b
+                   ((Lam db bb) (binder-defeq s da ba db bb))   ; C-LAM
+                   (_ (eta? s ba da b))))                       ; C-ETA
+    ((Pi da ba) (match b
+                  ((Pi db bb) (binder-defeq s da ba db bb))     ; C-PI
+                  (_ (structural-rest s a b))))
+    ((FVar j) (match b ((FVar k) (= j k)) (_ (structural-rest s a b))))
+    ((Const n ls) (match b
+                    ((Const m ms) (and (equal n m) (levels-equiv? ls ms)))  ; C-CONST
+                    (_ (structural-rest s a b))))
+    ((App f x) (match b
+                 ((App g y) (or (app-congruence? s a b)         ; C-APP
+                                (structural-rest s a b)))
+                 (_ (structural-rest s a b))))
+    (_ (structural-rest s a b))))
+
+;; CONTRACT  structural-rest
+;;   pre:  as structural; the same-shape cases did not answer (True)
+;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
+;;   rule: C-ETA
+;;   uses: eta?, literal-or-proj?
+(define (structural-rest s a b)
+  (match b
+    ((Lam db bb) (match a
+                   ((Lam da ba) (False))
+                   (_ (eta? s bb db a))))                       ; C-ETA
+    (_ (if (or (literal-or-proj? a) (literal-or-proj? b))
+           (abort (Unsupported) "conversion on literals and projections is not implemented")
+           (False)))))
+
+;; CONTRACT  eta?
+;;   pre:  (Lam dom body) and f well typed in s; f is not a lambda
+;;   post: (True) only if Γ ⊢ f : Πx:A'.B and (λx:dom. body) ≡ (λx:A'. f x).
+;;         Binder congruence checks dom ≡ A' first, so f x is well typed
+;;         when it reaches conversion.
+;;   rule: C-ETA
+;;   uses: whnf, infer, binder-defeq
+;; f has no loose bound variable (ENC-2), so (App f (BVar 0)) needs no
+;; lifting under the new binder.
+(define (eta? s body dom f)
+  (match (whnf s (infer s f))
+    ((Pi fdom fcod) (binder-defeq s dom body fdom (App f (BVar 0))))
+    (_ (False))))

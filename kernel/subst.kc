@@ -1,0 +1,125 @@
+; kernel/subst.kc -- substitution: opening and closing binders, and
+; universe level instantiation.
+;
+; Locally nameless discipline (kernel/encoding.md §3, ENC-2):
+;   * every term that a judgment function receives has no loose bound
+;     variable;
+;   * a binder body has at most (BVar 0) loose (relative to the binder);
+;   * so the value that instantiate substitutes is closed (no loose bound
+;     variable), and no lifting is necessary: substitution of a closed term
+;     cannot capture.
+; None of these functions takes the environment or the context.  Each is a
+; pure function of its arguments (a candidate for define-memo, ADR-016).
+
+;; CONTRACT  instantiate
+;;   pre:  body has loose bound variables only at index 0 (relative to the
+;;         top of body); v has no loose bound variable (ENC-2)
+;;   post: body[v/0]: every loose (BVar 0) of body is replaced by v.  The
+;;         result has no loose bound variable.
+;;   rule: SPEC §2.4 (B[a/x]); used by R-BETA, R-ZETA, T-APP, T-LET
+;;   uses: instantiate-at
+(define (instantiate body v) (instantiate-at body v 0))
+
+;; CONTRACT  instantiate-at
+;;   pre:  off ≥ 0 binders have been entered; v has no loose bound variable
+;;   post: e with the loose index off (relative to the top of e, seen under
+;;         off binders) replaced by v, and every loose index > off lowered
+;;         by 1.  Since v is closed, v needs no lifting under binders.
+;;   rule: SPEC §2.4 (capture-avoiding substitution, O-SUB-1)
+;;   uses: none
+(define (instantiate-at e v off)
+  (match e
+    ((BVar i) (cond ((= i off) v)
+                    ((< off i) (BVar (- i 1)))
+                    (else e)))
+    ((App f a) (App (instantiate-at f v off) (instantiate-at a v off)))
+    ((Lam d b) (Lam (instantiate-at d v off) (instantiate-at b v (+ off 1))))
+    ((Pi d b) (Pi (instantiate-at d v off) (instantiate-at b v (+ off 1))))
+    ((Let t x b) (Let (instantiate-at t v off) (instantiate-at x v off)
+                      (instantiate-at b v (+ off 1))))
+    ((Proj s i x) (Proj s i (instantiate-at x v off)))
+    (_ e)))
+
+;; CONTRACT  open-body
+;;   pre:  body is a binder body (only (BVar 0) loose); k ≥ 0
+;;   post: body[(FVar k)/0]: the body opened with the free variable of
+;;         level k.  The result has no loose bound variable.
+;;   rule: SPEC §2.4 (locally nameless opening, ADR-002)
+;;   uses: instantiate
+(define (open-body body k) (instantiate body (FVar k)))
+
+;; CONTRACT  abstract
+;;   pre:  e has no loose bound variable; k ≥ 0
+;;   post: e with every (FVar k) replaced by the bound variable of the new
+;;         outermost binder.  So (open-body (abstract e k) k) = e
+;;         (O-SUB-2), and the result has only (BVar 0) loose.
+;;   rule: SPEC §2.4 (locally nameless closing); used by T-LAM, T-LET
+;;   uses: abstract-at
+(define (abstract e k) (abstract-at e k 0))
+
+;; CONTRACT  abstract-at
+;;   pre:  off ≥ 0 binders have been entered
+;;   post: e with every (FVar k) replaced by (BVar off), seen under off
+;;         binders
+;;   rule: SPEC §2.4
+;;   uses: none
+(define (abstract-at e k off)
+  (match e
+    ((FVar j) (if (= j k) (BVar off) e))
+    ((App f a) (App (abstract-at f k off) (abstract-at a k off)))
+    ((Lam d b) (Lam (abstract-at d k off) (abstract-at b k (+ off 1))))
+    ((Pi d b) (Pi (abstract-at d k off) (abstract-at b k (+ off 1))))
+    ((Let t x b) (Let (abstract-at t k off) (abstract-at x k off)
+                      (abstract-at b k (+ off 1))))
+    ((Proj s i x) (Proj s i (abstract-at x k off)))
+    (_ e)))
+
+;; CONTRACT  instantiate-levels
+;;   pre:  subst a list of (MkPair name level)
+;;   post: e with every universe parameter p replaced by subst(p), in every
+;;         Sort and every constant instance.  Parameters not in subst stay.
+;;   rule: SPEC §4.2 T[ls/us]; used by T-CONST and R-DELTA (O-LVL-2)
+;;   uses: subst-levels
+(define (instantiate-levels e subst)
+  (match subst
+    ((Nil) e)
+    (_ (subst-levels e subst))))
+
+;; CONTRACT  subst-levels
+;;   pre:  as instantiate-levels
+;;   post: as instantiate-levels
+;;   rule: SPEC §4.2
+;;   uses: level-instantiate, levels-instantiate
+(define (subst-levels e subst)
+  (match e
+    ((Sort l) (Sort (level-instantiate l subst)))
+    ((Const c ls) (Const c (levels-instantiate ls subst)))
+    ((App f a) (App (subst-levels f subst) (subst-levels a subst)))
+    ((Lam d b) (Lam (subst-levels d subst) (subst-levels b subst)))
+    ((Pi d b) (Pi (subst-levels d subst) (subst-levels b subst)))
+    ((Let t x b) (Let (subst-levels t subst) (subst-levels x subst)
+                      (subst-levels b subst)))
+    ((Proj s i x) (Proj s i (subst-levels x subst)))
+    (_ e)))
+
+;; CONTRACT  levels-instantiate
+;;   pre:  ls a list of levels; subst as in instantiate-levels
+;;   post: the list of (level-instantiate l subst) for l in ls
+;;   rule: SPEC §4.2
+;;   uses: level-instantiate
+(define (levels-instantiate ls subst)
+  (match ls
+    ((Nil) (Nil))
+    ((Cons l rest) (Cons (level-instantiate l subst) (levels-instantiate rest subst)))))
+
+;; CONTRACT  zip-pairs
+;;   pre:  xs, ys lists of the same length
+;;   post: the list of (MkPair x y) for corresponding elements
+;;   rule: none (helper: builds the substitution us := ls)
+;;   uses: none
+(define (zip-pairs xs ys)
+  (match xs
+    ((Nil) (Nil))
+    ((Cons x rest)
+     (match ys
+       ((Cons y more) (Cons (MkPair x y) (zip-pairs rest more)))))))

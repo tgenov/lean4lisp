@@ -3,6 +3,8 @@
 ;;;; The shell is NOT part of the trusted computing base for the meaning of
 ;;;; ACCEPTED, with these exceptions, listed in SOUNDNESS.md §2 (TCB):
 ;;;;   verdict.lisp            maps kernel outcomes to verdicts;
+;;;;   kc-bridge.lisp          translates reader output into KC values for the
+;;;;                           KC kernel (input translation, calculus.md §9);
 ;;;;   json.lisp, export.lisp  read the export format.  A bug here can make
 ;;;;                           the kernel check a term that is not the term in
 ;;;;                           the file (R-READ-1).
@@ -26,5 +28,7 @@
    #:aggregate-status
    #:axiom-policy #:make-axiom-policy #:*image-tainted*
    #:status-exit-code
+   ;; KC engines
+   #:kc-prepare-kernel #:certify-report #:*kc-kernel-files* #:kc-kernel-pathnames
    ;; cli
    #:main #:check-file #:call-with-large-stack))

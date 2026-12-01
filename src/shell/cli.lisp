@@ -7,6 +7,14 @@
 ;;;;     --allow-axioms A,B  axiom policy: only these axioms may be used
 ;;;;     --no-axioms         axiom policy: no axioms may be used
 ;;;;     --fuel N            reduction fuel per declaration
+;;;;     --engine E          the kernel: cl (CL kernel, default), kc (KC kernel,
+;;;;                         compiled), kc-ref (KC kernel on the reference
+;;;;                         interpreter kc/ref/interp.lisp)
+;;;;     --certify           after the engine, check every declaration again on
+;;;;                         the KC reference interpreter.  Print CERTIFIED iff
+;;;;                         both runs give the same verdict for every
+;;;;                         declaration; else print each difference and exit 3
+;;;;                         (doc/design/calculus.md §8, item 3)
 ;;;;     --quiet             print only the final status
 ;;;;   lean4lisp rules       print the registered inference rules
 ;;;;
@@ -39,7 +47,7 @@ locale of the process is."
   (let ((n (length path)))
     (and (> n 7) (string= ".ndjson" path :start2 (- n 7)))))
 
-(defun check-file (path &key format (policy (make-axiom-policy))
+(defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify
                              (fuel +default-fuel+) quiet (stream *standard-output*))
   "Check PATH (\"-\" means standard input).  Return the exit code.
 FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
@@ -52,7 +60,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
              (if (string= path "-")
                  (funcall fn (%stdin-utf-8))
                  (with-open-file (in path :external-format :utf-8) (funcall fn in)))))
-      (let ((verdicts
+      (let* ((report nil)
+             (verdicts
               (cond
                 ((string= format "sexp")
                  (let ((decls (handler-case
@@ -62,7 +71,11 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                 (surface-error (c) (give-up :input "~A" c))
                                 (serious-condition (c)
                                   (give-up :input "cannot parse ~A: ~A" path c)))))
-                   (check-all decls :policy policy :fuel fuel)))
+                   (multiple-value-bind (vs env rep)
+                       (check-all decls :policy policy :fuel fuel :engine engine :certify certify)
+                     (declare (ignore env))
+                     (setf report rep)
+                     vs)))
                 ((string= format "ndjson")
                  ;; CHECK-INPUT maps malformed input to REJECTED and an
                  ;; unsupported format version to UNKNOWN.  Only other
@@ -72,15 +85,25 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                    (lambda (in)
                                      (multiple-value-list
                                       (check-input (lambda () (read-export in))
-                                                   :policy policy :fuel fuel))))
+                                                   :policy policy :fuel fuel
+                                                   :engine engine :certify certify))))
                                 (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
                                 (stream-error (c) (give-up :input "cannot read ~A: ~A" path c)))))
+                   (setf report (third items))
                    (first items)))
                 (t (give-up :unsupported "input format ~A is not implemented" format)))))
         (let ((status (aggregate-status verdicts)))
           (unless quiet (dolist (v verdicts) (%print-verdict v stream)))
           (format stream "RESULT ~A (~D declarations)~%" (string-upcase (symbol-name status))
                   (length verdicts))
+          (when certify
+            (cond ((null report)
+                   (format stream "CERTIFIED (KC reference interpreter, ~D items re-checked)~%"
+                           (length verdicts)))
+                  (t (format stream "CERTIFICATION FAILED: the KC reference interpreter disagrees~%")
+                     (dolist (line report) (format stream "  ~A~%" line))
+                     (format *error-output* "CERTIFICATION FAILED (~D differences)~%" (length report))
+                     (return-from check-file 3))))
           (status-exit-code status
                             (and (eq status :unknown)
                                  (some (lambda (v) (eq (verdict-category v) :internal)) verdicts)
@@ -92,7 +115,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--allow-axioms A,B | --no-axioms] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--certify] [--allow-axioms A,B | --no-axioms] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -102,7 +125,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
           ((equal cmd "rules") (print-rules *standard-output*) 0)
           ((equal cmd "check")
            (let ((format nil) (policy (make-axiom-policy)) (fuel +default-fuel+)
-                 (quiet nil) (file nil))
+                 (quiet nil) (file nil) (engine :cl) (certify nil))
              (loop while args
                    do (let ((a (pop args)))
                         (cond ((equal a "--format") (setf format (pop args)))
@@ -113,13 +136,20 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                               ((equal a "--no-axioms") (setf policy (make-axiom-policy :allowed '())))
                               ((equal a "--fuel") (setf fuel (parse-integer (pop args))))
                               ((equal a "--quiet") (setf quiet t))
+                              ((equal a "--certify") (setf certify t))
+                              ((equal a "--engine")
+                               (let ((e (pop args)))
+                                 (setf engine (cond ((equal e "cl") :cl) ((equal e "kc") :kc)
+                                                    ((equal e "kc-ref") :kc-ref)
+                                                    (t (usage *error-output*) (return-from main 4))))))
                               ((and (null file)
                                     (or (string= a "-")
                                         (and (plusp (length a)) (char/= (char a 0) #\-))))
                                (setf file a))
                               (t (usage *error-output*) (return-from main 4)))))
              (if file
-                 (check-file file :format format :policy policy :fuel fuel :quiet quiet)
+                 (check-file file :format format :policy policy :fuel fuel :quiet quiet
+                                  :engine engine :certify certify)
                  (progn (usage *error-output*) 4))))
           (t (usage *error-output*) 4)))
     (serious-condition (c)

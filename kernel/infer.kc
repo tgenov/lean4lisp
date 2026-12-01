@@ -1,0 +1,177 @@
+; kernel/infer.kc -- type inference (SPECIFICATION.md §4).
+;
+; infer always checks every premise of the rule it applies.  There is no
+; infer-only mode, so unchecked input can never skip a premise
+; (SOUNDNESS.md R-K-4).  Every premise failure aborts with (Reject), or
+; with a more specific tag; no premise can fail silently.
+;
+; The premises of each rule run in the order of SPECIFICATION.md §4 (the
+; same order as src/kernel/infer.lisp).
+
+;; CONTRACT  infer
+;;   pre:  s a scope; e satisfies ENC-3 in s (it may contain loose bound
+;;         variables: then the result is an abort (Malformed))
+;;   post: on result T: E; Δ; Γ ⊢ e : T, and T satisfies ENC-2 and ENC-3
+;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET (O-INF-1);
+;;         SPEC §4.8, §4.9 (literals, projections: Unsupported)
+;;   uses: infer-sort, infer-const, infer-app, infer-lam, infer-pi,
+;;         infer-let, scope-local, local-type
+(define (infer s e)
+  (match e
+    ((BVar i) (abort (Malformed) "loose bound variable"))
+    ((FVar k) (local-type (scope-local s k)))                 ; T-VAR
+    ((Sort l) (infer-sort s l))
+    ((Const c ls) (infer-const s c ls))
+    ((App f a) (infer-app s f a))
+    ((Lam d b) (infer-lam s d b))
+    ((Pi d b) (infer-pi s d b))
+    ((Let t v b) (infer-let s t v b))
+    ((NatLit n) (abort (Unsupported) "Nat literals are not supported yet"))
+    ((StrLit cs) (abort (Unsupported) "String literals are not supported yet"))
+    ((Proj sn i x) (abort (Unsupported) "projections are not supported yet"))))
+
+; ------------------------------------------------------------------
+; Premise helpers
+
+;; CONTRACT  ensure-sort
+;;   pre:  ty well typed in s
+;;   post: on result u: whnf ty = Sort u, so ty ≡ Sort u
+;;   rule: SPEC §4 ("Γ ⊢ e : Sort u" premise, ensure-sort)
+;;   uses: whnf
+(define (ensure-sort s ty)
+  (match (whnf s ty)
+    ((Sort u) u)
+    (_ (abort (Reject) "expected a sort"))))
+
+;; CONTRACT  ensure-pi
+;;   pre:  ty well typed in s
+;;   post: on result (Pi A B): whnf ty = Πx:A.B, so ty ≡ Πx:A.B
+;;   rule: T-APP (premise Γ ⊢ f : Πx:A.B)
+;;   uses: whnf
+(define (ensure-pi s ty)
+  (let w (whnf s ty)
+    (match w
+      ((Pi d b) w)
+      (_ (abort (Reject) "expected a function type")))))
+
+;; CONTRACT  ensure-defeq
+;;   pre:  expected, actual well typed in s
+;;   post: on return: E; Δ; Γ ⊢ expected ≡ actual
+;;   rule: SPEC §4 (conversion premise Γ ⊢ A ≡ A')
+;;   uses: defeq
+(define (ensure-defeq s expected actual)
+  (if (defeq s expected actual)
+      (True)
+      (abort (Reject) "type mismatch")))
+
+;; CONTRACT  well-scoped?
+;;   pre:  s a scope, l a level
+;;   post: (True) iff every parameter of l is in Δ (Δ ⊢ l ok)
+;;   rule: SPEC §3.2 well-scopedness; T-SORT, T-CONST
+;;   uses: level-params-of, all?, member?
+(define (well-scoped? s l)
+  (let us (scope-uparams s)
+    (all? (lambda (p) (member? p us)) (level-params-of l (Nil)))))
+
+;; CONTRACT  check-expr
+;;   pre:  e satisfies ENC-3 in s; expected well typed in s
+;;   post: on return: E; Δ; Γ ⊢ e : expected
+;;   rule: SPEC §4 (checking means infer, then conversion)
+;;   uses: infer, ensure-defeq
+(define (check-expr s e expected)
+  (ensure-defeq s expected (infer s e)))
+
+; ------------------------------------------------------------------
+; Rules
+
+;; CONTRACT  infer-sort
+;;   pre:  s a scope, l a level
+;;   post: on result T: Γ ⊢ Sort l : Sort (succ l), with T = Sort (succ l)
+;;   rule: T-SORT      params(u) ⊆ Δ  ⟹  Γ ⊢ Sort u : Sort (succ u)
+;;   uses: well-scoped?
+(define (infer-sort s l)
+  (if (well-scoped? s l)
+      (Sort (Succ l))
+      (abort (Reject) "universe level uses an undeclared parameter")))
+
+;; CONTRACT  infer-const
+;;   pre:  s a scope; c a name; ls a list of levels
+;;   post: on result T: Γ ⊢ c.{ls} : T, with T = type(c)[ls/us]
+;;   rule: T-CONST     (c.{us} : T) ∈ E, |ls| = |us|, params(ls) ⊆ Δ
+;;                     ⟹  Γ ⊢ c.{ls} : T[ls/us]
+;;   uses: env-lookup, constant-uparams, constant-type, well-scoped?,
+;;         instantiate-levels, zip-pairs
+(define (infer-const s c ls)
+  (match (env-lookup (scope-env s) c)
+    ((None) (abort (Reject) "unknown constant"))
+    ((Some info)
+     (let us (constant-uparams info)
+       (cond
+         ((not (= (length ls) (length us)))
+          (abort (Reject) "wrong number of universe levels"))
+         ((not (all? (lambda (l) (well-scoped? s l)) ls))
+          (abort (Reject) "universe levels use an undeclared parameter"))
+         (else (instantiate-levels (constant-type info) (zip-pairs us ls))))))))
+
+;; CONTRACT  infer-pi
+;;   pre:  (Pi d b) satisfies ENC-3 in s, and b has only (BVar 0) loose
+;;   post: on result T: Γ ⊢ Πx:d. b : T, with T = Sort (imax u v)
+;;   rule: T-PI        Γ ⊢ A : Sort u,  Γ, x:A ⊢ B : Sort v
+;;                     ⟹  Γ ⊢ (Πx:A. B) : Sort (imax u v)
+;;   uses: ensure-sort, infer, scope-push, scope-depth, open-body
+(define (infer-pi s d b)
+  (let* ((u (ensure-sort s (infer s d)))
+         (k (scope-depth s))
+         (inner (scope-push s (LocalDecl d)))
+         (v (ensure-sort inner (infer inner (open-body b k)))))
+    (Sort (IMax u v))))
+
+;; CONTRACT  infer-lam
+;;   pre:  (Lam d b) satisfies ENC-3 in s, and b has only (BVar 0) loose
+;;   post: on result T: Γ ⊢ λx:d. b : T, with T = Πx:d. B
+;;   rule: T-LAM       Γ ⊢ A : Sort u,  Γ, x:A ⊢ b : B
+;;                     ⟹  Γ ⊢ (λx:A. b) : (Πx:A. B)
+;;   uses: ensure-sort, infer, scope-push, scope-depth, open-body, abstract
+(define (infer-lam s d b)
+  (let* ((u (ensure-sort s (infer s d)))
+         (k (scope-depth s))
+         (inner (scope-push s (LocalDecl d)))
+         (body-type (infer inner (open-body b k))))
+    (Pi d (abstract body-type k))))
+
+;; CONTRACT  infer-app
+;;   pre:  (App f a) satisfies ENC-3 in s
+;;   post: on result T: Γ ⊢ f a : T, with T = B[a/x]
+;;   rule: T-APP       Γ ⊢ f : Πx:A. B,  Γ ⊢ a : A',  Γ ⊢ A ≡ A'
+;;                     ⟹  Γ ⊢ f a : B[a/x]
+;;   uses: ensure-pi, infer, ensure-defeq, instantiate
+(define (infer-app s f a)
+  (match (ensure-pi s (infer s f))
+    ((Pi dom cod)
+     (let arg-type (infer s a)
+       (seq (ensure-defeq s dom arg-type)                     ; Γ ⊢ A ≡ A'
+            (instantiate cod a))))))
+
+;; CONTRACT  infer-let
+;;   pre:  (Let t v b) satisfies ENC-3 in s, and b has only (BVar 0) loose
+;;   post: on result T: Γ ⊢ let x:t := v; b : T, with T = B[v/x]
+;;   rule: T-LET       Γ ⊢ A : Sort u,  Γ ⊢ v : A',  Γ ⊢ A ≡ A',
+;;                     Γ, x:A:=v ⊢ b : B  ⟹  Γ ⊢ (let x:A := v; b) : B[v/x]
+;;   uses: ensure-sort, infer, ensure-defeq, scope-push, scope-depth,
+;;         open-body, abstract, instantiate
+(define (infer-let s t v b)
+  (let* ((u (ensure-sort s (infer s t)))
+         (val-type (infer s v))
+         (ok (ensure-defeq s t val-type))                     ; Γ ⊢ A ≡ A'
+         (k (scope-depth s))
+         (inner (scope-push s (LocalDef t v)))
+         (body-type (infer inner (open-body b k))))
+    (instantiate (abstract body-type k) v)))
+
+;; CONTRACT  seq
+;;   pre:  none
+;;   post: b.  KC evaluates arguments left to right, so (seq a b) runs the
+;;         premise a (which may abort) before it returns b.
+;;   rule: none (helper)
+;;   uses: none
+(define (seq a b) b)
