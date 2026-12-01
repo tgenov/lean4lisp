@@ -50,6 +50,14 @@
   :judgment "a ~>* a',  b ~>* b',  a' ≡ b'  ⟹  a ≡ b" :spec "SPEC §6 C-RED")
 (defrule-doc conv-eta :kind :conversion
   :judgment "Γ ⊢ f : Πx:A.B,  Γ,x:A ⊢ b[x] ≡ f x  ⟹  (λx:A.b) ≡ f" :spec "SPEC §6 C-ETA")
+(defrule-doc conv-proj :kind :conversion
+  :judgment "e ≡ e'  ⟹  proj S i e ≡ proj S i e'" :spec "SPEC §6 C-PROJ")
+(defrule-doc conv-eta-struct :kind :conversion
+  :judgment "t = c.{ls} ps b₀…bₙ₋₁ (S structure-like, not a proposition),  type(s) ≡ type(t),  proj S i s ≡ bᵢ  ⟹  s ≡ t"
+  :spec "SPEC §6 C-ETA-STRUCT")
+(defrule-doc conv-unit :kind :conversion
+  :judgment "whnf(type(s)) = S.{ls} ps, S structure-like with a constructor of zero fields,  type(s) ≡ type(t)  ⟹  s ≡ t"
+  :spec "SPEC §6 C-UNIT")
 (defrule-doc conv-proof-irrel :kind :conversion
   :judgment "Γ ⊢ a : T,  Γ ⊢ T : Prop,  Γ ⊢ b : T',  T ≡ T'  ⟹  a ≡ b"
   :spec "SPEC §6 C-PROOF-IRREL")
@@ -99,6 +107,40 @@ are derived here (see the file header)."
     (let ((ta (infer-type a)))
       (and (proposition-p ta)
            (defeq-p ta (infer-type b))))))
+
+(defun eta-struct-p (s tm)
+  "C-ETA-STRUCT, one direction: TM is a fully applied constructor of a
+structure-like type that is not a proposition.  [MATH] Not for
+propositions (SOUNDNESS.md R-PROP-1).  Partial constructor applications are
+not expanded (arena bugs/eta-ctor-alias)."
+  (let* ((h (get-app-fn tm))
+         (info (and (const-p h) (env-lookup *env* (const-name h)))))
+    (when (and info (eq (constant-kind info) :constructor))
+      (let* ((cv (constant-extra info))
+             (sname (constructor-val-induct cv))
+             (p (constructor-val-num-params cv))
+             (args (get-app-args tm)))
+        (when (and (structure-like-val *env* sname)
+                   (= (length args) (+ p (constructor-val-num-fields cv))))
+          (with-rule (conv-eta-struct)
+            (let ((ty (whnf (infer-type tm))))
+              (and (not (struct-instance-prop-p ty))
+                   (defeq-p (infer-type s) ty)
+                   (loop for i from 0
+                         for b in (nthcdr p args)
+                         always (defeq-p (mk-proj sname i s) b))))))))))
+
+(defun unit-like-p (a b)
+  "C-UNIT: A and B have the same type, a structure-like type whose
+constructor has zero fields."
+  (with-rule (conv-unit)
+    (let* ((type-a (whnf (infer-type a)))
+           (h (get-app-fn type-a)))
+      (and (const-p h)
+           (multiple-value-bind (iv cinfo) (structure-like-val *env* (const-name h))
+             (and iv
+                  (zerop (constructor-val-num-fields (constant-extra cinfo)))
+                  (defeq-p type-a (infer-type b))))))))
 
 (defun same-head-const-p (a b)
   (let ((ha (get-app-fn a)) (hb (get-app-fn b)))
@@ -174,16 +216,22 @@ Unfolding order affects only performance, never the answer's soundness."
      (with-rule (conv-sort) (level-equiv (sort-level a) (sort-level b))))
     ((or (and (lam-p a) (lam-p b)) (and (pi-p a) (pi-p b)))
      (binder-defeq-p a b))
-    ((and (fvar-p a) (fvar-p b)) (= (fvar-id a) (fvar-id b)))
-    ((and (const-p a) (const-p b))
-     (with-rule (conv-const)
-       (and (eq (const-name a) (const-name b))
-            (levels-equiv-p (const-levels a) (const-levels b)))))
+    ((and (fvar-p a) (fvar-p b) (= (fvar-id a) (fvar-id b))) t)
+    ((and (const-p a) (const-p b) (eq (const-name a) (const-name b))
+          (with-rule (conv-const) (levels-equiv-p (const-levels a) (const-levels b))))
+     t)
+    ((and (proj-p a) (proj-p b) (eq (proj-struct-name a) (proj-struct-name b))
+          (= (proj-index a) (proj-index b))
+          (with-rule (conv-proj) (defeq-p (proj-struct a) (proj-struct b))))
+     t)
     ((and (app-p a) (app-p b) (app-congruence-p a b)) t)
     ((and (lam-p a) (not (lam-p b))) (eta-p a b))
     ((and (lam-p b) (not (lam-p a))) (eta-p b a))
-    ((or (nat-lit-p a) (nat-lit-p b) (str-lit-p a) (str-lit-p b) (proj-p a) (proj-p b))
-     (unsupported "conversion on literals and projections is not implemented"))
+    ((or (nat-lit-p a) (nat-lit-p b) (str-lit-p a) (str-lit-p b))
+     (unsupported "conversion on literals is not implemented"))
+    ((eta-struct-p a b) t)
+    ((eta-struct-p b a) t)
+    ((unit-like-p a b) t)
     (t nil)))
 
 (defun ensure-defeq (a b)

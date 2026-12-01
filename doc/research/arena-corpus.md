@@ -236,7 +236,54 @@ Conclusions:
 - Run the `perf/` tests with `-j 1`, or skip them with `--skip perf/` during development. Use `--arena-timeouts` to get the arena limits.
 - Wall times on this machine are not comparable with the times in `results.json`.
 
-## Our checker today
+## Our checker: results per milestone stage
+
+Command (Apple M-series laptop, shared with other jobs):
+
+```sh
+make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 --jobs 4 --skip perf/magma --quiet
+```
+
+234 tests run; the 4 `perf/magma-*` tests are skipped (memory, see above).
+
+| Stage | WRONG ACCEPT | correct accept | correct reject | wrong reject | declined | error | timeout |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Before M3 (M2 kernel, NDJSON reader) | 0 | 31 | 15 | 0 | 188 | 0 | 0 |
+| M3 stage 1: inductive declarations, generated recursors, I-EXPORT | 0 | 73 | 81 | 44 | 36 | 0 | 0 |
+| M3 stage 2: R-IOTA, R-IOTA-K, theorems unfold (Q-3), safe `opaque` records | 0 | 85 | 63 | 3 | 83 | 0 | 0 |
+| M3 stage 3: T-PROJ, R-PROJ, C-PROJ, C-ETA-STRUCT, C-UNIT, R-IOTA-ETA | 0 | 96 | 76 | 0 | 62 | 0 | 0 |
+| M3 stage 4: quotients (Q-INIT, R-QUOT) | 0 | 102 | 77 | 0 | 55 | 0 | 0 |
+| V-6: a safe declaration that uses an unsafe or partial constant is rejected | 0 | 102 | 79 | 0 | 53 | 0 | 0 |
+
+Notes on stage 1:
+
+- Every wrong reject needs a reduction that stage 1 does not have: iota (R-IOTA, for example `tutorial/078_boolRecEqns`, and the `brecOn` definitions that the equation compiler makes, which fail as `Nat.brecOn.go … type mismatch`), K-iota (`099_ruleK`) or unit eta (`108_unitEta1`). Before stage 1 these tests were declined, because their inductive records were pending. A wrong reject is not a soundness failure; stage 2 and stage 3 address them.
+- Some correct rejects of stage 1 come from a missing reduction, not from the intended check. The intended checks of the inductive `bad/` tests are pinned by `inductive-export-arena-forgeries` (the inductive declaration itself is rejected, by the named rule).
+- Declined: projections (`proj`, M3 stage 3), Nat and String literals (M2-LIT), `quot` (stage 4), `opaque` records (export reader) and nested inductives (I-NESTED).
+
+Notes on stage 2:
+
+- 18 correct rejects of stage 1 became declined. They were rejected only because iota was missing; with iota, the checker reaches a projection or a literal and declines. This is the intended change: a rejection must come from a rule, not from a missing reduction.
+- The 3 wrong rejects need structure eta on the major premise (`075_typeSingletonRecReduction`, R-IOTA-ETA) and unit eta (`108_unitEta1`, `109_unitEta2`, C-UNIT). Stage 3 adds both.
+- Declines (83): 47 reach a projection first, 8 a `quot` record, 3 nested inductives, 4 fuel exhaustion, the rest literals, unsafe or partial declarations, and dependencies.
+
+Notes on stage 3:
+
+- No wrong reject remains.
+- Declines (62): 39 reach a Nat literal first (milestone M2-LIT), 7 a `quot` record (stage 4), 4 a nested inductive (stage 5), 5 fuel exhaustion (perf tests: `church-numerals`, `discarded-argument`, `discarded-argument-match`, `refute-cheap-last`, `shared-subterm`), 2 unsafe or partial declarations, and 5 only dependencies of these.
+
+Notes on stage 4:
+
+- `tutorial/126` … `131` are accepted; `bugs/quot-bad-type` is rejected by Q-INIT.
+- Declines (55): Nat literals 39 (the largest group; milestone M2-LIT), nested inductives 4, fuel exhaustion 5, unsafe or partial 2 (`140_falseFromUnsafe`, `141_falseFromPartial`; the reference kernel rejects them, see below), dependencies only 5.
+
+Notes after V-6:
+
+- `140_falseFromUnsafe` and `141_falseFromPartial` are correct rejects.
+- Remaining declines (53): Nat or String literals 39 (M2-LIT), nested inductives 4 (`bugs/nested-*`, `rec-rule-proof-irrel-nested`; all `bad/`), fuel exhaustion 5 (performance of lazy delta on the Courant–Leroy tests `church-numerals`, `discarded-argument`, `discarded-argument-match`, `refute-cheap-last`, `shared-subterm`), and 5 whose first non-dependency decline is one of these.
+- I-EXPORT conversion path: on the `good/` corpus, 220 claimed recursor types and rules are not syntactically equal to the generated ones. In every case the difference is a type annotation (`outParam` and similar) in a parameter type, which the reference kernel removes (SPECIFICATION.md §7.7, Divergences). The claims type-check and convert.
+
+## Our checker before the NDJSON reader (historical)
 
 `./build/lean4lisp check --format ndjson -` does not yet read NDJSON. The current CLI does not know `--format ndjson`. It prints the usage text and gives exit 4 (UNKNOWN, input). Thus the harness gives:
 

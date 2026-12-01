@@ -34,7 +34,10 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "reduce")
                (:file "defeq")
                (:file "infer")
-               (:file "decl")))
+               (:file "decl")
+               (:file "inductive")
+               (:file "quot")
+               (:file "input")))
 
 (defsystem "lean4lisp"
   :description "Independent Lean 4 proof checker: kernel and shell."
@@ -78,6 +81,9 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-verdict")
                (:file "test-json")
                (:file "test-export")
+               (:file "test-inductive")
+               (:file "test-structure")
+               (:file "test-quot")
                (:file "test-properties")
                (:file "test-kc")
                (:file "test-tcb"))

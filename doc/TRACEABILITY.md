@@ -17,6 +17,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `infer-lam` | SPEC §4.5 T-LAM | Γ ⊢ A : Sort u,   Γ, x:A ⊢ b : B   ⟹   Γ ⊢ (λx:A. b) : (Πx:A. B) | `src/kernel/infer.lisp` `RULE/INFER-LAM` |
 | `infer-let` | SPEC §4.7 T-LET | Γ ⊢ A : Sort u,  Γ ⊢ v : A',  Γ ⊢ A ≡ A',  Γ, x:A:=v ⊢ b : B   ⟹   Γ ⊢ (let x:A := v; b) : B[v/x] | `src/kernel/infer.lisp` `RULE/INFER-LET` |
 | `infer-pi` | SPEC §4.4 T-PI | Γ ⊢ A : Sort u,   Γ, x:A ⊢ B : Sort v   ⟹   Γ ⊢ (Πx:A. B) : Sort (imax u v) | `src/kernel/infer.lisp` `RULE/INFER-PI` |
+| `infer-proj` | SPEC §4.9 T-PROJ | Γ ⊢ e : S.{ls} ps,  S structure-like,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs) | `src/kernel/infer.lisp` `RULE/INFER-PROJ` |
 | `infer-sort` | SPEC §4.1 T-SORT | params(u) ⊆ Δ   ⟹   Γ ⊢ Sort u : Sort (succ u) | `src/kernel/infer.lisp` `RULE/INFER-SORT` |
 
 ## Reduction rules
@@ -24,7 +25,12 @@ Each row is one rule. The **Spec** column names the section and tag in
 | Rule | Spec | Judgment | Implementation |
 |---|---|---|---|
 | `beta` | SPEC §5.1 R-BETA | (λx:A. b) a  ~>  b[a/x] | `src/kernel/reduce.lisp` |
-| `delta` | SPEC §5.1 R-DELTA | c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E | `src/kernel/reduce.lisp` |
+| `delta` | SPEC §5.1 R-DELTA | c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E or (theorem c.{us} : T := v) ∈ E | `src/kernel/reduce.lisp` |
+| `iota` | SPEC §5.1 R-IOTA | I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra   if whnf(m) = c ps' bs, c a ctor of I, \|bs\| = nfields(c) | `src/kernel/reduce.lisp` |
+| `iota-eta` | SPEC §5.1 R-IOTA-ETA | I.rec … m …: m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)   if I is structure-like, whnf(type(m)) = I.{ls} ps, I.{ls} ps is not a proposition, m is not a constructor application | `src/kernel/reduce.lisp` |
+| `iota-k` | SPEC §5.1 R-IOTA-K | K-like I.rec: m ~> c.{ls'} ps'   if whnf(type(m)) = I.{ls'} ps' is  and  type(c.{ls'} ps') ≡ type(m) | `src/kernel/reduce.lisp` |
+| `proj-reduce` | SPEC §5.1 R-PROJ | proj S i e  ~>  bᵢ   if whnf(e) = c ps b₀ … bₙ₋₁ with c the constructor of S | `src/kernel/reduce.lisp` |
+| `quot-reduce` | SPEC §5.1 R-QUOT | Quot.lift α r β f h (Quot.mk α' r' a) extra ~> f a extra;   Quot.ind α r β h (Quot.mk α' r' a) extra ~> h a extra | `src/kernel/reduce.lisp` |
 | `zeta` | SPEC §5.1 R-ZETA | let x:A := v; b  ~>  b[v/x] | `src/kernel/reduce.lisp` |
 | `zeta-fvar` | SPEC §5.1 R-ZETA-FVAR | x  ~>  v   if (x : A := v) ∈ Γ | `src/kernel/reduce.lisp` |
 
@@ -36,10 +42,13 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `conv-binder` | SPEC §6 C-PI, C-LAM | A ≡ A',  Γ,x:A ⊢ b[x] ≡ b'[x]  ⟹  (Πx:A.b) ≡ (Πx:A'.b'), same for λ | `src/kernel/defeq.lisp` |
 | `conv-const` | SPEC §6 C-CONST | \|ls\|=\|ls'\|, lsᵢ == ls'ᵢ  ⟹  c.{ls} ≡ c.{ls'} | `src/kernel/defeq.lisp` |
 | `conv-eta` | SPEC §6 C-ETA | Γ ⊢ f : Πx:A.B,  Γ,x:A ⊢ b[x] ≡ f x  ⟹  (λx:A.b) ≡ f | `src/kernel/defeq.lisp` |
+| `conv-eta-struct` | SPEC §6 C-ETA-STRUCT | t = c.{ls} ps b₀…bₙ₋₁ (S structure-like, not a proposition),  type(s) ≡ type(t),  proj S i s ≡ bᵢ  ⟹  s ≡ t | `src/kernel/defeq.lisp` |
+| `conv-proj` | SPEC §6 C-PROJ | e ≡ e'  ⟹  proj S i e ≡ proj S i e' | `src/kernel/defeq.lisp` |
 | `conv-proof-irrel` | SPEC §6 C-PROOF-IRREL | Γ ⊢ a : T,  Γ ⊢ T : Prop,  Γ ⊢ b : T',  T ≡ T'  ⟹  a ≡ b | `src/kernel/defeq.lisp` |
 | `conv-reduce` | SPEC §6 C-RED | a ~>* a',  b ~>* b',  a' ≡ b'  ⟹  a ≡ b | `src/kernel/defeq.lisp` |
 | `conv-refl` | SPEC §6 C-REFL | e ≡ e   (alpha-equivalent terms) | `src/kernel/defeq.lisp` |
 | `conv-sort` | SPEC §6 C-SORT | u == v  ⟹  Sort u ≡ Sort v | `src/kernel/defeq.lisp` |
+| `conv-unit` | SPEC §6 C-UNIT | whnf(type(s)) = S.{ls} ps, S structure-like with a constructor of zero fields,  type(s) ≡ type(t)  ⟹  s ≡ t | `src/kernel/defeq.lisp` |
 
 ## Declaration rules
 
@@ -52,4 +61,18 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `decl-opaque` | SPEC §7 D-OPAQUE | us; · ⊢ T : Sort u,  us; · ⊢ v : T   ⟹   E ⊢ (opaque c.{us} : T := v) ok   (no equation) | `src/kernel/decl.lisp` |
 | `decl-theorem` | SPEC §7 D-THM | us; · ⊢ T : Prop,  us; · ⊢ v : T   ⟹   E ⊢ (theorem c.{us} : T := v) ok | `src/kernel/decl.lisp` |
 | `decl-uparams` | SPEC §7 D-UPARAMS | the universe parameters us are pairwise distinct | `src/kernel/decl.lisp` |
+| `ind-closed` | SPEC §7.7 I-CLOSED | T_j and C have no loose bound variables and no free variables | `src/kernel/inductive.lisp` |
+| `ind-ctor` | SPEC §7.7 I-CTOR | E,I ⊢ C : Sort s,  C = Π (ps' : P') (bs : F), R  (manifest Π),  P'ᵢ ≡ Pᵢ | `src/kernel/inductive.lisp` |
+| `ind-elim` | SPEC §7.7 I-ELIM | large ⟺ 1 ≤ ℓ, or (one type, and zero ctors or one ctor whose fields are proofs or index arguments) | `src/kernel/inductive.lisp` |
+| `ind-export` | SPEC §7.7 I-EXPORT | each claimed datum = the derived datum (types and rhs: claim well typed, then ≡) | `src/kernel/inductive.lisp` |
+| `ind-fresh` | SPEC §7.7 I-FRESH | names(I_j), names(c), I_j.rec ∉ dom(E), pairwise distinct | `src/kernel/inductive.lisp` |
+| `ind-k` | SPEC §7.7 I-K | k ⟺ ℓ == 0, one type, one ctor, zero fields | `src/kernel/inductive.lisp` |
+| `ind-mutual` | SPEC §7.7 I-MUTUAL | P_j ≡ P_1 (same parameter fvars),  ℓ_j == ℓ_1 | `src/kernel/inductive.lisp` |
+| `ind-nested` | SPEC §7.7 I-NESTED | a field J As (J an existing inductive, some I_j in As) is a nested occurrence: UNSUPPORTED | `src/kernel/inductive.lisp` |
+| `ind-pos` | SPEC §7.7 I-POS | pos(F): whnf F has no occurrence, or is Π y:D. E with no occurrence in D and pos(E), or is I_j.{us} ps idx with no occurrence in idx | `src/kernel/inductive.lisp` |
+| `ind-rec` | SPEC §7.7 I-REC | I_j.rec.{[u,] us} : Π ps motives minors (is : X_j) (t : I_j ps is), motive_j is t;  rules: c ↦ λ ps motives minors bs, minor_c bs ihs | `src/kernel/inductive.lisp` |
+| `ind-result` | SPEC §7.7 I-RESULT | R = I_k.{us} ps idx  (syntactic),  no I_j occurs in idx | `src/kernel/inductive.lisp` |
+| `ind-type` | SPEC §7.7 I-TYPE | us; · ⊢ T_j : Sort s,  T_j ~>* Π (ps : P) (is : X_j), Sort ℓ_j,  \|ps\| = p | `src/kernel/inductive.lisp` |
+| `ind-univ` | SPEC §7.7 I-UNIV | Fᵢ : Sort sᵢ  ⟹  sᵢ ≤ ℓ  or  ℓ == 0 | `src/kernel/inductive.lisp` |
+| `quot-init` | SPEC §7.6 Q-INIT | Eq, Eq.refl have their fixed shape;  name and kind agree;  T = the fixed type of the kind;  us; · ⊢ T : Sort s | `src/kernel/quot.lisp` |
 

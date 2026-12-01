@@ -60,4 +60,24 @@
    #:decl #:decl-p #:make-axiom-decl #:make-definition-decl #:make-theorem-decl
    #:make-opaque-decl
    #:decl-name #:decl-kind #:decl-level-params #:decl-type #:decl-value #:decl-hint
-   #:check-declaration #:add-declaration))
+   #:check-declaration #:add-declaration
+   ;; derived data of inductive constants
+   #:constant-extra #:inductive-val #:inductive-val-p #:inductive-val-num-params
+   #:inductive-val-num-indices #:inductive-val-all #:inductive-val-ctors
+   #:inductive-val-is-rec #:inductive-val-is-reflexive #:inductive-val-result-level
+   #:constructor-val #:constructor-val-p #:constructor-val-induct #:constructor-val-cidx
+   #:constructor-val-num-params #:constructor-val-num-fields
+   #:recursor-val #:recursor-val-p #:recursor-val-induct #:recursor-val-all
+   #:recursor-val-num-params #:recursor-val-num-indices #:recursor-val-num-motives
+   #:recursor-val-num-minors #:recursor-val-rules #:recursor-val-k
+   #:recursor-rule #:recursor-rule-ctor #:recursor-rule-nfields #:recursor-rule-rhs
+   ;; inductive declarations
+   #:inductive-decl #:inductive-decl-p #:make-inductive-decl #:inductive-decl-types
+   #:inductive-decl-level-params #:inductive-decl-num-params #:inductive-decl-claims
+   #:make-inductive-claims #:make-type-claim #:make-ctor-claim #:make-rec-claim
+   #:check-inductive #:add-inductive #:recursor-name
+   ;; quotients
+   #:quot-decl #:quot-decl-p #:make-quot-decl #:quot-decl-name #:quot-decl-kind
+   #:check-quot #:add-quot #:quot-fixed-type
+   ;; input items
+   #:input-item-p #:input-name #:input-names #:input-constants #:add-input))

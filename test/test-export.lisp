@@ -178,24 +178,28 @@
 (deftest export-unsafe-and-partial-are-unknown ()
   (let ((vs (file-verdicts "unsafe-decls.ndjson")))
     (check (equal (verdict-summary vs)
-                  '(("U" :unknown :unsupported) ("q" :unknown :dependency)
+                  '(("U" :unknown :unsupported) ("q" :rejected :kernel-rule)
                     ("V" :unknown :unsupported) ("W" :unknown :unsupported)
-                    ("r" :unknown :dependency)))
+                    ("r" :rejected :kernel-rule)))
            "~S" (verdict-summary vs))
     (check (search "unsafe/partial declarations are outside proof checking"
                    (verdict-message (first vs))))
-    (check (eq (aggregate-status vs) :unknown))))
+    ;; V-6: a safe declaration that uses an unsafe or partial constant is
+    ;; rejected (arena tutorial/140_falseFromUnsafe, 141_falseFromPartial).
+    (check (search "uses the unsafe or partial constant" (verdict-message (second vs))))
+    (check (eq (aggregate-status vs) :rejected))))
 
 (deftest export-unsupported-declarations ()
   (let ((vs (file-verdicts "unsupported-decls.ndjson")))
-    ;; The dependents get [dependency], not [kernel-rule]: the names of the
-    ;; pending items are marked failed (V-4).
+    ;; MyTrue is an unsafe inductive, so it is a pending item.  t and the safe
+    ;; opaque O (M-4) use it directly: REJECTED (V-6).  s uses O, which failed
+    ;; but is not unsafe: UNKNOWN [dependency] (V-4).
     (check (equal (verdict-summary vs)
-                  '(("MyTrue" :unknown :unsupported) ("t" :unknown :dependency)
-                    ("Quot" :unknown :unsupported) ("O" :unknown :unsupported)
+                  '(("MyTrue" :unknown :unsupported) ("t" :rejected :kernel-rule)
+                    ("O" :rejected :kernel-rule)
                     ("s" :unknown :dependency) ("free" :accepted :ok)))
            "~S" (verdict-summary vs))
-    (check (eq (aggregate-status vs) :unknown)))
+    (check (eq (aggregate-status vs) :rejected)))
   (let ((ind (first (read-export-file "unsupported-decls.ndjson"))))
     (check (pending-item-p ind))
     (check (eq (pending-item-kind ind) :inductive))
@@ -208,6 +212,16 @@
       (check (eq (getf (first (getf data :ctors)) :induct) (nm "MyTrue")))
       (check (eq (getf rec :k) t))
       (check (= (getf (first (getf rec :rules)) :nfields) 0)))))
+
+(deftest export-opaque-declarations ()
+  ;; M-4: a safe opaque record is a kernel opaque declaration.  An unsafe one
+  ;; is a pending item (M-5).
+  (let ((vs (file-verdicts "opaque-decls.ndjson")))
+    (check (equal (verdict-summary vs)
+                  '(("A" :accepted :ok) ("a" :accepted :ok) ("O" :accepted :ok)
+                    ("U" :unknown :unsupported)))
+           "~S" (verdict-summary vs)))
+  (check (eq (decl-kind (third (read-export-file "opaque-decls.ndjson"))) :opaque)))
 
 (deftest export-arena-static-tests ()
   ;; Expected: :accepted, :rejected (we saw the kernel reject it), or
@@ -242,7 +256,8 @@
     (check (= 1 (code (export-path "duplicate-index.ndjson"))))
     (check (= 1 (code (export-path "bad-utf8.ndjson"))))
     (check (= 2 (code (export-path "version-3-0-0.ndjson"))))
-    (check (= 2 (code (export-path "unsupported-decls.ndjson"))))
+    (check (= 1 (code (export-path "unsupported-decls.ndjson"))))
+    (check (= 2 (code (export-path "opaque-decls.ndjson"))))
     (check (= 4 (code (export-path "no-such-file.ndjson"))))
     (check (= 0 (code (export-path "poly-id.ndjson") :format "ndjson")))
     ;; Without --format, only the .ndjson extension selects the reader.

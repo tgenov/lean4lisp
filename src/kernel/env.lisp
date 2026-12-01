@@ -1,10 +1,17 @@
 ;;;; env.lisp -- the global environment of checked constants.
 ;;;;
 ;;;; Invariant ENV-1 (validated vs unvalidated): the environment holds only
-;;;; CONSTANT-INFO objects.  Only decl.lisp constructs them, and only after the
-;;;; full check of a declaration succeeds.  Input declarations are DECLARATION
-;;;; objects (decl.lisp), a different type, so an unchecked declaration cannot
-;;;; enter the environment by accident.
+;;;; CONSTANT-INFO objects.  Only decl.lisp, inductive.lisp and quot.lisp
+;;;; construct them, and only after the full check of a declaration succeeds.
+;;;; Input declarations are DECL and INDUCTIVE-DECL objects, different types,
+;;;; so an unchecked declaration cannot enter the environment by accident.
+;;;;
+;;;; Staging (inductive.lisp): while it checks an inductive block, the kernel
+;;;; adds the block's constants to an EXTENSION of the environment.  An
+;;;; extension has its own table and a parent.  ENV-LOOKUP and the duplicate
+;;;; check of %ENV-ADD search the whole parent chain, so an extension can never
+;;;; hide or replace a constant of its parent.  The extension is discarded after
+;;;; the check; only the final constants enter the real environment.
 ;;;;
 ;;;; Invariant ENV-2 (monotone): constants are added, never removed or
 ;;;; replaced.  A judgment established in environment E stays valid in every
@@ -16,30 +23,121 @@
 (in-package #:lean4lisp.kernel)
 
 (defstruct (constant-info (:constructor %make-constant-info
-                              (name kind level-params type value height hint axioms))
+                              (name kind level-params type value height hint axioms
+                               &optional extra))
                           (:conc-name constant-) (:copier nil))
   (name nil :type name :read-only t)
-  (kind nil :type (member :axiom :definition :theorem :opaque) :read-only t)
+  (kind nil :type (member :axiom :definition :theorem :opaque
+                          :inductive :constructor :recursor :quot)
+        :read-only t)
   (level-params nil :type list :read-only t)
   (type nil :type expr :read-only t)
   (value nil :type (or null expr) :read-only t)  ; NIL for axioms
   (height 0 :type (integer 0) :read-only t)      ; definitional height (delta order)
   (hint nil :read-only t)                        ; recorded reducibility hint; no rule reads it
-  (axioms nil :type list :read-only t))          ; transitive axiom dependencies
+  (axioms nil :type list :read-only t)           ; transitive axiom dependencies
+  ;; Derived data of an inductive, constructor, recursor or quotient constant
+  ;; (an INDUCTIVE-VAL, CONSTRUCTOR-VAL, RECURSOR-VAL or a QUOT kind keyword).
+  ;; The kernel computes it; it never comes from the input.
+  (extra nil :read-only t))
+
+;;; Derived data (SPECIFICATION.md §7.7).  inductive.lisp builds these values
+;;; only from checked declarations.  reduce.lisp and infer.lisp read them.
+(defstruct (inductive-val (:constructor %make-inductive-val
+                              (num-params num-indices all ctors is-rec is-reflexive
+                               result-level))
+                          (:copier nil))
+  (num-params 0 :type (integer 0) :read-only t)
+  (num-indices 0 :type (integer 0) :read-only t)
+  (all nil :type list :read-only t)        ; names of the block, in order
+  (ctors nil :type list :read-only t)      ; constructor names, in order
+  (is-rec nil :type boolean :read-only t)
+  (is-reflexive nil :type boolean :read-only t)
+  (result-level nil :type level :read-only t))
+
+(defstruct (constructor-val (:constructor %make-constructor-val
+                                (induct cidx num-params num-fields))
+                            (:copier nil))
+  (induct nil :type name :read-only t)
+  (cidx 0 :type (integer 0) :read-only t)
+  (num-params 0 :type (integer 0) :read-only t)
+  (num-fields 0 :type (integer 0) :read-only t))
+
+(defstruct (recursor-rule (:constructor %make-recursor-rule (ctor nfields rhs))
+                          (:copier nil))
+  (ctor nil :type name :read-only t)
+  (nfields 0 :type (integer 0) :read-only t)
+  (rhs nil :type expr :read-only t))       ; closed; level params = the recursor's
+
+(defstruct (recursor-val (:constructor %make-recursor-val
+                             (induct all num-params num-indices num-motives num-minors
+                              rules k))
+                         (:copier nil))
+  (induct nil :type name :read-only t)     ; the type of the major premise
+  (all nil :type list :read-only t)
+  (num-params 0 :type (integer 0) :read-only t)
+  (num-indices 0 :type (integer 0) :read-only t)
+  (num-motives 0 :type (integer 0) :read-only t)
+  (num-minors 0 :type (integer 0) :read-only t)
+  (rules nil :type list :read-only t)      ; RECURSOR-RULEs, constructor order
+  (k nil :type boolean :read-only t))
+
+(defun structure-like-val (env name)
+  "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9): its
+block is not recursive, it has zero indices and exactly one constructor,
+return its INDUCTIVE-VAL and the CONSTANT-INFO of the constructor.  Else NIL.
+While a block is staged (inductive.lisp), its constructors are not yet in
+the environment; then the answer is NIL, which only disables rules."
+  (let ((info (env-lookup env name)))
+    (when (and info (eq (constant-kind info) :inductive))
+      (let ((iv (constant-extra info)))
+        (when (and (inductive-val-p iv)
+                   (not (inductive-val-is-rec iv))
+                   (zerop (inductive-val-num-indices iv))
+                   (= (length (inductive-val-ctors iv)) 1))
+          (let ((cinfo (env-lookup env (first (inductive-val-ctors iv)))))
+            (when (and cinfo (eq (constant-kind cinfo) :constructor))
+              (values iv cinfo))))))))
+
+(defun inductive-prop-p (env name levels)
+  "True when the inductive type NAME, at the universe LEVELS, is a family of
+propositions: its result level, read from the checked declaration, is
+equivalent to 0.  This test does not depend on reduction (SOUNDNESS.md
+R-PROP-1)."
+  (let* ((info (env-lookup env name))
+         (iv (and info (constant-extra info))))
+    (unless (and (inductive-val-p iv) (= (length levels) (length (constant-level-params info))))
+      (invariant "inductive-prop-p: bad inductive ~A" (name-to-string name)))
+    (level-equiv (level-instantiate (inductive-val-result-level iv)
+                                    (mapcar #'cons (constant-level-params info) levels))
+                 (level-zero))))
+
+(defun recursor-major-index (rv)
+  "Position of the major premise in the arguments of a recursor."
+  (+ (recursor-val-num-params rv) (recursor-val-num-motives rv)
+     (recursor-val-num-minors rv) (recursor-val-num-indices rv)))
 
 (defmethod print-object ((c constant-info) stream)
   (print-unreadable-object (c stream :type t)
     (format stream "~A ~A" (constant-kind c) (name-to-string (constant-name c)))))
 
-(defstruct (environment (:constructor %make-environment ()) (:copier nil))
+(defstruct (environment (:constructor %make-environment (&optional parent)) (:copier nil))
   (table (make-hash-table :test 'eq) :read-only t)
+  (parent nil :type (or null environment) :read-only t)
   (order '()))                           ; names, most recent first
 
 (defun make-empty-environment () (%make-environment))
 
+(defun %make-extension (env)
+  "Internal.  A staging environment on top of ENV (see the file header)."
+  (%make-environment env))
+
 (defun env-lookup (env name)
-  "The CONSTANT-INFO for NAME, or NIL."
-  (values (gethash name (environment-table env))))
+  "The CONSTANT-INFO for NAME in ENV or one of its parents, or NIL."
+  (loop for e = env then (environment-parent e)
+        while e
+        do (multiple-value-bind (info found) (gethash name (environment-table e))
+             (when found (return info)))))
 
 (defun env-constants (env)
   "All constants, in the order they were added."
@@ -51,7 +149,7 @@
   "Internal.  Only decl.lisp calls this, after a successful check."
   (check-type info constant-info)
   (let ((name (constant-name info)))
-    (when (gethash name (environment-table env))
+    (when (env-lookup env name)
       (invariant "constant ~A added twice" (name-to-string name)))
     (setf (gethash name (environment-table env)) info)
     (push name (environment-order env))

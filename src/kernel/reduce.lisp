@@ -4,8 +4,16 @@
 ;;;;   beta        (λx:A. b) a            ~>  b[a/x]
 ;;;;   zeta        let x:A := v; b        ~>  b[v/x]
 ;;;;   zeta-fvar   x  (a local with value v) ~> v
-;;;;   delta       c.{ls}                 ~>  value(c)[ls/params]   (definitions only)
-;;;; WHNF-CORE applies beta and zeta at the head.  WHNF adds delta.
+;;;;   delta       c.{ls}                 ~>  value(c)[ls/params]
+;;;;               (definitions and theorems; not axioms, not opaque constants)
+;;;;   iota        I.rec ... (c ps bs) ... ~> rhs_c ...   (SPEC §5.1 R-IOTA)
+;;;;   iota-k      K-like I.rec on a major premise whose type fixes c ps
+;;;;   iota-eta    structure eta on the major premise of a structure recursor
+;;;;   proj        proj S i (c ps bs) ~> b_i                (SPEC §5.1 R-PROJ)
+;;;;   quot        Quot.lift/Quot.ind on Quot.mk            (SPEC §5.1 R-QUOT)
+;;;; WHNF-CORE applies beta, zeta and iota at the head.  Iota reduces the major
+;;;; premise with WHNF (so with delta), as the reference kernel does.  WHNF
+;;;; adds delta at the head.
 ;;;;
 ;;;; Termination is not guaranteed in Lean's type theory (Abel-Coquand
 ;;;; counterexample, SOUNDNESS.md R-T-1).  Every step consumes one unit of
@@ -64,18 +72,190 @@ can overflow (SOUNDNESS.md R-RES-1).")
 (defrule-doc zeta-fvar :kind :reduction
   :judgment "x  ~>  v   if (x : A := v) ∈ Γ" :spec "SPEC §5.1 R-ZETA-FVAR")
 (defrule-doc delta :kind :reduction
-  :judgment "c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E" :spec "SPEC §5.1 R-DELTA")
+  :judgment "c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E or (theorem c.{us} : T := v) ∈ E"
+  :spec "SPEC §5.1 R-DELTA")
+(defrule-doc iota :kind :reduction
+  :judgment "I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra   if whnf(m) = c ps' bs, c a ctor of I, |bs| = nfields(c)"
+  :spec "SPEC §5.1 R-IOTA")
+(defrule-doc iota-k :kind :reduction
+  :judgment "K-like I.rec: m ~> c.{ls'} ps'   if whnf(type(m)) = I.{ls'} ps' is  and  type(c.{ls'} ps') ≡ type(m)"
+  :spec "SPEC §5.1 R-IOTA-K")
+
+(defun %k-major (rv major)
+  "R-IOTA-K.  For a K-like recursor, replace MAJOR by the constructor
+application c ps that its type determines, if the two types are convertible.
+[MATH] The index check (conversion of the types) is required.  Without it, a
+hypothesis h : Eq a b with a ≢ b would reduce as Eq.refl a (SOUNDNESS.md
+R-K-5).  INFER-TYPE checks fully (no infer-only mode, R-PI-1)."
+  (with-rule (iota-k)
+    (let* ((mtype (whnf (infer-type major)))
+           (head (get-app-fn mtype)))
+      (if (not (and (const-p head) (eq (const-name head) (recursor-val-induct rv))))
+          major
+          (let ((ind (constant-extra (env-lookup *env* (const-name head))))
+                (args (get-app-args mtype))
+                (p (recursor-val-num-params rv)))
+            (if (or (not (inductive-val-p ind)) (< (length args) p)
+                    (/= (length (inductive-val-ctors ind)) 1))
+                major
+                (let ((k (apply #'mk-app* (mk-const (first (inductive-val-ctors ind))
+                                                    (const-levels head))
+                                (subseq args 0 p))))
+                  (if (defeq-p (infer-type k) mtype) k major))))))))
+
+(defrule-doc iota-eta :kind :reduction
+  :judgment "I.rec … m …: m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)   if I is structure-like, whnf(type(m)) = I.{ls} ps, I.{ls} ps is not a proposition, m is not a constructor application"
+  :spec "SPEC §5.1 R-IOTA-ETA")
+(defrule-doc proj-reduce :kind :reduction
+  :judgment "proj S i e  ~>  bᵢ   if whnf(e) = c ps b₀ … bₙ₋₁ with c the constructor of S"
+  :spec "SPEC §5.1 R-PROJ")
+
+(defun struct-instance-prop-p (type)
+  "TYPE is S.{ls} ps with S structure-like.  True when it is a proposition
+by its declared result level or by inference (either one suffices; the
+test is conservative)."
+  (let ((head (get-app-fn type)))
+    (or (inductive-prop-p *env* (const-name head) (const-levels head))
+        (proposition-p type))))
+
+(defun expand-eta-struct (type e)
+  "TYPE = S.{ls} ps, with S structure-like.  Return c.{ls} ps (proj S 0 e)
+… (proj S (n-1) e)."
+  (let* ((head (get-app-fn type))
+         (s (const-name head)))
+    (multiple-value-bind (iv cinfo) (structure-like-val *env* s)
+      (let ((p (inductive-val-num-params iv))
+            (nf (constructor-val-num-fields (constant-extra cinfo))))
+        (apply #'mk-app* (mk-const (constant-name cinfo) (const-levels head))
+               (append (subseq (get-app-args type) 0 p)
+                       (loop for i below nf collect (mk-proj s i e))))))))
+
+(defun %struct-eta-major (rv major)
+  "R-IOTA-ETA.  If MAJOR is not a constructor application, its type is a
+structure-like I.{ls} ps and not a proposition, return its eta expansion.
+[MATH] Not for propositions: that would project data out of a proof
+(SOUNDNESS.md R-PROP-1)."
+  (with-rule (iota-eta)
+    (let ((s (recursor-val-induct rv)))
+      (if (not (structure-like-val *env* s))
+          major
+          (let* ((mtype (whnf (infer-type major)))
+                 (head (get-app-fn mtype)))
+            (if (and (const-p head) (eq (const-name head) s)
+                     (= (length (get-app-args mtype))
+                        (inductive-val-num-params (structure-like-val *env* s)))
+                     (not (struct-instance-prop-p mtype)))
+                (expand-eta-struct mtype major)
+                major))))))
+
+(defun constructor-app-p (e)
+  "The head of E is a constructor constant."
+  (let ((h (get-app-fn e)))
+    (and (const-p h)
+         (let ((info (env-lookup *env* (const-name h))))
+           (and info (eq (constant-kind info) :constructor))))))
+
+(defun proj-reduce (e)
+  "R-PROJ.  Return the reduct of the projection E, or NIL."
+  (with-rule (proj-reduce)
+    (let ((c (whnf (proj-struct e))))
+      (when (or (nat-lit-p c) (str-lit-p c))
+        (unsupported "a projection of a literal is not supported yet (literals)"))
+      (let* ((h (get-app-fn c))
+             (info (and (const-p h) (env-lookup *env* (const-name h)))))
+        (when (and info (eq (constant-kind info) :constructor))
+          (let* ((cv (constant-extra info))
+                 (args (get-app-args c))
+                 (p (constructor-val-num-params cv)))
+            (when (and (eq (constructor-val-induct cv) (proj-struct-name e))
+                       (= (length args) (+ p (constructor-val-num-fields cv)))
+                       (< (proj-index e) (constructor-val-num-fields cv)))
+              (tick)
+              (nth (+ p (proj-index e)) args))))))))
+
+(defrule-doc quot-reduce :kind :reduction
+  :judgment "Quot.lift α r β f h (Quot.mk α' r' a) extra ~> f a extra;   Quot.ind α r β h (Quot.mk α' r' a) extra ~> h a extra"
+  :spec "SPEC §5.1 R-QUOT")
+
+(defun quot-reduce (e)
+  "R-QUOT.  E is an application whose head is a constant.  Return the
+reduct, or NIL.  Only the quotient constants that quot.lisp added (kind
+:QUOT) take part."
+  (let* ((h (get-app-fn e))
+         (info (env-lookup *env* (const-name h))))
+    (when (and info (eq (constant-kind info) :quot) (member (constant-extra info) '(:lift :ind)))
+      (let ((args (get-app-args e))
+            (mk-pos (if (eq (constant-extra info) :lift) 5 4)))
+        (when (> (length args) mk-pos)
+          (with-rule (quot-reduce)
+            (let* ((mk (whnf (nth mk-pos args)))
+                   (mh (get-app-fn mk))
+                   (minfo (and (const-p mh) (env-lookup *env* (const-name mh)))))
+              (when (and minfo (eq (constant-kind minfo) :quot) (eq (constant-extra minfo) :ctor)
+                         (= (length (get-app-args mk)) 3))
+                (tick)
+                (apply #'mk-app* (mk-app (nth 3 args) (app-arg mk)) (nthcdr (1+ mk-pos) args))))))))))
+
+(defun iota-reduce (e)
+  "R-IOTA.  E is an application whose head is a constant.  Return the
+reduct, or NIL if no iota step applies."
+  (let* ((h (get-app-fn e))
+         (info (env-lookup *env* (const-name h))))
+    (when (and info (eq (constant-kind info) :recursor))
+      (let* ((rv (constant-extra info))
+             (args (get-app-args e))
+             (mi (recursor-major-index rv)))
+        (when (> (length args) mi)
+          (with-rule (iota)
+            (let ((major (whnf (nth mi args))))
+              (when (or (nat-lit-p major) (str-lit-p major))
+                (unsupported "iota on a literal major premise is not supported yet (literals)"))
+              (when (recursor-val-k rv)
+                (setf major (%k-major rv major)))
+              (unless (constructor-app-p major)
+                (setf major (%struct-eta-major rv major)))
+              (let* ((mh (get-app-fn major))
+                     (margs (get-app-args major))
+                     (p (recursor-val-num-params rv))
+                     (rule (and (const-p mh)
+                                (find (const-name mh) (recursor-val-rules rv)
+                                      :key #'recursor-rule-ctor :test #'eq))))
+                (when (and rule (= (length margs) (+ p (recursor-rule-nfields rule))))
+                  (let ((ls (const-levels h))
+                        (ps (constant-level-params info)))
+                    (unless (= (length ls) (length ps))
+                      (invariant "iota: recursor ~A has ~D levels, expects ~D"
+                                 (name-to-string (const-name h)) (length ls) (length ps)))
+                    (apply #'mk-app*
+                           (expr-instantiate-levels (recursor-rule-rhs rule) (mapcar #'cons ps ls))
+                           (append (subseq args 0 (+ p (recursor-val-num-motives rv)
+                                                     (recursor-val-num-minors rv)))
+                                   (nthcdr p margs)
+                                   (nthcdr (1+ mi) args)))))))))))))
 
 (defun whnf-core (e)
-  "Weak-head normal form under beta and zeta (no delta)."
+  "Weak-head normal form under beta, zeta and iota (no delta at the head)."
   (tick)
   (with-depth
    (typecase e
-    (app (let ((f (whnf-core (app-fn e))))
+    (app (let* ((fn (get-app-fn e))
+                (f (whnf-core fn)))
            (if (lam-p f)
+               ;; Beta: substitute as many arguments as there are lambdas.
                (with-rule (beta)
-                 (whnf-core (instantiate1 (binder-body f) (app-arg e))))
-               (if (eq f (app-fn e)) e (mk-app f (app-arg e))))))
+                 (let ((args (get-app-args e)) (body f) (used '()))
+                   (loop while (and (lam-p body) args)
+                         do (push (pop args) used)
+                            (setf body (binder-body body)))
+                   (whnf-core (apply #'mk-app* (instantiate body used) args))))
+               (if (not (eq f fn))
+                   ;; The head reduced (let, local, projection): continue
+                   ;; with the new head.
+                   (whnf-core (apply #'mk-app* f (get-app-args e)))
+                   (let ((r (and (const-p f) (or (iota-reduce e) (quot-reduce e)))))
+                     (if r (whnf-core r) e))))))
+    (proj (let ((r (proj-reduce e)))
+            (if r (whnf-core r) e)))
     (let-expr (with-rule (zeta)
                 (whnf-core (instantiate1 (let-body e) (let-value e)))))
     (fvar (if (fvar-value e)
@@ -85,14 +265,14 @@ can overflow (SOUNDNESS.md R-RES-1).")
 
 (defun delta-info (e)
   "If the head of E is a constant that delta may unfold, return its
-CONSTANT-INFO.  Only :DEFINITION constants unfold.  Axioms, theorems and
-opaque constants do not (SPECIFICATION.md §5.1, D-OPAQUE, Q-3).  The
+CONSTANT-INFO.  Definitions and theorems unfold.  Axioms, opaque constants
+and inductive constants do not (SPECIFICATION.md §5.1, D-OPAQUE, Q-3).  The
 reducibility hint of a definition is not read here: a hint changes only the
 unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
   (let ((h (get-app-fn e)))
     (when (const-p h)
       (let ((info (env-lookup *env* (const-name h))))
-        (when (and info (eq (constant-kind info) :definition))
+        (when (and info (member (constant-kind info) '(:definition :theorem)))
           info)))))
 
 (defun unfold (e info)

@@ -1,6 +1,6 @@
 # Lean4Lisp Specification
 
-Status: Milestone 2 (kernel part), 2026-12-01.
+Status: Milestone 3 (in progress), 2026-12-01.
 
 This document states the logical rules that the checker implements. It also states the rules that the checker does not implement yet. The code cites the section numbers and rule tags of this document. Do not renumber sections. Do not rename tags.
 
@@ -60,11 +60,13 @@ Unsafe and partial declarations are also excluded (§7.8).
 |---|---|
 | bvar, fvar, sort, const, app, λ, Π, let | Implemented |
 | Nat and String literals | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
-| Projections | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
+| Projections | Implemented (M3, §4.9) |
 | axiom, definition, theorem, opaque | Implemented (opaque since M2) |
 | Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
-| quot, inductive | Not implemented |
-| Export format reader | Not implemented (Milestone 4) |
+| inductive (non-nested) with generated recursors | Implemented (M3, §7.7) |
+| nested inductive | UNSUPPORTED (I-NESTED). Verdict UNKNOWN. |
+| quot | Implemented (M3, §7.6) |
+| Export format reader | Implemented (§8) |
 
 An unsupported construct never yields ACCEPTED [ARCH].
 
@@ -220,7 +222,7 @@ All rules below are [MATH] unless marked otherwise.
 
 - An unknown constant is a REJECT.
 - A wrong number of levels is a REJECT. This covers arena tests `const-level-arity` and `constlevels`.
-- [LEAN] future: a safe declaration must not reference an unsafe or partial constant (§7.8).
+- [LEAN] A safe declaration must not reference an unsafe or partial constant (§7.8, V-6).
 
 Tests: `decl-constant-level-arity`, `decl-unknown-constant`.
 
@@ -285,18 +287,31 @@ These rules are sound only if `Nat` and `String` exist in E with the expected sh
 
 Milestone 1 signals UNSUPPORTED. Test: `typing-unsupported-literal`.
 
-### §4.9 Projections (UNSUPPORTED in Milestone 1)
+### §4.9 Projections — T-PROJ
 
-[MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. The reference rule [BOOK]:
+[MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. Projection index i counts non-parameter fields from 0.
 
-1. whnf of the type of e is `S ps` with head constant S.
-2. S is an inductive type with exactly one constructor and zero indices.
-3. Instantiate the constructor type with the levels of S and the parameters ps.
-4. Walk the field binders. Replace field j by `proj S j e`.
-5. The result is the type of field i. Require i < number of fields.
-6. If `S ps : Prop`, the projected field type must be a proposition (arena tests `proj-of-prop`, `proj-of-*-prop`).
+**Structure-like.** S is structure-like when its block is not recursive (isRec is a property of the whole block, §7.7), S has zero indices, and S has exactly one constructor (`structure-like-val` in `env.lisp`). A member of a non-recursive mutual block can be structure-like. [LEAN] Lean v4.36.0 accepts a projection out of such a member (fixture `test/data/export/inductive/lean-m3.ndjson`, `saFst`).
 
-Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUPPORTED.
+```
+Γ ⊢ e : T     whnf(T) = S.{ls} ps     S structure-like     i < n
+c.{ls} ps : Π (b₀ : F₀) … (bₙ₋₁ : Fₙ₋₁), S ps
+────────────────────────────────────────────────────────────────
+Γ ⊢ proj S i e : Fᵢ[proj S 0 e / b₀, …, proj S (i-1) e / bᵢ₋₁]
+```
+
+Steps (`proj-field-type` in `infer.lisp`):
+
+1. Infer the type of e (full check: arena `other/proj-of-prop`). Its whnf is `S.{ls} ps`, with exactly p arguments (zero indices).
+2. Instantiate the constructor type with ls, then with ps (whnf at each step).
+3. Walk the fields. Field j < i is replaced by `proj S j e`.
+4. The result is the type of field i. Require i < n.
+5. [MATH] **Prop restriction** (SOUNDNESS.md R-PROP-1). Let *prop* be true when the declared result level of S, instantiated with ls, is equivalent to 0, **or** the whnf of the type of `S ps` is `Sort ℓ` with `ℓ == 0`. Either one suffices; the test is conservative. If prop:
+   - the type of field i must be a proposition (arena `090_projProp2`, `bugs/proj-of-imax-prop`, `bugs/proj-of-param-prop`);
+   - every earlier field j < i on which the later field types depend must be a proof, even if field i does not use it (arena `093_projProp5`, `094_projProp6`). A non-dependent earlier data field is allowed (`091_projProp3`).
+   The declared result level does not depend on reduction. So a structure whose instances are propositions only up to a conversion that the algorithm may not find (arena `bugs/proj-of-subst-prop`, `bugs/proj-of-stuck-prop`) is still treated as a proposition.
+
+Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 
 ---
 
@@ -309,16 +324,26 @@ Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUP
 | R-BETA | `(λx:A. b) a  ~>  b[a/x]` | — |
 | R-ZETA | `let x:A := v; b  ~>  b[v/x]` | — |
 | R-ZETA-FVAR | `x  ~>  v` | `(x : A := v) ∈ Γ` |
-| R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` |
+| R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` or `(theorem c.{us} : T := v) ∈ E` |
+| R-IOTA | `I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra` | `I.rec` is a generated recursor (§7.7), `whnf(m) = c ps' bs`, c has a rule in `I.rec`, and `|bs| = nfields(c)`. The major premise m is at position `p + nmotives + nminors + nindices`. |
+| R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
+| R-IOTA-ETA | for `I.rec` with I structure-like: `m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)` before R-IOTA | m is not a constructor application, `whnf(type(m)) = I.{ls} ps`, and `I.{ls} ps` is not a proposition (the conservative test of §4.9 step 5) [MATH; R-META] |
+| R-PROJ | `proj S i e  ~>  bᵢ` | `whnf(e) = c ps b₀ … bₙ₋₁`, c is the constructor of S, fully applied |
+| R-QUOT | `Quot.lift α r β f h q extra  ~>  f a extra` and `Quot.ind α r β h q extra  ~>  h a extra` | the head is a constant of kind `:quot` (§7.6), and `whnf(q) = Quot.mk α' r' a` with exactly 3 arguments |
 
 [MATH] Each rule preserves typing. Subject reduction holds for beta, zeta and delta under the paper's typing judgment [L4L]. Test: `prop-type-preservation-under-whnf`.
 
-`whnf-core` applies R-BETA, R-ZETA and R-ZETA-FVAR at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`.
+`whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-QUOT and R-IOTA (with R-IOTA-K and R-IOTA-ETA) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
 
-**Delta scope.** R-DELTA applies to definitions only.
+**Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise (`natLit`, `strLit`) needs the literal extension: the kernel signals UNSUPPORTED (milestone M2-LIT). Structure eta on the major premise (R-IOTA-ETA) applies only to structure-like types that are not propositions (R-PROP-1; arena `075_typeSingletonRecReduction`, `125_accRecNoEta`).
+
+**K.** [MATH] R-IOTA-K replaces a major premise only after the conversion check of the two types, which includes the indices. Without it, a hypothesis `h : Eq a b` would reduce as `Eq.refl a` (SOUNDNESS.md R-K-5; arena `tutorial/100_ruleKbad`, `bugs/k-rec-conv`). `infer-type` checks fully (R-PI-1). Tests: `r-k-5-k-iota-checks-indices`, `iota-nat-rec`, `iota-extra-arguments-and-list-rec`.
+
+**Delta scope.** R-DELTA applies to definitions and theorems.
 
 - [MATH] Opaque constants never unfold. They add `c : T` but no equation [L4L].
-- [ARCH] Theorems do not unfold. Unfolding fewer constants is always sound; it can only cause false rejection. The reference kernel may unfold theorems [SRC-K]. See Q-3 (resolved for M2). Test: `decl-theorems-do-not-unfold`.
+- [LEAN] Theorems unfold (Q-3, revisited in M3). A theorem is a checked constant `c : T := v`, so the equation `c ≡ v` is valid. The reference kernel unfolds theorems: Lean v4.36.0 accepts `accVal = Nat.zero` by `rfl`, where `accVal` is `Acc.rec` applied to a theorem (fixture `test/data/export/inductive/lean-m3.ndjson`). The theorem has height 0, so lazy delta unfolds it after the definitions [PERF]. Test: `decl-theorems-unfold`.
+- Axioms and inductive, constructor and recursor constants never unfold.
 - A reducibility hint never changes the delta scope (§7.3).
 
 **Termination.** [MATH] Reduction does not terminate in general in Lean's type theory (Abel–Coquand; [L4L §3.2]). Every step consumes one unit of fuel. When fuel runs out, the result is RESOURCE-EXHAUSTED (UNKNOWN), never "not equal" (SOUNDNESS.md R-T-1).
@@ -329,11 +354,7 @@ These are not implemented. Each is listed with its source.
 
 | Rule | Description | Source |
 |---|---|---|
-| R-IOTA | `I.rec ps motives minors idx (cᵢ ps fields) extra ~> rhsᵢ …`. The major premise is at position `nparams + nmotives + nminors + nindices`. A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. | [BOOK *Reduction*] |
-| R-IOTA-K | For a K-like inductive (Prop, one ctor, zero fields), build `c ps` from the type of the major premise. It is sound only after the check `infer(major) ≡ infer(c ps …)`, which checks the indices. | [MATH; BOOK] |
-| R-IOTA-ETA | Structure eta on a non-constructor major premise. Only for non-Prop structures. | [SRC-K] |
-| R-QUOT | `Quot.lift f h q ~> f a` and `Quot.ind h q ~> h a`, when `whnf q = Quot.mk r a`. Extra arguments are reapplied. | [BOOK] |
-| R-PROJ | `proj S i (c ps fs) ~> fsᵢ` | [BOOK] |
+| R-IOTA (literal major) | A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. Now UNSUPPORTED. | [BOOK *Reduction*] |
 | R-NAT | `natLit` arithmetic on literal arguments (§6.2). | [LEAN] |
 | R-STR | `strLit s` expands to `String.mk` of a `List Char` (representation: Q-5). | [LEAN] |
 
@@ -356,6 +377,9 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 | C-RED | `a ~>* a'`, `b ~>* b'`, `a' ≡ b'`  ⟹  `a ≡ b` |
 | C-ETA | `Γ ⊢ f : Πx:A.B`, `Γ, x:A ⊢ b[x] ≡ f x`  ⟹  `(λx:A.b) ≡ f` |
 | C-PROOF-IRREL | `Γ ⊢ a : T`, `Γ ⊢ T : Prop`, `Γ ⊢ b : T'`, `T ≡ T'`  ⟹  `a ≡ b` [MATH] |
+| C-PROJ | `e ≡ e'`  ⟹  `proj S i e ≡ proj S i e'` [MATH] |
+| C-ETA-STRUCT | `t = c.{ls} ps b₀ … bₙ₋₁` is a fully applied constructor of a structure-like S, `S.{ls} ps` is not a proposition (conservative test, §4.9), `type(s) ≡ type(t)`, and `proj S i s ≡ bᵢ` for every i  ⟹  `s ≡ t`. Both directions. [MATH; outside the published proof, R-META] Not for a partial constructor application (arena `bugs/eta-ctor-alias`). |
+| C-UNIT | `whnf(type(s)) = S.{ls} ps` with S structure-like and its constructor has zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` [MATH] |
 
 **Algorithm.** `defeq-p` in `src/kernel/defeq.lisp`:
 
@@ -365,6 +389,7 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 3. Lazy delta. If both heads are the same definition, try C-APP with C-CONST first. Otherwise unfold the side with the greater definitional height, or both sides on equal heights [PERF]. The unfolding order affects only performance.
 4. Structural comparison of the weak-head normal forms: sorts, binders, fvars by identity, constants, application spines.
 5. C-ETA in both directions. The non-λ side f must have a Π type `Πx:A'.B`. The checker expands f to `λx:A'. f x` and uses binder congruence, so it also checks `A ≡ A'`.
+6. C-ETA-STRUCT in both directions, then C-UNIT. Structural comparison of two different fvars or constants falls through to these rules (two variables of a unit type are equal). C-PROJ is part of step 4. This is the reference order [SRC-K].
 
 **Inference inside conversion.** C-ETA and C-PROOF-IRREL call `infer-type`. It always checks every premise (there is no infer-only mode), so their typing premises are derived, not assumed. The precondition below is necessary only for completeness. If it is false, `infer-type` signals a rejection, never an acceptance (SOUNDNESS.md R-PI-1).
 
@@ -374,7 +399,7 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 
 **Semi-decision.** Definitional equality is undecidable in Lean [L4L §3.2.4]. A result of T means "derivable by the rules above". A result of NIL means "this algorithm found no derivation". NIL is **not** a proof of inequality. A failed conversion premise yields REJECTED, as in the reference kernel (Q-8).
 
-A literal or projection that reaches structural comparison signals UNSUPPORTED, so the verdict is UNKNOWN.
+A literal that reaches structural comparison signals UNSUPPORTED, so the verdict is UNKNOWN.
 
 Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-eta`, `typing-conversion-sort-levels`, `prop-defeq-reflexive-symmetric`.
 
@@ -382,12 +407,9 @@ Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-e
 
 | Rule | Statement | Class |
 |---|---|---|
-| C-STRUCT-ETA | `t = c ps fs` is a fully applied constructor of a structure-like S, and `type(s) ≡ type(t)`. Then `proj S i s ≡ fsᵢ` for all i gives `s ≡ t`. Both directions. | [MATH] (outside the published proof, R-META) |
-| C-UNIT-ETA | whnf type of s is an inductive with zero indices and one constructor with zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` | [MATH] |
 | C-NAT-LIT | `natLit 0 ≡ Nat.zero`. `natLit (n+1) ≡ Nat.succ (natLit n)`. | [LEAN] |
 | C-NAT-OP | Literal evaluation of `Nat.add, sub, mul, div, mod, gcd, beq, ble, land, lor, xor, shiftLeft, shiftRight, pow, log2` (list: Q-4). `sub` truncates. `div x 0 = 0`. `mod x 0 = x`. `pow` and `shiftLeft` need size guards (arena `nat-shift-huge`). | [LEAN] |
 | C-STR-LIT | `strLit s ≡ String.mk (list of Char.ofNat (natLit c))` (representation: Q-5). Arena test `str-lit-utf8-bad`. | [LEAN] |
-| C-PROJ | `proj S i e ≡ proj S i e'` when `e ≡ e'` | [MATH] |
 
 The reference kernel's rule order is recorded in `doc/research/kernel-rules.md` §4 [SRC-K]. Order affects performance and completeness, not soundness.
 
@@ -456,50 +478,76 @@ E ⊢ (opaque c.{us} : T := v) ok
 
 As D-DEF, but no equation is added. An opaque constant never unfolds [MATH; L4L]. Its axiom set includes the axioms of v. Surface syntax: `(opaque c (u…) T v)`. Test: `decl-opaque`.
 
-### §7.6 Quotient (future)
+### §7.6 Quotient — Q-INIT
 
-The kernel generates the quotient constants; it does not accept them from input [EXT].
+The kernel does not trust a quotient declaration from the input [EXT]. Implementation: `src/kernel/quot.lisp`. Each export `quot` record becomes a quotient declaration `(c, us, T, kind)` (§8.3, M-7).
 
-Prerequisite: `Eq.{u} : {α : Sort u} → α → α → Prop` and `Eq.refl` exist with this exact shape.
-
-Fixed types:
+Fixed types (binder names and binder info have no meaning):
 
 ```
-Quot.{u}      : {α : Sort u} → (α → α → Prop) → Sort u
-Quot.mk.{u}   : {α : Sort u} → (r : α → α → Prop) → α → Quot r
+Quot.{u}        : {α : Sort u} → (r : α → α → Prop) → Sort u
+Quot.mk.{u}     : {α : Sort u} → (r : α → α → Prop) → α → Quot r
 Quot.lift.{u,v} : {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β)
-                  → (∀ a b, r a b → f a = f b) → Quot r → β
-Quot.ind.{u}  : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop}
+                  → (∀ a b, r a b → Eq (f a) (f b)) → Quot r → β
+Quot.ind.{u}    : {α : Sort u} → {r : α → α → Prop} → {β : Quot r → Prop}
                   → (∀ a, β (Quot.mk r a)) → ∀ q, β q
 ```
 
-The checker compares each exported `quot` record with these types and rejects a mismatch (arena test `quot-bad-type`). `Quot.sound` is an ordinary axiom.
+**Q-INIT** [MATH]. A quotient declaration is valid iff all of these hold:
 
-### §7.7 Inductive types (future)
+- D-FRESH: c is not in E.
+- c is the fixed name of its kind: `type` ↦ `Quot`, `ctor` ↦ `Quot.mk`, `lift` ↦ `Quot.lift`, `ind` ↦ `Quot.ind`.
+- us has one name (two for `lift`), pairwise distinct.
+- `Eq` and `Eq.refl` are in E with this exact shape: `Eq.{w} : Π (α : Sort w) (a b : α), Prop` is an inductive type with 2 parameters, 1 index and the one constructor `Eq.refl.{w} : Π (α : Sort w) (a : α), Eq α a a`. The type of `Quot.lift` uses Eq.
+- T is syntactically equal (`expr-equal`) to the fixed type of the kind, written with the names us (arena `bugs/quot-bad-type`).
+- `us; · ⊢ T : Sort s`. This checks that the constants used by T exist, so `Quot` comes before `Quot.mk`, and so on.
 
-One record is one mutual group. These are checked [MATH; BOOK *Secret Life of Inductive Types*]:
+The constant enters E with kind `:quot`. It never unfolds. `Quot.sound` is an ordinary axiom of the library. R-QUOT (§5.1) fires only on constants of kind `:quot`.
 
-1. **Type telescopes.** Each type is a telescope that ends in `Sort ℓ`. The first `numParams` binders are parameters. The rest are indices. All types in the group have definitionally equal parameters and the same result level ℓ.
-2. **Constructor parameters.** The first `numParams` binders of each constructor are definitionally equal to the parameters.
-3. **Universe constraint.** Each field type has sort s with `s ≤ ℓ`, unless ℓ is zero.
-4. **Strict positivity.** In each field type (after whnf), a type of the group does not occur, or it occurs only as the final codomain `Iⱼ ps idx` of a Π. The parameters ps must be exactly the parameter variables. The domains and indices contain no type of the group.
-5. **Constructor result.** It is `I ps idx`, with no type of the group in idx.
-6. **Nested inductives.** An occurrence `J As` with a group type inside the parameters As of an existing inductive J is translated to an auxiliary mutual group, checked, and translated back [LEAN translation, MATH semantics]. Occurrences in indices are rejected.
-7. **Elimination restriction.** If ℓ may be zero, elimination is restricted to Prop when any of these holds:
-   - the group has more than one type, or
-   - there is more than one constructor, or
-   - the single constructor has a non-Prop field that does not occur in the result indices.
+Tests: `quot-*` in `test/test-quot.lisp`.
 
-   Zero constructors allow large elimination. Arena tests: `large-elim-param`, `large-elim-prop-bool`.
-8. **Recursor regeneration.** The checker generates every recursor type, every rule (`nfields`, `rhs`) and the K flag. It does not trust the exported ones. It compares them with the export, or replaces them. K holds iff the type is in Prop, the group has one type, and there is one constructor with zero fields.
-9. **Derived fields.** The fields `all`, `isRec`, `isReflexive`, `cidx`, `numNested`, `numFields`, `numMotives` and `numMinors` are derived and checked, never trusted (§8.4).
+### §7.7 Inductive types
+
+Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inductive.lisp`. Sources: [MATH; BOOK *Secret Life of Inductive Types*; L4L].
+
+**Input.** An inductive declaration is one mutual block: level parameters `us`, a number of parameters p, and types `(I_j, T_j, ctors_j)`, where each constructor is `(c, C)`. The export reader builds it from one `inductive` record (§8.3, M-6). The other fields of the record are *claims* (I-EXPORT). Surface syntax: `(inductive (u…) p ((I T ((c C) …)) …))`.
+
+**Checks.** All are [MATH] unless marked. A failure gives REJECTED, except I-NESTED (UNKNOWN).
+
+| Tag | Check |
+|---|---|
+| I-FRESH | The type names, the constructor names and the generated names `I_j.rec` are not in E and are pairwise distinct. D-UPARAMS also applies. |
+| I-CLOSED | Each `T_j` and each `C` has no loose bound variable and no free variable (MALFORMED). |
+| I-TYPE | `us; · ⊢ T_j : Sort s`. The telescope of `T_j`, opened with whnf at each step, is `Π (ps : P) (is : X_j), Sort ℓ_j` with at least p binders. |
+| I-MUTUAL | For j > 1, the first p binder types of `T_j` are definitionally equal to those of `T_1`, and the binders are opened with the *same* parameter fvars. `ℓ_j == ℓ_1` (equivalence, §3.2). Call it ℓ. |
+| I-CTOR | In E extended with the types: `us; · ⊢ C : Sort s`. The binders of C are manifest Πs (no whnf on C: arena `056_reduceCtorType`). The first p binder types are definitionally equal to the parameter types, and are opened with the parameter fvars. The other binders are the fields `b_1 … b_n`. |
+| I-UNIV | Each field type has `F_i : Sort s_i` with `s_i ≤ ℓ`, unless `ℓ == 0`. |
+| I-POS | Strict positivity of each field type F. Let w = whnf(F). If no block type occurs in w: OK. If w = `Π y:D. E`: no block type occurs in D, and E (opened) is positive. If w = `I_j.{us} ps idx`: the levels are exactly the parameters `us`, the argument count is p + the index count of `I_j`, the ps are exactly the parameter fvars, and no block type occurs in idx. A field is *recursive* when this last case is reached; the Π binders on the way are its telescope `ys`. Otherwise REJECT. |
+| I-RESULT | The body of the constructor telescope is *syntactically* `I_k.{us} ps idx`, with the conditions of the last case of I-POS. |
+| I-NESTED | If an occurrence fails I-POS and its head is an existing inductive type, it is a nested occurrence (design §9). The kernel signals UNSUPPORTED [ARCH]. |
+| I-ELIM | The recursors eliminate into every universe (`Sort u`, u a new level parameter) iff `1 ≤ ℓ` for all valuations, or the block has one type and that type has zero constructors, or one constructor whose every field is a proof (its sort is `== 0`) or occurs directly as an argument of the constructor's result type. Otherwise they eliminate only into Prop. [MATH] Large elimination from `Or` would contradict proof irrelevance. |
+| I-K | The recursor is K-like iff `ℓ == 0`, the block has one type, and that type has one constructor with zero fields. |
+| I-REC | For each `I_j`, the kernel generates `I_j.rec.{[u,] us} : Π ps (motive_1 … motive_m) (minor_c …) (is : X_j) (t : I_j ps is), motive_j is t`. `motive_i : Π (is : X_i) (t : I_i ps is), Sort u` (or Prop). The minors are for every constructor of the block, in block order. `minor_c : Π (bs : F) (ih_i : Π ys, motive_{m_i} idx'_i (b_i ys))…, motive_k idx_c (c ps bs)`, with one ih for each recursive field i, in order. The rule for c is `rhs = λ ps motives minors bs, minor_c bs (λ ys, I_{m_i}.rec ps motives minors idx'_i (b_i ys))…`. Each `I_j.rec` has the rules for the constructors of `I_j` only. |
+| I-EXPORT | When the input has claims, each one must equal the derived value (design §6). Types and rhs: the claim must be syntactically equal to the generated object, or it must type-check (rhs: with the required rule type) and then be definitionally equal. The type check comes first, so that proof irrelevance cannot equate an ill-typed claim (arena `rec-rule-proof-irrel`, `rec-type-proof-irrel`). The elimination level name is read from the claimed recursors. |
+
+**Block-wide flags** [LEAN]. `isRec` holds for every type of the block when some constructor of the block has a recursive field; `isReflexive` likewise for a recursive field with a non-empty telescope `ys`. Lean v4.36.0 computes them so (fixture `lean-m3.ndjson`, blocks `MA`/`MB` and `MC`/`MD`).
+
+**What enters E.** On success, E receives the types (`:inductive`), the constructors (`:constructor`) and the generated recursors (`:recursor`), with derived data. Never the claimed objects. Soundness does not depend on the claims.
+
+**Staging [ARCH].** During the check, the block's constants are in an extension of E (`env.lisp`). The extension sees its parent, so it cannot hide or replace a constant. A new conversion cache starts each time the extension grows (R-CACHE-1). E itself changes only after every check passed (ENV-1).
+
+**Self-check [ARCH].** After generation, the kernel type-checks each recursor type and checks that each rhs has the rule type `Π ps motives minors bs, motive_k idx_c (c ps bs)`. The checks above imply both. A failure is a kernel bug: INVARIANT (UNKNOWN), never ACCEPTED.
+
+**Divergences.** I-UNIV, I-ELIM and I-K use level equivalence, not syntax (as D-1). [LEAN] The reference kernel removes type annotations (`outParam`, `optParam`, `autoParam`, …) from the parameter types of the recursors it generates; this kernel keeps the parameter types as written, because removing them would identify these constants by name. The two recursor types are definitionally equal (each annotation is an identity definition), so I-EXPORT accepts Lean's claim through its conversion path, after the claim type-checks. On the arena `good/` corpus, all 220 uses of the conversion path are of this kind. The type telescope uses whnf; the constructor telescope does not. Axiom tracking: every constant of the block has the axioms of the constants used in the types and the constructor types.
+
+Tests: `test/test-inductive.lisp`.
 
 ### §7.8 Unsafe and partial
 
 [ARCH] Unsafe and partial declarations are excluded.
 
 - A declaration marked unsafe or partial gets UNKNOWN (declined), never ACCEPTED.
-- A safe declaration that references one gets UNKNOWN (dependency).
+- [LEAN] A safe declaration that references one directly gets REJECTED (V-6 in `verdict.lisp`), as in the reference kernel ("safe declaration must not contain partial declaration"; arena `tutorial/140_falseFromUnsafe`, `141_falseFromPartial`). A declaration that references it only through another failed declaration gets UNKNOWN (dependency, V-4).
 - The kernel `DECL` has no unsafe or partial flag, and the kernel has no relaxed check. The shell must never pass an unsafe or partial declaration to the kernel. The shell gives such a declaration the verdict UNKNOWN itself.
 
 [L4L §5] lists the checks that the reference kernel disables for these declarations.
@@ -564,9 +612,13 @@ Declarations:
 | `def`, `safety` = `safe` | kernel definition. `hints` and `all` are ignored. |
 | `thm` | kernel theorem. `all` is ignored. |
 | `axiom` with `isUnsafe` true, `def` with `safety` `unsafe` or `partial` | pending item: UNKNOWN [unsupported], "unsafe/partial declarations are outside proof checking" (§7.8) |
-| `opaque`, `quot`, `inductive` | pending item: UNKNOWN [unsupported] |
+| `inductive`, no `isUnsafe` true, at least one type | kernel inductive declaration (§7.7). Input: the types in record order; for each type, the `ctor` records whose `induct` names it, in record order; `levelParams` and `numParams` of the first type. Every other field is a claim (I-EXPORT). |
+| `inductive` with an unsafe type, ctor or rec, or with no types | pending item: UNKNOWN [unsupported] |
+| `opaque`, `isUnsafe` false | kernel opaque declaration (§7.5). `all` is ignored. |
+| `opaque` with `isUnsafe` true | pending item: UNKNOWN [unsupported] (§7.8) |
+| `quot` | kernel quotient declaration (§7.6, M-7) |
 
-A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The pending item keeps the validated record for a later milestone.
+A pending item carries every name that the record declares. For `inductive`, these are the names of the types, the constructors and the recursors, plus the names in the `ctors` and `all` lists of each type. All these names count as not accepted, so a dependent declaration gets UNKNOWN [dependency] (V-4). The same set of names is marked failed when a kernel inductive declaration is not accepted (V-5).
 
 ### §8.4 Redundant data is untrusted
 
@@ -582,6 +634,8 @@ A pending item carries every name that the record declares. For `inductive`, the
 - `hints`
 
 Arena tests that check this include `orphan-ctor`, `orphan-rec`, `extra-rec`, `inductive-forged-all`, `inductive-split-all`, `rec-k-lie`, `nat-rec-k-lie`, `rec-rule-wrong-arg`, `rec-missing-ih`, `unit-rec-rule`, `nested-rec-hijack`, `nested-rec-rule-nfields` and `ctor-num-fields`.
+
+Implementation (M3): for an `inductive` record, §7.7 I-EXPORT compares every field of every type, ctor and rec record with the derived value. `hints` of definitions stay ignored (§7.3).
 
 ### §8.5 Declaration order
 
@@ -629,6 +683,7 @@ From `src/shell/verdict.lisp`:
 | `unsupported-construct` | UNKNOWN | `unsupported` |
 | `resource-exhausted`, `storage-condition` | UNKNOWN | `resource` |
 | uses a constant that was not accepted | UNKNOWN | `dependency` |
+| uses an unsafe or partial constant (§7.8) | REJECTED | `kernel-rule` |
 | any other condition | UNKNOWN | `internal` |
 | pending item from the export reader (§8.3) | UNKNOWN | `unsupported` |
 
@@ -676,13 +731,13 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`.
 
 **Q-2. Theorem type must be Prop.** CLOSED 2026-12-01. The Arena tutorial requires it (`bad_decl nonPropThm`). Test: `decl-theorem-must-be-prop`.
 
-**Q-3. Theorem unfolding.** RESOLVED for M2, 2026-12-01. The reference kernel probably unfolds theorems with the lowest priority [SRC-K]. We do not unfold them. Reason: the type of a theorem is a proposition. So the theorem, applied to any arguments, is always a proof, and C-PROOF-IRREL makes it equal to every other proof of the same proposition. A theorem value is never a type, so `ensure-sort` and `ensure-pi` never need it. The M2 fragment has no iota and no projections, so no position needs a proof to reduce. Thus, not unfolding loses no derivation. **Revisit in M3:** iota on a recursor whose major premise is a proof (for example `Acc.rec`) needs that proof to reduce to a constructor. Test: `decl-theorems-do-not-unfold` (accepted through proof irrelevance, plus a white-box check that whnf leaves t unchanged).
+**Q-3. Theorem unfolding.** RESOLVED in M3, 2026-12-01: theorems unfold (§5.1 R-DELTA). History: M2 did not unfold theorems, with this argument: a theorem is always a proof, so C-PROOF-IRREL equates it with every other proof of its proposition, and no M2 position needs a proof to reduce. M3 adds iota, and iota needs the major premise to reduce to a constructor. The major premise of `Acc.rec` (well-founded recursion) is a proof, often a theorem. Evidence: Lean v4.36.0 `leanchecker` accepts `theorem accVal_eq : accVal = Nat.zero := Eq.refl Nat.zero`, where `accVal := Acc.rec … Nat.zero acc0` and `acc0` is a theorem (`test/data/export/inductive/lean-m3.ndjson`; the Lean elaborator refuses the same `rfl`, so the theorem was appended to the export by hand). Thus the reference kernel unfolds theorems. Unfolding a checked theorem is sound: its equation `c ≡ v` holds. Test: `decl-theorems-unfold`; mutant `theorem-does-not-unfold`.
 
 **Q-4. Nat extension operations.** The list of 15 operations, the `pow` guard (exponent ≤ 2²⁴?) and the exact `shiftLeft` guard are [SRC-K]. The book lists only add, sub, mul, pow, div, mod, beq and ble.
 
 **Q-5. String literal representation in v4.36.** The export emits `Char.ofNat` and `String.ofList` before a `strVal`. Older descriptions use `String.mk` with `List Char`. The expansion target must match the v4.36 prelude.
 
-**Q-6. Mutual and nested inductives.** The exact auxiliary translation, the order and naming of the generated motives, minors and `rec_i`, and how nested occurrences under binders are handled need a precise statement before Milestone 3.
+**Q-6. Mutual and nested inductives.** Mutual blocks: RESOLVED in M3 (§7.7 I-REC). The order of motives (block order), minors (all constructors in block order), the motive names and the elimination level name agree with Lean v4.36.0 (test `inductive-export-matches-lean-syntactically`). Nested blocks: OPEN. The exact auxiliary translation, the naming of `rec_i`, and nested occurrences under binders need a precise statement; until then I-NESTED gives UNKNOWN.
 
 **Q-7. Declaration order.** The format does not state the order. Do arena files always declare dependencies first? The exporter does, and §8.5 assumes it.
 

@@ -231,5 +231,7 @@
     (let ((v (check-one (fixture-env) d)))
       (check (eq (verdict-status v) :unknown))
       (check (eq (verdict-category v) :unsupported))))
+  ;; Projections are supported since M3: a projection of a term that is not
+  ;; of a structure type is rejected (T-PROJ).
   (let ((d (make-definition-decl (nm "p") '() (ex "A") (mk-proj (nm "Prod") 0 (ex "a0")))))
-    (check (eq (verdict-status (check-one (fixture-env) d)) :unknown))))
+    (check (eq (verdict-status (check-one (fixture-env) d)) :rejected))))

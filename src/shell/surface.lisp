@@ -14,6 +14,7 @@
 ;;;;   (-> A B ... Z)          non-dependent function type, right associative
 ;;;;   (fun ((x A) ...) b)     lambda abstraction  (also: lam)
 ;;;;   (let x A v b)           let binding
+;;;;   (proj S i e)            projection of field i (from 0) of structure S
 ;;;;   (f a b ...)             application
 ;;;;   #bvar N                 written (bvar N): a raw de Bruijn index (for
 ;;;;                           malformed-input tests only)
@@ -22,6 +23,11 @@
 ;;;;   (axiom c (u ...) T)   (def c (u ...) T v)   (theorem c (u ...) T v)
 ;;;;   (opaque c (u ...) T v)
 ;;;;   (def c (u ...) T v (hint H))   H is opaque | abbrev | (regular N)
+;;;;   (inductive (u ...) P ((I T ((c C) ...)) ...))
+;;;;                         an inductive block with P parameters.  The kernel
+;;;;                         generates the recursors I.rec; there are no
+;;;;                         export claims to compare.  Example:
+;;;;     (inductive () 0 ((Nat Type ((Nat.zero Nat) (Nat.succ (-> Nat Nat))))))
 ;;;;
 ;;;; The reader preserves case and never evaluates (*READ-EVAL* is NIL).
 
@@ -126,6 +132,10 @@
                                            (append (make-list depth :initial-element " ") scope))
                                (arrow (rest ps) (1+ depth))))))
            (arrow parts 0))))
+      ((%sym= (first x) "proj")
+       (unless (and (= (length x) 4) (integerp (third x)) (>= (third x) 0))
+         (serr "proj takes S i e: ~S" x))
+       (mk-proj (%name (second x)) (third x) (parse-expr (fourth x) scope)))
       ((%sym= (first x) "let")
        (unless (= (length x) 5) (serr "let takes x A v b: ~S" x))
        (destructuring-bind (v ty val body) (rest x)
@@ -164,4 +174,19 @@ through unchanged as a list, so tests can give the kernel a malformed hint."
                             (t #'make-opaque-decl))
                       (%name (second x)) (uparams (third x))
                       (parse-expr (fourth x)) (parse-expr (fifth x))))
+            ((string= kind "inductive")
+             (unless (and (= (length x) 4) (integerp (third x)) (listp (fourth x)))
+               (serr "inductive takes (u...) P ((I T ((c C) ...)) ...): ~S" x))
+             (make-inductive-decl
+              (uparams (second x)) (third x)
+              (mapcar (lambda (ty)
+                        (unless (and (consp ty) (= (length ty) 3) (listp (third ty)))
+                          (serr "bad inductive type entry ~S" ty))
+                        (list (%name (first ty)) (parse-expr (second ty))
+                              (mapcar (lambda (c)
+                                        (unless (and (consp c) (= (length c) 2))
+                                          (serr "bad constructor entry ~S" c))
+                                        (list (%name (first c)) (parse-expr (second c))))
+                                      (third ty))))
+                      (fourth x))))
             (t (serr "unknown declaration kind ~A" kind))))))
