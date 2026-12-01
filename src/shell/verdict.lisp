@@ -231,18 +231,27 @@ as it is decided."
                 (count-if-not #'pending-item-p decls))
         (values verdicts env))))
 
+(defun %same-set-p (a b test)
+  "True iff the lists A and B have the same elements under TEST."
+  (and (subsetp a b :test test) (subsetp b a :test test)))
+
 (defun certify-report (verdicts reference)
   "Compare the verdicts of an engine with those of the KC reference
 interpreter.  Return NIL if both lists have the same length and every
-position has the same name, status and category (CERTIFIED), else a list
-of strings, one per difference."
+position has the same name, status, category, axiom set and extension set
+(CERTIFIED), else a list of strings, one per difference."
   (append
    (unless (= (length verdicts) (length reference))
      (list (format nil "the engine has ~D verdicts, the reference ~D" (length verdicts) (length reference))))
    (loop for v in verdicts for r in reference
          unless (and (eq (verdict-name v) (verdict-name r))
                      (eq (verdict-status v) (verdict-status r))
-                     (eq (verdict-category v) (verdict-category r)))
+                     (eq (verdict-category v) (verdict-category r))
+                     ;; The axioms and extensions printed under CERTIFIED must
+                     ;; also come out of the reference run (ADR-024).  Each
+                     ;; is a set: equal iff each is a subset of the other.
+                     (%same-set-p (verdict-axioms v) (verdict-axioms r) #'eq)
+                     (%same-set-p (verdict-extensions v) (verdict-extensions r) #'string=))
            collect (format nil "~A: engine ~A ~(~A~), reference ~A ~A ~(~A~)~@[ (~A)~]"
                            (if (verdict-name v) (name-to-string (verdict-name v)) "?")
                            (verdict-status v) (verdict-category v)

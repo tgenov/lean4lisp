@@ -455,6 +455,10 @@ MUTANTS = [
     ("certify-ignores-differences", "src/shell/verdict.lisp",
      "unless (and (eq (verdict-name v) (verdict-name r))",
      "unless (or t (eq (verdict-name v) (verdict-name r))"),
+    ("certify-ignores-axioms", "src/shell/verdict.lisp",
+     "(%same-set-p (verdict-axioms v) (verdict-axioms r) #'eq)", "t"),
+    ("certify-ignores-extensions", "src/shell/verdict.lisp",
+     "(%same-set-p (verdict-extensions v) (verdict-extensions r) #'string=)", "t"),
     ("kc-bridge-pi-as-lam", "src/shell/kc-bridge.lisp",
      "(pi (kc-value \"Pi\"", "(pi (kc-value \"Lam\""),
     # --- KC kernel, M2-LIT (kernel/literal.kc and its hooks).  Killed by

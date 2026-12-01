@@ -135,7 +135,17 @@
       (check (report (lambda () (reverse (funcall good)))) "reordered reference items must differ"))
     (let ((ok (lean4lisp::%make-verdict :accepted :ok (nm "a") "" nil)))
       (check (= 1 (length (certify-report (list ok ok) (list ok)))))
-      (check (= 1 (length (certify-report (list ok) (list (lean4lisp::%make-verdict :accepted :ok (nm "b") "" nil)))))))))
+      (check (= 1 (length (certify-report (list ok) (list (lean4lisp::%make-verdict :accepted :ok (nm "b") "" nil))))))
+      ;; The axioms and extensions are certified too, as sets.
+      (flet ((v (axioms extensions) (lean4lisp::%make-verdict :accepted :ok (nm "a") "" axioms extensions)))
+        (check (null (certify-report (list (v (list (nm "x") (nm "y")) '("ext:a" "ext:b")))
+                                     (list (v (list (nm "y") (nm "x")) '("ext:b" "ext:a"))))))
+        (check (= 1 (length (certify-report (list (v (list (nm "x")) nil)) (list (v nil nil)))))
+               "an axiom missing on the reference side must differ")
+        (check (= 1 (length (certify-report (list (v nil nil)) (list (v (list (nm "x")) nil)))))
+               "an extra reference axiom must differ")
+        (check (= 1 (length (certify-report (list (v nil '("ext:a"))) (list (v nil nil)))))
+               "an extension missing on the reference side must differ")))))
 
 ;;; ------------------------------------------------------------------
 ;;; One negative case (at least) for each reader rule (SPEC §8.7)
