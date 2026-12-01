@@ -255,14 +255,6 @@ accepted."
   (let ((env (ind-env "(inductive () 0 ((Q1 Prop ((Q1.mk Q1))) (Q2 (Sort (imax 1 0)) ((Q2.mk Q2)))))")))
     (check (equal (rec-levels env "Q2.rec") '()) "a mutual Prop block eliminates into Prop")))
 
-(deftest inductive-nested-is-unknown ()
-  ;; I-NESTED: a nested occurrence is not supported yet; the verdict is UNKNOWN.
-  (let* ((env (ind-env *ind-list*))
-         (v (ind-verdict env "(inductive () 0 ((Tree Type ((Tree.node (-> ((const List 0) Tree) Tree))))))")))
-    (check (and (eq (verdict-status v) :unknown) (eq (verdict-category v) :unsupported))
-           "~A ~A" (verdict-status v) (verdict-message v))
-    (check (null (env-lookup env (nm "Tree"))))))
-
 (deftest inductive-staging-leaves-env-unchanged ()
   ;; ENV-1: a rejected block adds nothing, although its types were staged.
   (let ((env (ind-env *ind-nat*)))
@@ -280,13 +272,20 @@ accepted."
 (deftest inductive-export-matches-lean-syntactically ()
   ;; The recursors that the kernel generates are syntactically equal to
   ;; Lean's (up to binder names): no claim needs the conversion fallback.
-  (dolist (file '("inductive/lean-core.ndjson" "inductive/lean-m3.ndjson"))
+  (dolist (file '("inductive/lean-core.ndjson" "inductive/lean-m3.ndjson" "inductive/lean-nested.ndjson"))
     (let ((env (make-empty-environment)) (count 0))
       (dolist (item (read-export-file file))
         (let ((v (check-one env item)))
           (when (inductive-decl-p item)
             (check (eq (verdict-status v) :accepted) "~A: ~A" (verdict-name v) (verdict-message v))
-            (dolist (rc (lean4lisp.kernel::inductive-claims-recs (inductive-decl-claims item)))
+            (dolist (rc (remove-if (lambda (rc)
+                                     ;; Known divergence: Lean removes outParam
+                                     ;; annotations (SPECIFICATION.md §7.7).
+                                     (member (nm "outParam")
+                                             (expr-constants
+                                              (constant-type
+                                               (env-lookup env (lean4lisp.kernel::rec-claim-name rc))))))
+                                   (lean4lisp.kernel::inductive-claims-recs (inductive-decl-claims item))))
               (let ((info (env-lookup env (lean4lisp.kernel::rec-claim-name rc))))
                 (incf count)
                 (check (expr-equal (lean4lisp.kernel::rec-claim-type rc) (constant-type info))
@@ -323,6 +322,12 @@ accepted."
                  ("arena/rec-rule-wrong-arg.ndjson" "W" "IND-EXPORT")
                  ("arena/ctor-num-fields.ndjson" "_private.Test.0.S" "IND-EXPORT")
                  ("arena/large-elim-prop-bool.ndjson" "NewBool" "IND-EXPORT")
+                 ;; Nested inductives (I-NESTED, nested.lisp).
+                 ("arena/nested-name-capture.ndjson" "Shadow" "unknown constant")
+                 ("arena/nested-rec-hijack.ndjson" "Tree" "IND-FRESH")
+                 ("arena/nested-rec-rule-nfields.ndjson" "T" "IND-EXPORT")
+                 ("arena/nested-unused-param.ndjson" "E" "INFER-PROJ")
+                 ("arena/rec-rule-proof-irrel-nested.ndjson" "N" "type mismatch")
                  ;; Projections (SPECIFICATION.md §4.9).
                  ("arena/proj-of-imax-prop.ndjson" "imaxProjBool" "not a proof")
                  ("arena/proj-of-param-prop.ndjson" "obs" "not a proof")

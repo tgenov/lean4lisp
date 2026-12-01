@@ -64,7 +64,7 @@ Unsafe and partial declarations are also excluded (§7.8).
 | axiom, definition, theorem, opaque | Implemented (opaque since M2) |
 | Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
 | inductive (non-nested) with generated recursors | Implemented (M3, §7.7) |
-| nested inductive | UNSUPPORTED (I-NESTED). Verdict UNKNOWN. |
+| nested inductive | Implemented by translation to a mutual block (M3 stage 5, §7.7.1, [ASSUMPTION]). An occurrence that only whnf exposes: UNSUPPORTED. |
 | quot | Implemented (M3, §7.6) |
 | Export format reader | Implemented (§8) |
 
@@ -346,7 +346,7 @@ Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 | R-ZETA | `let x:A := v; b  ~>  b[v/x]` | — |
 | R-ZETA-FVAR | `x  ~>  v` | `(x : A := v) ∈ Γ` |
 | R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` or `(theorem c.{us} : T := v) ∈ E` |
-| R-IOTA | `I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra` | `I.rec` is a generated recursor (§7.7), `whnf(m) = c ps' bs`, c has a rule in `I.rec`, and `|bs| = nfields(c)`. The major premise m is at position `p + nmotives + nminors + nindices`. |
+| R-IOTA | `I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra` | `I.rec` is a generated recursor (§7.7), `whnf(m) = c ps' bs`, c has a rule in `I.rec`, `|ps'|` is the parameter count of the constructor c, and `|bs| = nfields(c)`. The major premise m is at position `p + nmotives + nminors + nindices`. For the recursor `I.rec_k` of a nested block, c is a constructor of the nested inductive J, so `|ps'|` can differ from p (§7.7.1). |
 | R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
 | R-IOTA-ETA | for `I.rec` with I structure-like: `m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)` before R-IOTA | m is not a constructor application, `whnf(type(m)) = I.{ls} ps`, and `I.{ls} ps` is not a proposition (the conservative test of §4.9 step 5) [MATH; R-META] |
 | R-PROJ | `proj S i e  ~>  bᵢ` | `whnf(e) = c ps b₀ … bₙ₋₁`, c is the constructor of S, fully applied |
@@ -603,7 +603,7 @@ Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inducti
 
 **Input.** An inductive declaration is one mutual block: level parameters `us`, a number of parameters p, and types `(I_j, T_j, ctors_j)`, where each constructor is `(c, C)`. The export reader builds it from one `inductive` record (§8.3, M-6). The other fields of the record are *claims* (I-EXPORT). Surface syntax: `(inductive (u…) p ((I T ((c C) …)) …))`.
 
-**Checks.** All are [MATH] unless marked. A failure gives REJECTED, except I-NESTED (UNKNOWN).
+**Checks.** All are [MATH] unless marked. A failure gives REJECTED, except where I-NESTED gives UNKNOWN.
 
 | Tag | Check |
 |---|---|
@@ -613,9 +613,9 @@ Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inducti
 | I-MUTUAL | For j > 1, the first p binder types of `T_j` are definitionally equal to those of `T_1`, and the binders are opened with the *same* parameter fvars. `ℓ_j == ℓ_1` (equivalence, §3.2). Call it ℓ. |
 | I-CTOR | In E extended with the types: `us; · ⊢ C : Sort s`. The binders of C are manifest Πs (no whnf on C: arena `056_reduceCtorType`). The first p binder types are definitionally equal to the parameter types, and are opened with the parameter fvars. The other binders are the fields `b_1 … b_n`. |
 | I-UNIV | Each field type has `F_i : Sort s_i` with `s_i ≤ ℓ`, unless `ℓ == 0`. |
-| I-POS | Strict positivity of each field type F. Let w = whnf(F). If no block type occurs in w: OK. If w = `Π y:D. E`: no block type occurs in D, and E (opened) is positive. If w = `I_j.{us} ps idx`: the levels are exactly the parameters `us`, the argument count is p + the index count of `I_j`, the ps are exactly the parameter fvars, and no block type occurs in idx. A field is *recursive* when this last case is reached; the Π binders on the way are its telescope `ys`. Otherwise REJECT. |
+| I-POS | Strict positivity of each field type F. Let w = whnf(F). If no block type occurs in w: OK. If w = `Π y:D. E`: no block type occurs in D, and E (opened) is positive. If w = `I_j.{us} ps idx`: the levels are exactly the parameters `us`, the argument count is p + the index count of `I_j`, the ps are exactly the parameter fvars, and no block type occurs in idx. A field is *recursive* when this last case is reached; the Π binders on the way are its telescope `ys`. Otherwise REJECT (for example a block type in an index argument of an inductive of E), except the UNSUPPORTED case of I-NESTED. |
 | I-RESULT | The body of the constructor telescope is *syntactically* `I_k.{us} ps idx`, with the conditions of the last case of I-POS. |
-| I-NESTED | If an occurrence fails I-POS and its head is an existing inductive type, it is a nested occurrence (design §9). The kernel signals UNSUPPORTED [ARCH]. |
+| I-NESTED | Before the other checks (after I-FRESH, D-UPARAMS, I-CLOSED): a *nested occurrence* is a subterm `J.{ls} As idx` of a constructor type (after its p parameters) where J is an inductive type of E, `As` are its first `nparams(J)` arguments, and a type of the block occurs in `As`. If the block has one, the kernel translates the block to a mutual block, checks the translated block with all rules of this table, and translates its recursors back (§7.7.1) [ASSUMPTION]. REJECTED if `As` mentions a field (a loose bound variable) [LEAN] or if `ls` has the wrong length. An occurrence that I-POS meets in a parameter argument of an inductive of E, and that the syntactic translation did not replace (only whnf exposes it), gives UNSUPPORTED [ARCH]. |
 | I-ELIM | The recursors eliminate into every universe (`Sort u`, u a new level parameter) iff `1 ≤ ℓ` for all valuations, or the block has one type and that type has zero constructors, or one constructor whose every field is a proof (its sort is `== 0`) or occurs directly as an argument of the constructor's result type. Otherwise they eliminate only into Prop. [MATH] Large elimination from `Or` would contradict proof irrelevance. |
 | I-K | The recursor is K-like iff `ℓ == 0`, the block has one type, and that type has one constructor with zero fields. |
 | I-REC | For each `I_j`, the kernel generates `I_j.rec.{[u,] us} : Π ps (motive_1 … motive_m) (minor_c …) (is : X_j) (t : I_j ps is), motive_j is t`. `motive_i : Π (is : X_i) (t : I_i ps is), Sort u` (or Prop). The minors are for every constructor of the block, in block order. `minor_c : Π (bs : F) (ih_i : Π ys, motive_{m_i} idx'_i (b_i ys))…, motive_k idx_c (c ps bs)`, with one ih for each recursive field i, in order. The rule for c is `rhs = λ ps motives minors bs, minor_c bs (λ ys, I_{m_i}.rec ps motives minors idx'_i (b_i ys))…`. Each `I_j.rec` has the rules for the constructors of `I_j` only. |
@@ -631,7 +631,39 @@ Normative design: `doc/design/inductive.md`. Implementation: `src/kernel/inducti
 
 **Divergences.** I-UNIV, I-ELIM and I-K use level equivalence, not syntax (as D-1). [LEAN] The reference kernel removes type annotations (`outParam`, `optParam`, `autoParam`, …) from the parameter types of the recursors it generates; this kernel keeps the parameter types as written, because removing them would identify these constants by name. The two recursor types are definitionally equal (each annotation is an identity definition), so I-EXPORT accepts Lean's claim through its conversion path, after the claim type-checks. On the arena `good/` corpus, all 220 uses of the conversion path are of this kind. The type telescope uses whnf; the constructor telescope does not. Axiom tracking: every constant of the block has the axioms of the constants used in the types and the constructor types.
 
-Tests: `test/test-inductive.lisp`.
+Tests: `test/test-inductive.lisp`, `test/test-nested.lisp`.
+
+### §7.7.1 Nested inductive types (I-NESTED)
+
+Implementation: `src/kernel/nested.lisp`. Design: `doc/design/inductive.md` §9. Reference: Lean v4.36.0 `elim_nested_inductive` [SRC-K], confirmed on exports (fixture `test/data/export/inductive/lean-nested.ndjson`, source `lean-nested.lean`).
+
+**Translation.** Let ps be the parameter fvars, opened from the first type of the block. Each constructor type is opened with ps (its first p binders must be manifest Πs; else there is no translation and I-NESTED applies as in the table). A walk replaces each outermost nested occurrence `J.{ls} As idx` by `aux.{us} ps idx`:
+
+1. Occurrences are equal when `J.{ls} As` are syntactically equal; equal occurrences share one auxiliary type.
+2. A new occurrence of J creates one auxiliary type for *each* member J' of J's block, in block order: `aux' : Π ps, T_J'[ls][As]`, where `T[ls][As]` is the type with the level parameters replaced by ls and the first `nparams(J)` manifest Π binders instantiated by As (UNSUPPORTED if they are not manifest). The constructors of aux' are J''s constructors, instantiated in the same way.
+3. Order [LEAN]. A worklist: the constructors of the original types in block order, then those of each auxiliary type in creation order. In one constructor type, the walk is top-down, function before argument, binder domain before body. The k-th auxiliary type gets the recursor name `I_1.rec_k` (I_1 the first type of the block, k from 1), and its motive is motive `m + k`.
+
+The translated block (the original types with translated constructors, then the auxiliary types) is checked as an ordinary mutual block: I-TYPE … I-REC. So I-UNIV, I-POS, I-ELIM and I-K apply to the translated block. Example: `N : Prop` with `N.n2 : And N N → N` eliminates only into Prop, because the translated block has two types. `isRec` and `isReflexive` are those of the translated block. `numNested` is the number of auxiliary types.
+
+**Translation back.** In the generated recursor types, rule types and rules, `aux ps' rest` becomes `J.{ls} As[ps'] rest`, `aux.c ps' rest` becomes `J.c.{ls} As[ps'] rest`, and `aux.rec` becomes `I_1.rec_k`. The rules of `I_1.rec_k` are for J's constructors, and its major premise type is J (R-IOTA, R-IOTA-ETA). E receives the original types, the original constructor types and the translated-back recursors; never an auxiliary constant.
+
+**Checks after the translation back** [ARCH]:
+
+- each original constructor type is a type, and its parameter types are definitionally equal to the parameter types (I-CTOR on the original). [MATH] The translation can remove an argument of `As` (when J does not use its parameter), so the translated block alone does not show that the original is well typed (arena `nested-unused-param`; SOUNDNESS.md R-NEST-1);
+- the translation back of each translated constructor body is syntactically the original body (INVARIANT);
+- no auxiliary name occurs in a translated-back object (INVARIANT);
+- the self-check of I-REC, again, in an extension of E that has only the original types, the original constructors and the translated-back recursors (INVARIANT);
+- the names `I_1.rec_k` are fresh (I-FRESH);
+- I-EXPORT on the original block: the claimed recursors are `I_j.rec` and `I_1.rec_k`, matched by name (the export does not sort them), with `all` = the original names and `numNested` = the number of auxiliary types.
+
+**Correctness argument** [ASSUMPTION; outside the published metatheory, SOUNDNESS.md R-META]. Claim: if the translated block is a valid mutual block, then the nested block is valid, and the translated-back recursors with their rules are a valid eliminator for it. Sketch, for one auxiliary type `aux ≈ J As`:
+
+1. *Model.* Interpret the mutual block in the usual set-theoretic or realizability model of inductive families: the types are the least fixed point of a strictly positive operator. In the nested block, J As is the least fixed point of J's operator at As, and As mentions the block types only positively and outside indices (I-POS on the translated block; J's own constructors are strictly positive in J's parameters where the block types occur, because the instantiated constructor types pass I-POS as constructors of aux).
+2. *Isomorphism.* The map `φ : aux ps → J As` that sends `aux.c ps fs` to `J.c As fs` (with φ applied to the recursive fields) is a bijection between the two fixed points, by induction on both sides, because the two families have the same constructors with the same field types up to the substitution `aux ps := J As`. This is the standard result that nested inductive types reduce to mutual ones (Lean 4 elaborator and kernel; Coq's nested inductives; the Lean 4 Metatheory work by Carneiro treats only the mutual case).
+3. *Transport.* Under φ, the type of `aux.rec` becomes the type of `I_1.rec_k`, and each rule of `aux.rec` becomes the corresponding rule with J's constructors. Since the mutual recursors are sound for the mutual block, the transported ones are sound for the nested block. The rule `rhs_c` is the same term after the replacement, and iota on `J.c As' fs` is iota on `aux.c ps fs` transported, provided `J As'` and `J As` are convertible, which the typing of the recursor application ensures.
+4. *Uniqueness of the occurrence.* The translation identifies syntactically equal occurrences only. Two convertible but syntactically different occurrences get two auxiliary types, each isomorphic to J As by step 2. This gives two eliminators for the same type, which agree on constructors; consistency is not affected (Lean does the same).
+
+What is not covered by a published proof: steps 2 and 3 for Lean's type theory with proof irrelevance, definitional eta and impredicative Prop. The checks after the translation back show that the translated-back objects are well typed in the nested environment; they do not show that the computation rules are consistent. That is the assumption.
 
 ### §7.8 Unsafe and partial
 
@@ -838,7 +870,7 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`, `literal-natop-assume-reports
 
 **Q-5. String literal representation in v4.36.** RESOLVED 2026-12-01. `String` is a structure with the constructor `String.ofByteArray`; the literal expands to `String.ofList` of `Char.ofNat (natLit c)` over the code points (§4.8; doc/research/literals-v4.36.md). All 12 arena tests with `strVal` are v4.36.0 exports and declare `String.ofList`.
 
-**Q-6. Mutual and nested inductives.** Mutual blocks: RESOLVED in M3 (§7.7 I-REC). The order of motives (block order), minors (all constructors in block order), the motive names and the elimination level name agree with Lean v4.36.0 (test `inductive-export-matches-lean-syntactically`). Nested blocks: OPEN. The exact auxiliary translation, the naming of `rec_i`, and nested occurrences under binders need a precise statement; until then I-NESTED gives UNKNOWN.
+**Q-6. Mutual and nested inductives.** Mutual blocks: RESOLVED in M3 (§7.7 I-REC). The order of motives (block order), minors (all constructors in block order), the motive names and the elimination level name agree with Lean v4.36.0 (test `inductive-export-matches-lean-syntactically`). Nested blocks: RESOLVED 2026-12-01 (§7.7.1). The order of the auxiliary types, the names `I_1.rec_k` and nested occurrences under binders (`RT.mk : (Nat → List RT) → RT`) agree with Lean v4.36.0 (fixture `lean-nested.ndjson`, same test). The correctness of the translation stays an [ASSUMPTION] (SOUNDNESS.md R-META).
 
 **Q-7. Declaration order.** The format does not state the order. Do arena files always declare dependencies first? The exporter does, and §8.5 assumes it.
 

@@ -178,6 +178,29 @@ MUTANTS = [
      "(not (inductive-val-is-rec iv))", "(not (inductive-val-is-rec iv)) (= (length (inductive-val-all iv)) 1)"),
     ("ind-is-rec-not-compared", "src/kernel/inductive.lisp",
      "(%claim= (format nil \"isRec of ~A\" n) (type-claim-is-rec tc) (itw-is-rec tw))", "nil"),
+    # --- Nested inductives (SPEC §7.7 I-NESTED, src/kernel/nested.lisp) ---
+    ("nested-field-in-parameter-allowed", "src/kernel/nested.lisp",
+     "(unless (every #'expr-closed-p pargs)", "(unless t"),
+    ("nested-levels-not-checked", "src/kernel/nested.lisp",
+     "(unless (= (length (const-levels fn)) (length (constant-level-params info)))", "(unless t"),
+    # No mutant for %check-original-ctors: the self-check of the translated-back
+    # recursors type-checks every original constructor too (it occurs in the
+    # rule types), so R-NEST-1 has two independent checks (SOUNDNESS.md).
+    ("nested-rec-names-not-fresh", "src/kernel/inductive.lisp",
+     "(when (or (env-lookup env n) (member n block :test #'eq))", "(when nil"),
+    ("nested-num-nested-not-compared", "src/kernel/inductive.lisp",
+     "(%claim= (format nil \"numNested of ~A\" n) (type-claim-num-nested tc) num-nested)", "nil"),
+    ("nested-aux-rec-induct-not-restored", "src/kernel/nested.lisp",
+     "(if aux (na-j-name aux) (recursor-val-induct rv))", "(recursor-val-induct rv)"),
+    ("nested-rule-ctors-not-restored", "src/kernel/nested.lisp",
+     "(if aux (or (cdr (assoc c ctor-map :test #'eq))\n                                              (invariant \"nested: unknown auxiliary constructor\"))\n                                      c)",
+     "c"),
+    ("nested-hidden-occurrence-rejected", "src/kernel/inductive.lisp",
+     "(unsupported \"nested occurrence in ~A that only reduction exposes\"", "(reject \"nested occurrence in ~A that only reduction exposes\""),
+    ("nested-index-occurrence-unsupported", "src/kernel/inductive.lisp",
+     "(subseq args 0 (min (length args) (inductive-val-num-params iv)))", "args"),
+    ("nested-iota-uses-recursor-params", "src/kernel/reduce.lisp",
+     "(constructor-val-num-params (constant-extra cinfo))", "(recursor-val-num-params rv)"),
     # --- Milestone 3 stage 2: iota (SPEC §5.1 R-IOTA, R-IOTA-K) ---
     ("iota-disabled", "src/kernel/reduce.lisp",
      "(or (iota-reduce e) (quot-reduce e))", "(or nil (quot-reduce e))"),

@@ -21,7 +21,9 @@
 ;;;;   I-UNIV     field universes are <= the result level (unless Prop)
 ;;;;   I-POS      strict positivity of every field
 ;;;;   I-RESULT   the result is I_k params idx, with no occurrence in idx
-;;;;   I-NESTED   a nested occurrence signals UNSUPPORTED (verdict UNKNOWN)
+;;;;   I-NESTED   before all checks: a block with nested occurrences is
+;;;;              translated to a mutual block (nested.lisp); after I-REC, its
+;;;;              recursors are translated back and checked again
 ;;;;   I-ELIM     the elimination universe
 ;;;;   I-K        the K flag
 ;;;;   I-REC      the generated recursors and rules (self-checked: a generated
@@ -166,7 +168,7 @@ generated recursors and every name in the claims."
   :judgment "R = I_k.{us} ps idx  (syntactic),  no I_j occurs in idx"
   :spec "SPEC §7.7 I-RESULT")
 (defrule-doc ind-nested :kind :declaration
-  :judgment "a field J As (J an existing inductive, some I_j in As) is a nested occurrence: UNSUPPORTED"
+  :judgment "a field J.{ls} As idx (J an existing inductive, some I_j in the parameter arguments As, As closed) becomes aux ps idx; the translated mutual block is checked; its recursors are translated back (I_1.rec_k)"
   :spec "SPEC §7.7 I-NESTED")
 (defrule-doc ind-elim :kind :declaration
   :judgment "large ⟺ 1 ≤ ℓ, or (one type, and zero ctors or one ctor whose fields are proofs or index arguments)"
@@ -335,11 +337,22 @@ for a recursive field whose whnf telescope is Π (ys : Y), I_pos ps idx."
             (t
              (multiple-value-bind (pos idx) (%block-app-position w wt)
                (when pos (return (list (reverse ys) pos idx))))
+             ;; nested.lisp has replaced every nested occurrence that is
+             ;; manifest in the constructor type.  An occurrence in a
+             ;; parameter argument of an existing inductive that only whnf
+             ;; exposes is not translated (the reference kernel rejects it):
+             ;; UNSUPPORTED.  Any other occurrence, for example in an index
+             ;; argument of an existing inductive, is not positive.
              (let* ((head (get-app-fn wt))
-                    (info (and (const-p head) (env-lookup *env* (const-name head)))))
-               (when (and info (eq (constant-kind info) :inductive))
+                    (info (and (const-p head) (env-lookup *env* (const-name head))))
+                    (iv (and info (eq (constant-kind info) :inductive) (constant-extra info))))
+               (when (and (inductive-val-p iv)
+                          (not (member (const-name head) (iw-names w) :test #'eq))
+                          (some (lambda (a) (%occurs-p a (iw-names w)))
+                                (let ((args (get-app-args wt)))
+                                  (subseq args 0 (min (length args) (inductive-val-num-params iv))))))
                  (with-rule (ind-nested)
-                   (unsupported "nested inductive occurrence in ~A (not supported yet)"
+                   (unsupported "nested occurrence in ~A that only reduction exposes"
                                 (%nm (const-name head))))))
              (reject "non-positive occurrence of a block type in a field"))))))))
 
@@ -562,7 +575,7 @@ recursors.  All claimed recursors must agree."
            (setf name (first lps)))
           (t (%names= "the level parameters of a recursor" lps us))))))))
 
-(defun %compare-claims (w claims gens k)
+(defun %compare-claims (w claims gens k &key (num-nested 0))
   (with-rule (ind-export)
     (let* ((us (iw-us w)) (p (iw-p w)) (names (iw-names w))
            (types (iw-types w))
@@ -584,7 +597,7 @@ recursors.  All claimed recursors must agree."
                  (%names= (format nil "all of ~A" n) (type-claim-all tc) names)
                  (%names= (format nil "ctors of ~A" n) (type-claim-ctors tc)
                           (mapcar (lambda (cw) (ind-ctor-spec-name (cw-spec cw))) (itw-ctors tw)))
-                 (%claim= (format nil "numNested of ~A" n) (type-claim-num-nested tc) 0)
+                 (%claim= (format nil "numNested of ~A" n) (type-claim-num-nested tc) num-nested)
                  (%claim= (format nil "isRec of ~A" n) (type-claim-is-rec tc) (itw-is-rec tw))
                  (%claim= (format nil "isReflexive of ~A" n) (type-claim-is-reflexive tc)
                           (itw-is-reflexive tw))))
@@ -688,7 +701,9 @@ the environment changed, so R-CACHE-1 needs a new table."
 (defun check-inductive (env decl &key (fuel +default-fuel+))
   "Check the inductive declaration DECL against ENV.  Return the list of the
 new CONSTANT-INFOs (types, constructors, recursors), or signal a condition.
-ENV is not modified."
+ENV is not modified.  A block with nested occurrences is translated to a
+mutual block first (nested.lisp, I-NESTED); the translated block is checked,
+and its recursors are translated back."
   (check-type decl inductive-decl)
   (let* ((us (inductive-decl-level-params decl))
          (p (inductive-decl-num-params decl))
@@ -716,87 +731,167 @@ ENV is not modified."
         (dolist (e (cons (ind-type-spec-type s) (mapcar #'ind-ctor-spec-type (ind-type-spec-ctors s))))
           (unless (expr-closed-p e) (malformed "a type in the block has a loose bound variable"))
           (when (expr-has-fvar e) (malformed "a type in the block contains a free variable")))))
-    (let* ((ext (%make-extension env))
-           (w (make-ind-work :us us :p p :names names :level-args (mapcar #'mk-param us)
-                             :types (mapcar (lambda (s) (make-ind-type-work :spec s)) specs)))
-           ;; The staged copies of the types carry no axioms.  The final
-           ;; constants get the axioms of the block, computed after the
-           ;; checks have established that every constant used exists.
-           (axioms '())
-           (*extensions-used* '()))
-      (with-checking-context (ext us :fuel fuel)
-        ;; I-TYPE, I-MUTUAL.
-        (%check-types w)
-        (flet ((type-info (tw extra)
+    ;; I-NESTED: translate a block with nested occurrences (nested.lisp).
+    (let ((ni (nested-translate env decl)))
+      (when ni
+        (with-rule (ind-fresh)
+          (let ((block (append names
+                               (loop for s in specs append (mapcar #'ind-ctor-spec-name (ind-type-spec-ctors s)))
+                               (mapcar #'recursor-name names))))
+            (loop for k from 1 to (length (ni-auxes ni))
+                  for n = (nested-rec-name (first names) k)
+                  do (when (or (env-lookup env n) (member n block :test #'eq))
+                       (reject "constant ~A is already declared" (%nm n)))))))
+      (%check-block env decl (if ni (ni-aux-decl ni) decl) ni claims fuel))))
+
+(defun %original-view (w specs)
+  "The view of a nested block for I-EXPORT: the first types of the checked
+translated block W, with the original specs SPECS."
+  (make-ind-work
+   :us (iw-us w) :p (iw-p w) :names (mapcar #'ind-type-spec-name specs)
+   :level-args (iw-level-args w) :params (iw-params w) :level (iw-level w)
+   :types (loop for tw in (iw-types w)
+                for s in specs
+                collect (make-ind-type-work
+                         :spec s :indices (itw-indices tw)
+                         :is-rec (itw-is-rec tw) :is-reflexive (itw-is-reflexive tw)
+                         :ctors (loop for cw in (itw-ctors tw)
+                                      for cs in (ind-type-spec-ctors s)
+                                      collect (make-ctor-work
+                                               :spec cs :owner (cw-owner cw) :cidx (cw-cidx cw)
+                                               :fields (cw-fields cw)))))))
+
+(defun %check-original-ctors (w specs)
+  "I-NESTED, I-CTOR.  The original constructor types of a nested block enter
+the environment, but the rules checked their translations.  So check that
+each original type is a type, and that its parameter types are the
+parameter types of the block."
+  (with-rule (ind-ctor)
+    (dolist (s specs)
+      (dolist (cs (ind-type-spec-ctors s))
+        (let ((ty (ind-ctor-spec-type cs))
+              (cname (%nm (ind-ctor-spec-name cs))))
+          (ensure-sort (infer-type ty))
+          (dolist (x (iw-params w))
+            (unless (pi-p ty)
+              (reject "constructor ~A has fewer than ~D parameters" cname (iw-p w)))
+            (unless (defeq-p (binder-type ty) (fvar-type x))
+              (reject "a parameter of constructor ~A differs from the parameter of its type" cname))
+            (setf ty (instantiate1 (binder-body ty) x))))))))
+
+(defun %check-block (env decl core ni claims fuel)
+  "Check the block CORE: DECL itself, or its translation NI (nested.lisp).
+Return the new CONSTANT-INFOs of DECL."
+  (let* ((us (inductive-decl-level-params decl))
+         (p (inductive-decl-num-params decl))
+         (specs (inductive-decl-types decl))
+         (names (mapcar #'ind-type-spec-name specs))
+         (core-specs (inductive-decl-types core))
+         (core-names (mapcar #'ind-type-spec-name core-specs))
+         (spec-exprs (loop for s in specs
+                           collect (ind-type-spec-type s)
+                           append (mapcar #'ind-ctor-spec-type (ind-type-spec-ctors s))))
+         (ext (%make-extension env))
+         (w (make-ind-work :us us :p p :names core-names :level-args (mapcar #'mk-param us)
+                           :types (mapcar (lambda (s) (make-ind-type-work :spec s)) core-specs)))
+         ;; The staged copies of the types carry no axioms.  The final
+         ;; constants get the axioms of the block, computed after the
+         ;; checks have established that every constant used exists.
+         (axioms '())
+         (*extensions-used* '()))
+    (with-checking-context (ext us :fuel fuel)
+      ;; I-TYPE, I-MUTUAL.
+      (%check-types w)
+      (labels ((type-info (tw all)
                  (let ((s (itw-spec tw)))
                    (%make-constant-info (ind-type-spec-name s) :inductive us (ind-type-spec-type s)
-                                        nil 0 nil axioms extra)))
-               (ind-val (tw)
-                 (%make-inductive-val p (length (itw-indices tw)) names
-                                      (mapcar #'ind-ctor-spec-name (ind-type-spec-ctors (itw-spec tw)))
-                                      (and (itw-is-rec tw) t) (and (itw-is-reflexive tw) t)
-                                      (iw-level w))))
-          (%stage ext (mapcar (lambda (tw) (type-info tw (ind-val tw))) (iw-types w)))
-          ;; I-CTOR, I-UNIV, I-POS, I-RESULT.
-          (loop for tw in (iw-types w)
-                for owner from 0
-                do (setf (itw-ctors tw)
-                         (loop for cs in (ind-type-spec-ctors (itw-spec tw))
-                               for cidx from 0
-                               collect (%check-ctor w tw cs cidx owner))))
-          ;; isRec and isReflexive are properties of the whole block, as in
-          ;; the reference kernel: a type of a mutual block is recursive when
-          ;; some constructor of the block has a recursive field.
-          (let* ((all-ctors (loop for tw in (iw-types w) append (itw-ctors tw)))
-                 (block-rec (and (some #'cw-rec-fields all-ctors) t))
-                 (block-reflexive (and (some (lambda (cw) (some #'second (cw-rec-fields cw))) all-ctors) t)))
-            (dolist (tw (iw-types w))
-              (setf (itw-is-rec tw) block-rec
-                    (itw-is-reflexive tw) block-reflexive)))
-          ;; Final type and constructor constants, in a new extension.
-          (setf axioms (%block-axioms env (loop for s in specs
-                                                collect (ind-type-spec-type s)
-                                                append (mapcar #'ind-ctor-spec-type
-                                                               (ind-type-spec-ctors s)))
-                                      names))
-          (let* ((type-infos (mapcar (lambda (tw) (type-info tw (ind-val tw))) (iw-types w)))
-                 (ctor-infos (loop for tw in (iw-types w)
-                                   append (loop for cw in (itw-ctors tw)
-                                                collect (%make-constant-info
-                                                         (ind-ctor-spec-name (cw-spec cw)) :constructor us
-                                                         (ind-ctor-spec-type (cw-spec cw)) nil 0 nil axioms
-                                                         (%make-constructor-val
-                                                          (ind-type-spec-name (itw-spec tw))
-                                                          (cw-cidx cw) p (length (cw-fields cw)))))))
-                 (ext2 (%make-extension env)))
-            (setf *env* ext2)
-            (%stage ext2 (append type-infos ctor-infos))
-            ;; I-ELIM, I-K, I-REC.
-            (let* ((large (%large-elim-p w))
-                   (k (%k-target-p w))
-                   (elim-name (and large
-                                   (or (and claims (%elim-name-from-claims w claims large))
-                                       (%fresh-param-name us))))
-                   (gens (progn (when (and claims (not large)) (%elim-name-from-claims w claims large))
-                                (%generate-recursors w elim-name large k)))
-                   (rec-infos (mapcar (lambda (g)
-                                        (%make-constant-info (gr-name g) :recursor (gr-level-params g)
-                                                             (gr-type g) nil 0 nil axioms (gr-val g)))
-                                      gens)))
-              (%stage ext2 rec-infos)
-              (%self-check-recursors gens)
-              ;; I-EXPORT.
-              (when claims (%compare-claims w claims gens k))
-              ;; Extension IDs (SPECIFICATION.md §9.5): known only now, after
-              ;; every check of the block.  Every constant of the block gets
-              ;; the same set, as for axioms.
-              (let ((exts (%block-extensions env (loop for s in specs
-                                                       collect (ind-type-spec-type s)
-                                                       append (mapcar #'ind-ctor-spec-type
-                                                                      (ind-type-spec-ctors s)))
-                                             names *extensions-used*)))
-                (mapcar (lambda (i) (%constant-with-extensions i exts))
-                        (append type-infos ctor-infos rec-infos))))))))))
+                                        nil 0 nil axioms
+                                        (%make-inductive-val
+                                         p (length (itw-indices tw)) all
+                                         (mapcar #'ind-ctor-spec-name (ind-type-spec-ctors s))
+                                         (and (itw-is-rec tw) t) (and (itw-is-reflexive tw) t)
+                                         (iw-level w)))))
+               (ctor-infos (tws)
+                 (loop for tw in tws
+                       append (loop for cw in (itw-ctors tw)
+                                    collect (%make-constant-info
+                                             (ind-ctor-spec-name (cw-spec cw)) :constructor us
+                                             (ind-ctor-spec-type (cw-spec cw)) nil 0 nil axioms
+                                             (%make-constructor-val
+                                              (ind-type-spec-name (itw-spec tw))
+                                              (cw-cidx cw) p (length (cw-fields cw)))))))
+               (rec-infos (gens)
+                 (mapcar (lambda (g)
+                           (%make-constant-info (gr-name g) :recursor (gr-level-params g)
+                                                (gr-type g) nil 0 nil axioms (gr-val g)))
+                         gens)))
+        (%stage ext (mapcar (lambda (tw) (type-info tw core-names)) (iw-types w)))
+        ;; I-CTOR, I-UNIV, I-POS, I-RESULT.
+        (loop for tw in (iw-types w)
+              for owner from 0
+              do (setf (itw-ctors tw)
+                       (loop for cs in (ind-type-spec-ctors (itw-spec tw))
+                             for cidx from 0
+                             collect (%check-ctor w tw cs cidx owner))))
+        ;; isRec and isReflexive are properties of the whole block, as in
+        ;; the reference kernel: a type of a mutual block is recursive when
+        ;; some constructor of the block has a recursive field.  For a nested
+        ;; block, this is the translated block (Lean v4.36.0).
+        (let* ((all-ctors (loop for tw in (iw-types w) append (itw-ctors tw)))
+               (block-rec (and (some #'cw-rec-fields all-ctors) t))
+               (block-reflexive (and (some (lambda (cw) (some #'second (cw-rec-fields cw))) all-ctors) t)))
+          (dolist (tw (iw-types w))
+            (setf (itw-is-rec tw) block-rec
+                  (itw-is-reflexive tw) block-reflexive)))
+        ;; Final type and constructor constants, in a new extension.
+        (setf axioms (%block-axioms env (loop for s in core-specs
+                                              collect (ind-type-spec-type s)
+                                              append (mapcar #'ind-ctor-spec-type
+                                                             (ind-type-spec-ctors s)))
+                                    core-names))
+        (let* ((type-infos (mapcar (lambda (tw) (type-info tw core-names)) (iw-types w)))
+               (ctor-infos (ctor-infos (iw-types w)))
+               (ext2 (%make-extension env)))
+          (setf *env* ext2)
+          (%stage ext2 (append type-infos ctor-infos))
+          ;; I-ELIM, I-K, I-REC.
+          (let* ((large (%large-elim-p w))
+                 (k (%k-target-p w))
+                 (elim-name (and large
+                                 (or (and claims (%elim-name-from-claims w claims large))
+                                     (%fresh-param-name us))))
+                 (gens (progn (when (and claims (not large)) (%elim-name-from-claims w claims large))
+                              (%generate-recursors w elim-name large k)))
+                 (rec-infos (rec-infos gens)))
+            (%stage ext2 rec-infos)
+            (%self-check-recursors gens)
+            (when ni
+              ;; I-NESTED: translate back.  The original types (with the flags
+              ;; of the translated block), the original constructor types and
+              ;; the translated-back recursors go into a new extension that
+              ;; has no auxiliary constant.  They are checked again there.
+              (let ((ext3 (%make-extension env)))
+                (setf w (%original-view w specs)
+                      axioms (%block-axioms env spec-exprs names)
+                      type-infos (mapcar (lambda (tw) (type-info tw names)) (iw-types w))
+                      ctor-infos (ctor-infos (iw-types w))
+                      *env* ext3)
+                (%stage ext3 (append type-infos ctor-infos))
+                (%check-original-ctors w specs)
+                (nested-check-bodies ni)
+                (setf gens (nested-restore-recursors ni gens names)
+                      rec-infos (rec-infos gens))
+                (%stage ext3 rec-infos)
+                (%self-check-recursors gens)))
+            ;; I-EXPORT.
+            (when claims
+              (%compare-claims w claims gens k :num-nested (if ni (length (ni-auxes ni)) 0)))
+            ;; Extension IDs (SPECIFICATION.md §9.5): known only now, after
+            ;; every check of the block.  Every constant of the block gets
+            ;; the same set, as for axioms.
+            (let ((exts (%block-extensions env spec-exprs names *extensions-used*)))
+              (mapcar (lambda (i) (%constant-with-extensions i exts))
+                      (append type-infos ctor-infos rec-infos)))))))))
 
 (defun add-inductive (env decl &key (fuel +default-fuel+))
   "Check DECL and add all its constants to ENV.  Return the first new
