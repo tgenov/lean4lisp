@@ -345,7 +345,7 @@ CAUTION: the laptop was shared with other heavy jobs during this stage (load ave
 | `Init.Core` | ACCEPTED, 9.8 s user (7.6 s wall) | ACCEPTED (3480) | 1.8 s wall unloaded (0.8 s user + 0.7 s sys) |
 | `Init.Data.Nat.Gcd` | UNKNOWN: 7 resource declines, 121 dependencies; 22.3 s user | **ACCEPTED (7630)** | 3.9 s wall unloaded (2.2 s user + 1.2 s sys) |
 | `Init`, `--nat-extension assume` | not finished after 80 min | UNKNOWN: 58526 ACCEPTED, 5 resource, 16 dependency, 0 REJECTED | 3701 s wall loaded (447 s user + 669 s sys), 2.46 GB RSS |
-| `Init`, mode `validated` (default) | not finished after 80 min | INIT_VALIDATED_VERDICT | INIT_VALIDATED_TIME |
+| `Init`, mode `validated` (default) | not finished after 80 min | not finished in this session (UNKNOWN expected: fuel declines on `UInt*`/`Int*`/UTF-8 lemmas) | each fuel decline costs about 25 s CPU; the partial run was stopped |
 
 leanchecker: `Init` 118 s, 572 MB. Our `Init` CPU time is about 9.5 times leanchecker's (assume mode), most of it system time in the garbage collector (page zeroing).
 

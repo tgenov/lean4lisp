@@ -143,7 +143,15 @@ ceiling is well below the heap size, so the full collection has room."
     (setf *heap-live* used)
     (when (and *heap-ceiling* (> used *heap-ceiling*))
       (error 'resource-exhausted :rule (first *current-rules*)
-                                 :message "heap limit reached"))))
+                                 :message "heap limit reached"))
+    ;; The live heap is now measured exactly: move the ceilings up to it, so
+    ;; that garbage in the older generations does not cause a full
+    ;; collection after every young one.  The cap still bounds them.
+    (when *heap-limit*
+      (destructuring-bind (growth cap) *heap-limit*
+        (setf *heap-ceiling* (max *heap-ceiling* (min cap (+ used growth)))
+              *heap-soft-ceiling* (max (or *heap-soft-ceiling* 0)
+                                       (min cap (+ used (floor growth 2)))))))))
 
 (declaim (inline tick))
 (defun tick ()
