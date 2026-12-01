@@ -237,3 +237,15 @@
   ;; of a structure type is rejected (T-PROJ).
   (let ((d (make-definition-decl (nm "p") '() (ex "A") (mk-proj (nm "Prod") 0 (ex "a0")))))
     (check (eq (verdict-status (check-one (fixture-env) d)) :rejected))))
+
+(deftest defeq-same-constant-equivalent-levels ()
+  ;; Two occurrences of one definition, with levels that are equivalent but
+  ;; not syntactically equal, and no arguments.  Before the C-CONST branch
+  ;; of LAZY-DELTA-STEP, APP-CONGRUENCE-P called DEFEQ-P on the same pair
+  ;; again, and the check ended at the depth limit (arena-corpus.md,
+  ;; Init.Data.Nat.Gcd, Nat.gcd._unary.eq_def).
+  (let ((env (make-empty-environment)))
+    (check-all (decls "(def idT (u) (Sort (succ u)) (Sort u))") :env env)
+    (with-checking-context (env (list (name-from-string "v")))
+      (check (eq t (defeq-p (ex "(const idT (max v v))") (ex "(const idT v)"))))
+      (check (not (defeq-p (ex "(const idT (succ v))") (ex "(const idT v)")))))))

@@ -197,26 +197,57 @@ constructor has zero fields."
 Unfolding order affects only performance, never the answer's soundness.
 Before each delta step, R-NATOP and the succ folding of C-NATLIT
 (NAT-REDUCE, literal.lisp) are tried on both sides, as in the reference
-kernel; otherwise delta would unfold Nat.add on two literals."
-  (let ((ra (nat-reduce a)) (rb (nat-reduce b)))
-    (if (or ra rb)
-        (with-rule (conv-reduce) (defeq-p (or ra a) (or rb b)))
-        (lazy-delta-step a b))))
+kernel; otherwise delta would unfold Nat.add on two literals.
+
+[PERF] The steps run in a loop, as in the reference kernel (ADR-017): each
+iteration replaces A or B (or both) by a reduct, so A ≡ A₀ and B ≡ B₀ by
+C-RED hold for the current pair at every iteration.  A long unfolding chain
+uses one nesting level, not one level per delta step."
+  (with-rule (conv-reduce)
+    (loop
+      (let ((ra (nat-reduce a)) (rb (nat-reduce b)))
+        (when (or ra rb)
+          (return (defeq-p (or ra a) (or rb b)))))
+      (let ((step (lazy-delta-step a b)))
+        (case step
+          (:equal (return t))
+          (:stuck (return (structural-p a b)))
+          (t (setf a (car step) b (cdr step)))))
+      ;; Quick checks on the new pair, no reduction: C-REFL, and the cache of
+      ;; earlier results (R-CACHE-1).
+      (when (expr-equal a b) (return (with-rule (conv-refl) t)))
+      (let ((cached (%cache-get a b)))
+        (when cached (return (eq cached :equal)))))))
 
 (defun lazy-delta-step (a b)
+  "One step of lazy delta on A and B (both in whnf-core).  Return :EQUAL if
+a rule shows A ≡ B, :STUCK if neither side can unfold, or a cons (A' . B') of
+the next pair, where each side is the side itself or the whnf-core of its
+one-step unfolding."
   (let ((da (delta-info a)) (db (delta-info b)))
-    (cond
-      ((and (null da) (null db)) (structural-p a b))
-      ;; Same constant head on both sides: try congruence before unfolding.
-      ((and da db (same-head-const-p a b)
-            (levels-equiv-p (const-levels (get-app-fn a)) (const-levels (get-app-fn b)))
-            (app-congruence-p a b))
-       t)
-      ((or (null db) (and da (> (constant-height da) (constant-height db))))
-       (with-rule (conv-reduce) (defeq-p (unfold a da) b)))
-      ((or (null da) (< (constant-height da) (constant-height db)))
-       (with-rule (conv-reduce) (defeq-p a (unfold b db))))
-      (t (with-rule (conv-reduce) (defeq-p (unfold a da) (unfold b db)))))))
+    (flet ((next-a () (whnf-core (unfold a da)))
+           (next-b () (whnf-core (unfold b db))))
+      (cond
+        ((and (null da) (null db)) :stuck)
+        ;; The same constant on both sides, with no arguments: C-CONST.
+        ;; Without this branch the congruence branch below compared the same
+        ;; pair again (a spine with no arguments is its own head), and the
+        ;; recursion ended only at the depth limit (arena-corpus.md,
+        ;; Init.Data.Nat.Gcd, Nat.gcd._unary.eq_def: two PSigma.casesOn with
+        ;; equivalent but syntactically different levels).
+        ((and (const-p a) (const-p b) (eq (const-name b) (const-name a))
+              (with-rule (conv-const) (levels-equiv-p (const-levels a) (const-levels b))))
+         :equal)
+        ;; Same constant head on both sides: try congruence before unfolding.
+        ((and da db (app-p a) (app-p b) (same-head-const-p a b)
+              (levels-equiv-p (const-levels (get-app-fn a)) (const-levels (get-app-fn b)))
+              (app-congruence-p a b))
+         :equal)
+        ((or (null db) (and da (> (constant-height da) (constant-height db))))
+         (cons (next-a) b))
+        ((or (null da) (< (constant-height da) (constant-height db)))
+         (cons a (next-b)))
+        (t (cons (next-a) (next-b)))))))
 
 (defun structural-p (a b)
   "A and B are in whnf.  Compare their head structure."

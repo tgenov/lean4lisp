@@ -247,35 +247,42 @@ reduct, or NIL if no iota step applies."
                                    (nthcdr p margs)
                                    (nthcdr (1+ mi) args)))))))))))))
 
-(defun whnf-core (e)
-  "Weak-head normal form under beta, zeta and iota (no delta at the head)."
-  (tick)
-  (with-depth
-   (typecase e
+(defun whnf-core-step (e)
+  "One head step of WHNF-CORE: the reduct of E by beta, zeta, zeta-fvar,
+iota, quot or proj at the head, or NIL if E is in whnf-core.  The head of an
+application is first put in whnf-core (a nested call)."
+  (typecase e
     (app (let* ((fn (get-app-fn e))
                 (f (whnf-core fn)))
-           (if (lam-p f)
-               ;; Beta: substitute as many arguments as there are lambdas.
-               (with-rule (beta)
-                 (let ((args (get-app-args e)) (body f) (used '()))
-                   (loop while (and (lam-p body) args)
-                         do (push (pop args) used)
-                            (setf body (binder-body body)))
-                   (whnf-core (apply #'mk-app* (instantiate body used) args))))
-               (if (not (eq f fn))
-                   ;; The head reduced (let, local, projection): continue
-                   ;; with the new head.
-                   (whnf-core (apply #'mk-app* f (get-app-args e)))
-                   (let ((r (and (const-p f) (or (iota-reduce e) (quot-reduce e)))))
-                     (if r (whnf-core r) e))))))
-    (proj (let ((r (proj-reduce e)))
-            (if r (whnf-core r) e)))
-    (let-expr (with-rule (zeta)
-                (whnf-core (instantiate1 (let-body e) (let-value e)))))
-    (fvar (if (fvar-value e)
-              (with-rule (zeta-fvar) (whnf-core (fvar-value e)))
-              e))
-    (t e))))
+           (cond
+             ((lam-p f)
+              ;; Beta: substitute as many arguments as there are lambdas.
+              (with-rule (beta)
+                (let ((args (get-app-args e)) (body f) (used '()))
+                  (loop while (and (lam-p body) args)
+                        do (push (pop args) used)
+                           (setf body (binder-body body)))
+                  (apply #'mk-app* (instantiate body used) args))))
+             ;; The head reduced (let, local, projection): continue with the
+             ;; new head.
+             ((not (eq f fn)) (apply #'mk-app* f (get-app-args e)))
+             (t (and (const-p f) (or (iota-reduce e) (quot-reduce e)))))))
+    (proj (proj-reduce e))
+    (let-expr (with-rule (zeta) (instantiate1 (let-body e) (let-value e))))
+    (fvar (and (fvar-value e) (with-rule (zeta-fvar) (fvar-value e))))
+    (t nil)))
+
+(defun whnf-core (e)
+  "Weak-head normal form under beta, zeta and iota (no delta at the head).
+[PERF] A loop over WHNF-CORE-STEP, so a long chain of head steps uses one
+nesting level, not one level per step (ARCHITECTURE.md ADR-017).  The steps
+and their order are those of the recursive form: each iteration applies one
+rule of SPEC §5.1 to the current term."
+  (with-depth
+    (loop
+      (tick)
+      (let ((next (whnf-core-step e)))
+        (if next (setf e next) (return e))))))
 
 (defun delta-info (e)
   "If the head of E is a constant that delta may unfold, return its

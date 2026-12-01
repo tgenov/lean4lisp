@@ -372,6 +372,21 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - Measured need (2026-12-01, M3 in KC): without the strategies, arena `perf/shared-subterm` exhausted the 1 GiB heap in `instantiate-at`, and `perf/repeated-subproblem` took 37 s (CL kernel: 0.1 s).
   - Earlier measurement (M1+M2 only): none. The KC kernel walks terms as trees, but no arena input that the M1+M2 fragment decides is large enough to show it: the KC kernel time on all 234 arena files equals the CL kernel time. `perf/shared-subterm` uses inductive types, so every engine declines it. Implement this ADR when M3 makes such inputs decidable.
 
+### ADR-017 Conversion strategy for real modules: iterative loops and the reference order
+
+- **Status:** Accepted (2026-12-01). Strategy only: no rule is added, removed or changed.
+- **Context:** `Init.Data.Nat.Gcd` declined 7 declarations at the depth limit (`*max-depth*`), first `Nat.gcd._unary.eq_def`, and full `Init` did not finish (arena-corpus.md). Two causes:
+  1. A defect of `lazy-delta-step`: for two occurrences of one definition with no arguments and with levels that are equivalent but not syntactically equal (`PSigma.casesOn.{1,1,1}` against `PSigma.casesOn.{max 1 1,…}`), the congruence branch called `app-congruence-p`, which called `defeq-p` on the same pair again. The recursion ended only at the depth limit. A larger limit cannot fix this.
+  2. `whnf-core` and lazy delta were recursive in each step. Each beta, iota or delta step added one nesting level, so a long chain of steps reached the depth limit although the terms were small.
+- **Decision:**
+  - `lazy-delta-step` has a C-CONST branch: the same constant, no arguments, equivalent levels. The congruence branch applies only to two applications (as in the reference kernel, which requires `is_app` on both sides).
+  - `whnf-core` is a loop over `whnf-core-step`. One iteration applies one head rule (beta, zeta, zeta-fvar, iota, quot, proj). Only the reduction of the head of an application, and the reductions inside iota, proj and quot (major premise), are nested calls.
+  - Lazy delta is a loop, as in the reference kernel (`lazy_delta_reduction`). One iteration tries the Nat rules, then one `lazy-delta-step`. The step returns `:equal` (a rule applies), `:stuck` (neither side unfolds; continue with `structural-p`) or the next pair, where each side is the side or the whnf-core of its one-step unfolding. After each step the loop tries C-REFL and the conversion cache on the new pair.
+- **Soundness argument:** each iteration replaces a side by a reduct (R-DELTA followed by whnf-core steps), so A₀ ~>* A and B₀ ~>* B hold for the current pair at every iteration. The loop returns T only when a rule (C-CONST, C-APP, C-REFL, a cached T, or `structural-p`) shows A ≡ B, and then A₀ ≡ B₀ follows by C-RED. This is the same derivation that the recursive form built, with fewer intermediate `defeq-p` calls. The loop stops proof irrelevance from running again at each intermediate pair; that changes only cost and completeness. A cached NIL can still only give NIL (R-CACHE-1).
+- **Consequences:**
+  - `Init.Data.Nat.Gcd` is ACCEPTED (7630 declarations). The depth limit now bounds the nesting of terms and of sub-derivations, not the length of a reduction chain.
+  - Test: `defeq-same-constant-equivalent-levels` (fails at the depth limit without the C-CONST branch). Mutant: `lazy-const-ignores-levels`.
+
 ## 4. Mathematical semantics versus evaluation strategy
 
 The checker separates **what is true** from **how we search for it**.
