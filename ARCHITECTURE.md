@@ -469,7 +469,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 
 ### ADR-024 The export reader in KC; a fixed JSON step in each interpreter
 
-- **Status:** Accepted. Implemented 2026-12-01; verification and merge pending (ROADMAP.md, WP-R) (`kernel/export.kc`, part (i) of `kc/ref/interp.lisp` and `kc/ref/interp.py`, `src/shell/kc-driver.lisp`; doc/design/calculus.md §9 item 6, §10 C-14; SPECIFICATION.md §8.7).
+- **Status:** Accepted. Implemented and verified 2026-12-02 (ROADMAP.md, WP-R) (`kernel/export.kc`, part (i) of `kc/ref/interp.lisp` and `kc/ref/interp.py`, `src/shell/kc-driver.lisp`; doc/design/calculus.md §9 item 6, §10 C-14; SPECIFICATION.md §8.7).
 - **Context:**
   - Until now a CERTIFIED verdict depended on Common Lisp code for its input: the JSON parser `src/shell/json.lisp`, the reader `src/shell/export.lisp` and the translation `src/shell/kc-bridge.lisp` (about 720 code lines). A bug there could make the KC kernel check a term that is not in the file (R-READ-1, R-BRIDGE-1).
   - KC has no input primitive. Some fixed step must turn bytes into KC values.
