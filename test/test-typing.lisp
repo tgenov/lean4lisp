@@ -276,3 +276,17 @@
                    (handler-case (defeq-p (ex "(add two two)") (ex "(add two (add two two))"))
                      (resource-exhausted (c) (and (search "heap" (princ-to-string c)) :exhausted)))))
         (check (null lean4lisp.kernel::*heap-exceeded*))))))
+
+(deftest heap-pressure-empties-reduction-cache ()
+  ;; ADR-020/021: under memory pressure the reduction cache is emptied before
+  ;; the next store; results stay the same.
+  (let ((env (church-env)))
+    (with-checking-context (env (quote ()))
+      (let ((r1 (whnf (ex "(add two two)"))))
+        (check (plusp (hash-table-count (third *whnf-cache*))))
+        (setf lean4lisp.kernel::*heap-pressure* t)
+        (let ((r2 (whnf (ex "(add two (add two two))"))))
+          (check (null lean4lisp.kernel::*heap-pressure*))
+          (check (<= (hash-table-count (third *whnf-cache*)) 2))
+          (check (expr-equal r1 (whnf (ex "(add two two)"))))
+          (check (expr-p r2)))))))

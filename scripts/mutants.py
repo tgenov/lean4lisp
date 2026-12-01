@@ -98,6 +98,8 @@ MUTANTS = [
     ("whnf-cache-wrong-entry", "src/kernel/reduce.lisp",
      "(multiple-value-bind (,val ,hit) (gethash ,e ,table)",
      "(multiple-value-bind (,val ,hit) (gethash (get-app-fn ,e) ,table)"),
+    ("reduction-cache-ignores-pressure", "src/kernel/reduce.lisp",
+     "                     (when *heap-pressure*\n", "                     (when nil\n"),
     ("expr-hash-uses-binder-name", "src/kernel/expr.lisp",
      "(hash (%mix 6 (expr-hash type) (expr-hash body)))",
      "(hash (%mix 6 (expr-hash type) (expr-hash body) (sxhash (princ-to-string name))))"),

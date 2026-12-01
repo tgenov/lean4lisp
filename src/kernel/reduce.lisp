@@ -108,6 +108,10 @@ default is NIL (no limit).")
 (defvar *heap-ceiling* nil "The heap ceiling of the current declaration.")
 (defvar *heap-exceeded* nil
   "Set by NOTE-HEAP-AFTER-GC.  TICK clears it when it signals.")
+(defvar *heap-soft-ceiling* nil
+  "Half of the growth budget of the current declaration: above it, the
+reduction cache is emptied (%WITH-REDUCTION-CACHE).")
+(defvar *heap-pressure* nil "Set by NOTE-HEAP-AFTER-GC above the soft ceiling.")
 
 (defun note-heap-after-gc ()
   "For SB-EXT:*AFTER-GC-HOOKS* (it may run in another thread, so it reads and
@@ -115,6 +119,8 @@ sets only global values): record the live heap and compare it with the
 ceiling."
   (let ((used (sb-kernel:dynamic-usage)))
     (setf *heap-live* used)
+    (when (and *heap-soft-ceiling* (> used *heap-soft-ceiling*))
+      (setf *heap-pressure* t))
     (when (and *heap-ceiling* (> used *heap-ceiling*))
       (setf *heap-exceeded* t))))
 
@@ -123,7 +129,9 @@ ceiling."
   (when *heap-limit*
     (destructuring-bind (growth cap) *heap-limit*
       (setf *heap-exceeded* nil
-            *heap-ceiling* (min cap (+ (or *heap-live* 0) growth))))))
+            *heap-pressure* nil
+            *heap-ceiling* (min cap (+ (or *heap-live* 0) growth))
+            *heap-soft-ceiling* (min cap (+ (or *heap-live* 0) (floor growth 2)))))))
 
 (declaim (inline tick))
 (defun tick ()
@@ -343,9 +351,6 @@ application is first put in whnf-core (a nested call)."
     (fvar (and (fvar-value e) (with-rule (zeta-fvar) (fvar-value e))))
     (t nil)))
 
-(defconstant +reduction-cache-cap+ 200000
-  "Largest number of entries in one table of the reduction cache.")
-
 (defmacro %with-reduction-cache ((accessor e) &body body)
   "Return the stored result for E in the table (ACCESSOR *WHNF-CACHE*), or
 evaluate BODY and store its value.  [PERF] (ARCHITECTURE.md ADR-020,
@@ -364,11 +369,14 @@ not change during a check.  Only a normal return is stored."
                (if ,hit
                    ,val
                    (let ((,val (progn ,@body)))
-                     ;; [PERF] A table that grows past the cap is emptied: it
-                     ;; holds every reduced term alive.  Forgetting entries
-                     ;; cannot change a result.
-                     (when (> (hash-table-count ,table) +reduction-cache-cap+)
-                       (clrhash ,table))
+                     ;; [PERF] Under memory pressure (half of the heap budget
+                     ;; of the declaration, ADR-021) both tables are emptied:
+                     ;; they hold every reduced term alive.  Forgetting
+                     ;; entries cannot change a result.
+                     (when *heap-pressure*
+                       (setf *heap-pressure* nil)
+                       (clrhash (second ,cache))
+                       (clrhash (third ,cache)))
                      (setf (gethash ,e ,table) ,val)))))
            (progn ,@body)))))
 
