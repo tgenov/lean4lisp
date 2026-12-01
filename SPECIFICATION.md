@@ -385,7 +385,7 @@ Nat.op a b  ~>  natLit (op(m, n))      (Bool.true or Bool.false for beq, ble)
 
 [LEAN] **The operations** of Lean v4.36.0, from the official checker (doc/research/literals-v4.36.md): `Nat.add`, `Nat.sub` (truncated at 0), `Nat.mul`, `Nat.div` (`x / 0 = 0`), `Nat.mod` (`x % 0 = x`), `Nat.gcd`, `Nat.beq`, `Nat.ble`, `Nat.land`, `Nat.lor`, `Nat.xor`, `Nat.shiftLeft`, `Nat.shiftRight`, `Nat.pow`, plus the succ folding of C-NATLIT. `Nat.log2`, `Nat.pred` and every other constant are not accelerated; they unfold by delta (arena `bugs/nat-log2-not-native-bad`).
 
-**Where.** `whnf` tries R-NATOP and the succ folding after whnf-core and before delta. Lazy delta (§6.1 step 3) tries them on both sides before each unfolding step, as the reference kernel does [SRC-K] (`nat-reduce` in `literal.lisp`).
+**Where.** `whnf` tries R-NATOP and the succ folding after whnf-core and before delta (`nat-step` in `kernel/literal.kc`). Lazy delta (§6.1 step 3) tries them on both sides before each unfolding step, as the reference kernel does [SRC-K] (`nat-reduce` in `literal.lisp`).
 
 **Modes** (CLI `--nat-extension`, kernel variable `*nat-extension*`; it is constant during a run):
 
@@ -473,7 +473,7 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 
 **Semi-decision.** Definitional equality is undecidable in Lean [L4L §3.2.4]. A result of T means "derivable by the rules above". A result of NIL means "this algorithm found no derivation". NIL is **not** a proof of inequality. A failed conversion premise yields REJECTED, as in the reference kernel (Q-8).
 
-**Literals in step 4** (`literal-defeq-p`, `literal.lisp`). Two Nat literals are equal iff their values are equal; two string literals iff their strings are equal (otherwise NIL, which is no claim of inequality). A Nat literal and a whnf that is not a literal: `natLit 0` against `Nat.zero`, `natLit (n+1)` against `Nat.succ x` by `natLit n ≡ x`, and NIL for any other whnf (a whnf of type Nat that is not a constructor application is not a numeral; Nat is not a structure and not a proposition). The comparison does not build `Nat.succ (natLit n)`, because the succ folding would turn it back into `natLit (n+1)`. A string literal against any other term: replace the literal by its expansion and compare again.
+**Literals in step 4** (`literal-defeq` in `kernel/literal.kc`; `literal-defeq-p` in `literal.lisp`). Two Nat literals are equal iff their values are equal; two string literals iff their strings are equal (otherwise NIL, which is no claim of inequality). A Nat literal and a whnf that is not a literal: `natLit 0` against `Nat.zero`, `natLit (n+1)` against `Nat.succ x` by `natLit n ≡ x`, and NIL for any other whnf (a whnf of type Nat that is not a constructor application is not a numeral; Nat is not a structure and not a proposition). The comparison does not build `Nat.succ (natLit n)`, because the succ folding would turn it back into `natLit (n+1)`. A string literal against any other term: replace the literal by its expansion and compare again.
 
 Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-eta`, `typing-conversion-sort-levels`, `prop-defeq-reflexive-symmetric`.
 
@@ -524,7 +524,7 @@ The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 - [ARCH] The checker computes the definitional height itself: 1 + the maximum height of the definitions in v.
 - [PERF] Reducibility hint: `:opaque`, `:abbrev` or `(:regular n)` (`make-definition-decl … :hint`, surface `(hint …)`). The kernel validates the shape. A bad shape, or a hint on a declaration that is not a definition, is MALFORMED. The kernel records the hint in the constant. No rule reads it: the computed height sets the unfolding order. **Decision:** a definition with hint `:opaque` is still a definition, and it still unfolds. In Lean this hint only makes lazy delta unfold the definition last [BOOK *lazy delta*]. It is not an opaque declaration. Test: `decl-definition-hints`.
 
-**NATOP-VALID** (`natop-validate` in `literal.lisp`). After a definition is checked, if its name is `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.beq` or `Nat.ble`, the kernel checks the defining equations of the operation:
+**NATOP-VALID** (`natop-valid?` in `kernel/literal.kc`; `natop-validate` in `literal.lisp`). After a definition is checked, if its name is `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.beq` or `Nat.ble`, the kernel checks the defining equations of the operation:
 
 | Operation | Equations (x, y fresh variables of type Nat) | Needs validated |
 |---|---|---|
@@ -635,7 +635,7 @@ Tests: `test/test-inductive.lisp`, `test/test-nested.lisp`.
 
 ### §7.7.1 Nested inductive types (I-NESTED)
 
-Implementation: `src/kernel/nested.lisp`. Design: `doc/design/inductive.md` §9. Reference: Lean v4.36.0 `elim_nested_inductive` [SRC-K], confirmed on exports (fixture `test/data/export/inductive/lean-nested.ndjson`, source `lean-nested.lean`).
+Implementation: `kernel/nested.kc` (KC, the trusted kernel) and `src/kernel/nested.lisp` (CL prototype, the differential oracle). Design: `doc/design/inductive.md` §9. Reference: Lean v4.36.0 `elim_nested_inductive` [SRC-K], confirmed on exports (fixture `test/data/export/inductive/lean-nested.ndjson`, source `lean-nested.lean`).
 
 **Translation.** Let ps be the parameter fvars, opened from the first type of the block. Each constructor type is opened with ps (its first p binders must be manifest Πs; else there is no translation and I-NESTED applies as in the table). A walk replaces each outermost nested occurrence `J.{ls} As idx` by `aux.{us} ps idx`:
 

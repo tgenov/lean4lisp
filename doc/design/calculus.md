@@ -95,9 +95,9 @@ Integers cannot be matched by patterns. Test them with `=` and `<`.
 - Nat-literal multiplication, power and shift;
 - the arena tests `nat-shift-huge` and `pow` exhaustion.
 
-Above the guard the kernel aborts with `(Unsupported)`.
+Above the guard the kernel aborts with `(Unsupported)`. The guard is `natop-guard?` in `kernel/literal.kc` (the bounds of SPECIFICATION.md §5.3). It needs the bit length of an operand; `bit-length` computes it with repeated squaring (about 2 log₂ L multiplications and divisions for L bits), never bit by bit.
 
-Bitwise and other Nat-literal operations (land, lor, xor, shifts, gcd, log2, pow) are not primitives. The kernel defines them in KC from the primitives above. The accelerator may implement them natively under §8.
+Bitwise and other Nat-literal operations (land, lor, xor, shifts, gcd, pow) are not primitives. The kernel defines them in KC from the primitives above (`kernel/literal.kc`: `bitwise` by divide and conquer on the high and low halves, `nat-gcd`, `nat-pow` by square and multiply). The accelerator may implement them natively under §8; today it does not.
 
 ## 4. Big-step semantics
 
@@ -150,8 +150,9 @@ The kernel is a KC program with one entry point:
 (check-declaration env decl)  ⇓  ⟨Ok env'⟩ | abort(tag, payload)
 ```
 
-- `env` and `decl` are KC values. Their encoding is defined in `kernel/encoding.md` (names, levels, expressions, declarations as constructed values).
-- `tag` is one of `(Reject)`, `(Malformed)`, `(Unsupported)`, `(OutOfFuel)`, `(MatchFailure)`, `(TypeError)`.
+- `env` and `decl` are KC values. Their encoding is defined in `kernel/encoding.md` (names, levels, expressions, declarations as constructed values). `env` = `(Env tree mode)` carries the trust mode of the accelerated Nat operations (SPECIFICATION.md §5.3; encoding.md §5). The driver sets the mode for each declaration.
+- `tag` is one of `(Reject)`, `(Malformed)`, `(Unsupported)`, `(OutOfFuel)`, `(MatchFailure)`, `(TypeError)`, `(NeedExtension)`.
+- `(NeedExtension)` occurs only in the mode `(NatAssume allowed)`: an unvalidated operation is needed and its extension ID (the payload) is not in `allowed`. The driver runs the check again with the ID added (encoding.md §5). It is not a verdict; if it reached the verdict layer, it would map to UNKNOWN [internal].
 
 The driver (the verdict layer) calls the entry point once per declaration and threads env. The verdict mapping:
 

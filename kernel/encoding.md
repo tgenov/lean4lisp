@@ -39,8 +39,8 @@ Expr ::= (BVar i)               bound variable, de Bruijn INDEX i ≥ 0 (0 = inn
        | (Lam domain body)      λ x : domain. body      body is under one binder
        | (Pi domain body)       Π x : domain. body      body is under one binder
        | (Let type value body)  let x : type := value; body
-       | (NatLit n)             natural number literal (UNSUPPORTED, §4.8)
-       | (StrLit cs)            string literal, cs a list of code points (UNSUPPORTED, §4.8)
+       | (NatLit n)             natural number literal, n ≥ 0 (SPEC §4.8, kernel/literal.kc)
+       | (StrLit cs)            string literal, cs a list of code points (SPEC §4.8)
        | (Proj sname i e)       projection of field i (from 0) of a value of the structure sname (§4.9)
 ```
 
@@ -89,8 +89,11 @@ Kind     ::= (AxiomK) | (DefK) | (ThmK) | (OpaqueK)
 QKind    ::= (QType) | (QCtor) | (QLift) | (QInd)
 Rule     ::= (Rule ctor nfields rhs)
 Hint     ::= (NoHint) | (HintOpaque) | (HintAbbrev) | (HintRegular n) | (HintInvalid)
-Constant ::= (Constant name kind uparams type value height hint axioms)
-Env      ::= (Leaf) | (Node height left key constant right)
+Constant ::= (Constant name kind uparams type value height hint assumptions validated)
+Assumption ::= Name | (Ext op)          op the name of an accelerated Nat operation
+Env      ::= (Env tree mode)
+Tree     ::= (Leaf) | (Node height left key constant right)
+NatMode  ::= (NatValidated) | (NatAssume allowed) | (NatOff)     allowed: a list of (Ext op)
 ```
 
 The last four kinds are the *derived data* of the constants that `kernel/inductive.kc` and `kernel/quot.kc` build (SPECIFICATION.md §7.6, §7.7). The kernel computes every field; no field comes from the input:
@@ -105,9 +108,18 @@ For these four kinds `value` is `(None)` and `height` is 0. Only `DefK` and `Thm
 - `uparams` is a list of names (Δ). `value` is `(None)` for an axiom and `(Some e)` otherwise.
 - `height` is the definitional height (SPECIFICATION.md §7.3): for a definition, 1 + the maximum height of the definitions that occur in the value; 0 for the other kinds.
 - `hint` is recorded only. No rule reads it.
-- `axioms` is the transitive axiom set (SPECIFICATION.md §9.5): a list of names, strictly increasing in `name-compare` order, so it has no duplicates.
+- `assumptions` is the transitive assumption set (SPECIFICATION.md §9.5): the axioms (names) and the extension IDs `(Ext op)`, strictly increasing in `name-compare` order (an `(Ext op)` comes after every name), so it has no duplicates. `(Ext Nat.div)` decodes to the extension ID `ext:Nat.div`. It is not a name, so it is never equal to a Lean constant.
+- `validated` is `(True)` iff `check-declaration` validated the constant by NATOP-VALID (SPECIFICATION.md §7.3). It is kernel data; no input sets it. Only a definition named one of the seven validatable operations can have it.
 - `(HintInvalid)` stands for an input hint that has none of the valid shapes. The kernel rejects it as malformed. It exists so that the input translation never has to drop or repair an input.
-- The environment is an AVL tree (kernel/env.kc). ⟦env⟧ is the finite map from each key to the decoded constant.
+- The environment is `(Env tree mode)`. `tree` is an AVL tree (kernel/env.kc); ⟦env⟧ is the finite map from each key of `tree` to the decoded constant. `mode` is the trust mode of R-NATOP (SPECIFICATION.md §5.3):
+
+  | Mode | CLI `--nat-extension` | Meaning |
+  |---|---|---|
+  | `(NatValidated)` | `validated` (default) | only validated operations accelerate |
+  | `(NatAssume allowed)` | `assume` | an unvalidated operation accelerates only if its ID `(Ext op)` is in `allowed`; else the check aborts with tag `(NeedExtension)` and payload `(Ext op)` |
+  | `(NatOff)` | `off` | no operation accelerates |
+
+  The mode is part of the environment, so it is part of every scope and of every memo key (ADR-016). NATOP-VALID checks the equations in an environment with the mode `(NatOff)`. The driver (`src/shell/kc-bridge.lisp`) sets the mode before each declaration. In the mode `assume` it starts with an empty `allowed` list; on a `(NeedExtension)` abort it adds the payload and runs the check again (at most once per operation). Every constant that a check in the mode `(NatAssume allowed)` adds records every element of `allowed` in its assumption set. So the report is sound for any `allowed` list: the check used at most these extensions. The loop only makes the list exact (each run is the same as the previous one up to the abort, because the kernel is deterministic).
 
 ## 6. Declarations, judgments, results
 
@@ -124,12 +136,15 @@ RecClaim    ::= (RecClaim name uparams type all nparams nindices nmotives nminor
 RuleClaim   ::= (RuleClaim ctor nfields rhs)
 Scope       ::= (Scope env uparams ctx)          the judgment parameters E; Δ; Γ
 Result      ::= (Ok env)
+Translation ::= (Translation pscope origs auxes types bodies)    kernel/nested.kc
+Aux         ::= (Aux name key jname type ctors)                  ctors: a list of (AuxCtor name jctor body)
 ```
 
 - `InductiveDecl` is one mutual block (SPECIFICATION.md §7.7 *Input*). `types` is in block order; the constructors of each type are in order.
 - `Claims` holds the redundant data of an export `inductive` record (doc/design/inductive.md §1, §6), one claim per record entry, in record order. `(NoClaims)` is the surface input: the recursors are generated without a comparison. The kernel uses the claims only for I-EXPORT. The environment never receives a claimed object.
 - The input translation maps a claim field of the wrong shape (not a name, a list, a natural number, a Bool or an expression) to the integer `-1`, which equals no derived datum, so the kernel rejects the claim. It never repairs a claim.
 - `QuotDecl` is one export `quot` record (SPECIFICATION.md §7.6).
+- `Translation` is the translation of a nested block to a mutual block (SPECIFICATION.md §7.7.1, kernel/nested.kc). `pscope` is the scope of the p parameters, opened from the first type as the locals of levels 0 … p−1 (ENC-8). `origs` are the input types, `auxes` the auxiliary types in creation order, `types` the translated block, `bodies` the pairs (original, translated) of the original constructor bodies, opened with the parameters. An `Aux` has an internal fresh name, the key `J.{ls} As` (with the parameters as `(FVar 0)` … `(FVar p−1)`), the name of J, its type `T_J[ls][As]` with the parameters opened, and its constructors. No auxiliary name ever enters the environment.
 
 - A declaration is *unvalidated input* (SPECIFICATION.md §7). Its value field is `(None)` or `(Some e)`.
 - `(check-declaration env decl)` returns `(Ok env')` or aborts with a tag of calculus.md §5.
@@ -147,7 +162,7 @@ Each invariant holds for every value that a kernel function builds, provided tha
 | ENC-4 | The type and value of each context entry of level k satisfy ENC-2 and use only free variables of level < k. |
 | ENC-5 | The environment tree is a binary search tree in `name-compare` order, and AVL balanced: at every node the heights of the two subtrees differ by at most 1, and the stored height is 1 + the larger one. |
 | ENC-6 | Every constant in the environment was built by `check-declaration` after all its checks passed (ENV-1). Its type and value are closed: no loose bound variable, no free variable. |
-| ENC-7 | The axiom list of a constant is strictly increasing in `name-compare` order. |
+| ENC-7 | The assumption list of a constant (axioms and extension IDs) is strictly increasing in `name-compare` order. |
 | ENC-8 | In every context that `kernel/inductive.kc` builds, the parameters of the block are the locals of levels 0 … p−1. A stored telescope (the index telescope of a type, the constructor type with the parameters opened) has no loose bound variable and no free variable of level ≥ p, so `open-pis` can open it at any depth ≥ p. |
 
 Input declarations come from the input translation (`src/shell/kc-bridge.lisp` today). The kernel does not assume ENC-2 or ENC-3 for them: D-CLOSED checks both (SPECIFICATION.md §7.1). A value of the wrong shape, for example a non-expression in an expression position, makes some `match` fail. The result is `abort((MatchFailure), …)`, so the verdict is UNKNOWN [internal], never ACCEPTED.
@@ -158,4 +173,6 @@ Every kernel abort has a tag of calculus.md §5 and a payload. The payload of `(
 
 An internal invariant violation (a kernel bug) aborts with tag `(MatchFailure)`, like a failed match. Its verdict is UNKNOWN [internal].
 
-A resource bound of the kernel itself (today only the level split limit, SPECIFICATION.md §3.3) aborts with tag `(OutOfFuel)` and an integer payload. Its verdict is UNKNOWN [resource], the same as for machine fuel.
+A resource bound of the kernel itself (the level split limit, SPECIFICATION.md §3.3, and the bound of 256 auxiliary types of a nested block, §7.7.1) aborts with tag `(OutOfFuel)` and an integer payload. Its verdict is UNKNOWN [resource], the same as for machine fuel. The size guard of R-NATOP (§5.3) aborts with tag `(Unsupported)`.
+
+The tag `(NeedExtension)` (payload `(Ext op)`) occurs only in the mode `(NatAssume allowed)` (§5). The driver handles it by a new run; it never reaches the verdict layer. If it did, its verdict would be UNKNOWN [internal].

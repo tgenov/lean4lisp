@@ -14,6 +14,7 @@
 ;;@include kernel/decl.kc
 ;;@include kernel/literal.kc
 ;;@include kernel/inductive.kc
+;;@include kernel/nested.kc
 ;;@include kernel/quot.kc
 ;;@ (t-fixture) => (value 11)
 ;;@ (t-identity) => (value 12)

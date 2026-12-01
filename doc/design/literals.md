@@ -1,6 +1,6 @@
 # Design: Nat and String literals (M2-LIT)
 
-Status: normative design, 2026-12-01. It depends on M3, because `Nat`, `List`, `Char` and `String` are inductive types. Implemented 2026-12-01 (`src/kernel/literal.lisp`; SPECIFICATION.md §4.8, §5.3, §6.1, §7.3, §9.5). The [OPEN] items are resolved below, with the evidence in doc/research/literals-v4.36.md.
+Status: normative design, 2026-12-01. It depends on M3, because `Nat`, `List`, `Char` and `String` are inductive types. Implemented 2026-12-01 (`kernel/literal.kc` in the KC kernel, with the trust mode in the environment, kernel/encoding.md §5 and ARCHITECTURE.md ADR-017; `src/kernel/literal.lisp` in the CL prototype; SPECIFICATION.md §4.8, §5.3, §6.1, §7.3, §9.5). The [OPEN] items are resolved below, with the evidence in doc/research/literals-v4.36.md.
 
 ## 1. Problem
 

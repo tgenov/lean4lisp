@@ -1,6 +1,6 @@
 # O-LIT: soundness of the literal rules
 
-Status: sketched (written argument, not mechanised), 2026-12-01. Obligations O-LIT-1 and O-LIT-2 of CORRECTNESS.md. Rules: SPECIFICATION.md §4.8 (T-NATLIT, T-STRLIT, NAT-SHAPE, BOOL-SHAPE, STR-SHAPE), §5.3 (R-NATOP), §6.1 (C-NATLIT, C-STRLIT), §7.3 (NATOP-VALID), §9.5 (extensions). Code: `src/kernel/literal.lisp`.
+Status: sketched (written argument, not mechanised), 2026-12-01. Obligations O-LIT-1 and O-LIT-2 of CORRECTNESS.md. Rules: SPECIFICATION.md §4.8 (T-NATLIT, T-STRLIT, NAT-SHAPE, BOOL-SHAPE, STR-SHAPE), §5.3 (R-NATOP), §6.1 (C-NATLIT, C-STRLIT), §7.3 (NATOP-VALID), §9.5 (extensions). Code: `kernel/literal.kc` (KC kernel) and `src/kernel/literal.lisp` (CL prototype). In the KC kernel the validation flag is the `validated` field of the constant, the Lisp functions of F6 are the KC functions `natop-compute`, `nat-pow`, `nat-gcd` and `bitwise` (from the primitives of calculus.md §3), and the recording of an assumed use is the `allowed` list of the mode (NatAssume allowed), which every constant checked in that mode records (kernel/encoding.md §5).
 
 ## 1. Setting
 

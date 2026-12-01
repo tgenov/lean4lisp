@@ -57,7 +57,7 @@
 
 (defparameter *kc-kernel-files*
   '("level" "name" "expr" "subst" "context" "env" "reduce" "defeq" "infer" "decl"
-    "literal" "inductive" "quot")
+    "literal" "inductive" "nested" "quot")
   "The KC kernel, kernel/<name>.kc.  This is the only list of kernel files.")
 
 (defparameter *kc-fuel-per-cl-tick* 100
