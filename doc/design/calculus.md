@@ -235,3 +235,58 @@ For the certified path, the trust chain is:
 Not trusted: the KC compiler, SBCL's optimiser, the Common Lisp prototype kernel (`src/kernel`, now a differential oracle), and the tests.
 
 `make tcb-size` reports items 2, 4 and 6 in lines.
+
+## 10. Clarifications
+
+The first implementation of the two reference interpreters found these gaps in §1–§9. Each decision is the conservative choice: it rejects a program or fixes one result, so that all interpreters agree. Every interpreter must implement them.
+
+**C-1 Lexical syntax.** A KC source file is UTF-8 text. It contains only these tokens:
+
+- `(` and `)`;
+- an integer: `-?[0-9]+` (an optional minus sign, then decimal digits);
+- a symbol: one or more characters from `A–Z a–z 0–9 _ ! ? * < > = + -`, that does not start with a digit and does not start with `-` or `+` followed by a digit;
+- a string: `"`, then characters, then `"`. Inside a string, the only escapes are `\"` and `\\`. A newline is allowed.
+- whitespace, and comments from `;` to the end of the line.
+
+Every other character outside strings and comments (for example `.`, `'`, `` ` ``, `,`, `#`, `|`, `:`, `/`, `\`) is a read error. Symbols are case-sensitive. A token that starts like an integer but is not one (for example `1a`, `+5`) is a read error.
+
+**C-2 Built-in fault data.** Every program includes `(data Fault (TypeError) (MatchFailure) (OutOfFuel))`, in addition to `Bool` and `List`. The machine builds these tags. A program can use them like other constructors.
+
+**C-3 One namespace.** Type names, constructor names, global function names, primitive names and the keywords below share one namespace. No name is declared twice in it. Keywords: `data define define-memo lambda call let match abort if let* and or cond else list _`.
+
+**C-4 Variables.** A variable (a parameter of `define` or `lambda`, a `let` variable, a pattern variable) must be a symbol that is not in the namespace of C-3. So `_` is never a variable. The parameters of one `define` or `lambda` must be distinct. A local variable can shadow an outer local variable.
+
+**C-5 Heads.** The head of every compound expression must be a keyword, a constructor, a global function or a primitive. A variable in head position is an error; use `call`. A bare constructor name (for example `Nil` instead of `(Nil)`) is an unbound variable, so it is an error. `()` is not an expression.
+
+**C-6 Sugar arity.** `if` takes 3 arguments, `and` and `or` take exactly 2, `let` takes 3 with a symbol first. `cond` must have at least one clause, and its last clause must be `(else e)`. `else` is not allowed in another position. `list` takes 0 or more arguments. A `match` can have 0 clauses (then it always aborts `MatchFailure`). A clause after a default clause is allowed; it never matches. In `(data T (C f₁…fₖ) …)`, the field names are documentation only. They must be distinct symbols, and a data declaration must have at least one constructor.
+
+**C-7 Payloads.** A primitive aborts with tag `(TypeError)` and payload the list of its argument values, `(list v₁ … vₖ)`. This includes `div` and `mod` with b = 0, and `equal` on a closure.
+
+**C-8 equal.** `(equal a b)` first scans both a and b completely. If either contains a closure at any depth, the result is `abort((TypeError), (list a b))`. Otherwise, the result is `(True)` if a and b are the same value, and `(False)` if not. An integer is never equal to a constructed value.
+
+**C-9 Fuel accounting.** A run with fuel n can do exactly n GLOBAL and CALL steps. The step is charged after all arguments are evaluated (so an abort in an argument comes first) and before the body is entered. When a step is due and the remaining fuel is 0, the result is `abort((OutOfFuel), 0)`. For `call`, the machine first checks the closure and its arity (CALLERR). CALLERR does not consume fuel. The entry call of a run is a GLOBAL step, so it consumes 1 unit. The default fuel is 1 000 000 000.
+
+**C-10 Entry call.** A run calls one global function g with argument values. If g is not a global function (or it is a primitive), or the number of arguments is not its arity, the run is rejected before evaluation, in the same way as a program that fails the static check.
+
+**C-11 Argument syntax.** An argument value is written as a closed expression that contains only integers, constructions, `list` and string literals. It obeys the static checks. The printed form of §11 (without closures) is always valid argument syntax.
+
+**C-12 Depth.** The evaluation machine, the printer, `equal` and the closure scan must not use host recursion whose depth grows with the size of a value or the depth of a KC call. The reader, the desugaring and the static check may recurse on the nesting depth of the source text.
+
+**C-13 define-memo.** No interpreter memoises yet. `define-memo` has exactly the meaning of `define`, including its fuel cost (ADR-016).
+
+## 11. Canonical result format
+
+All interpreters print a result in one textual format, so that results can be compared byte for byte.
+
+```
+result  ::= (value V) | (abort V V) | (static-error)
+V       ::= n                 decimal integer, "-" before a negative number, no "+", no leading zeros
+          | (C)               nullary constructed value
+          | (C V₁ … Vₖ)       constructed value
+          | #<closure k>      closure with k parameters
+```
+
+- C is the constructor name, exactly as in the source.
+- One space separates items. There is no other whitespace. The output ends with one newline.
+- Lists print as `(Cons V (Cons … (Nil)))`. The printer never uses `list` or string sugar.
+- `(static-error)` means that the run did not start: a read error, a desugaring error, a static-check error, or a bad entry call (C-10). The interpreters can print a message on standard error. The message is not part of the result.

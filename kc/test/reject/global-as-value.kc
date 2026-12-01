@@ -1,0 +1,3 @@
+; reject/global-as-value.kc -- the static check must reject this program.
+;;@ (main) => (static-error)
+(define (f x) x) (define (main) (call f 1))

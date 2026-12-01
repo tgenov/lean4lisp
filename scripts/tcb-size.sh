@@ -18,3 +18,23 @@ for f in $(fd -e lisp . src/shell | rg -v 'verdict|json|export' | sort); do
   shell=$((shell + $(count "$f")))
 done
 printf '%-32s %6s\n' "untrusted shell" "$shell"
+
+# Second report: the certified path TCB (doc/design/calculus.md §9).  It is
+# kernel/*.kc plus ONE reference interpreter.  Both interpreters are shown;
+# a reader trusts one of them.  Python lines count if they are not blank and
+# not pure #-comments.  Docstrings count as code (a conservative choice).
+countpy() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*#/' "$1" | wc -l | tr -d ' '; }
+echo
+printf '%-32s %6s\n' "certified path TCB" "code"
+kc=0
+for f in $(fd -e kc . kernel | sort); do
+  n=$(count "$f"); kc=$((kc + n))
+  printf '%-32s %6s\n' "$f" "$n"
+done
+printf '%-32s %6s\n' "TOTAL kernel/*.kc" "$kc"
+nl=$(count kc/ref/interp.lisp)
+np=$(countpy kc/ref/interp.py)
+printf '%-32s %6s\n' "kc/ref/interp.lisp" "$nl"
+printf '%-32s %6s\n' "kc/ref/interp.py" "$np"
+printf '%-32s %6s\n' "TOTAL with interp.lisp" "$((kc + nl))"
+printf '%-32s %6s\n' "TOTAL with interp.py" "$((kc + np))"

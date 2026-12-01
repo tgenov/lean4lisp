@@ -1,0 +1,3 @@
+; reject/type-vs-ctor.kc -- the static check must reject this program.
+;;@ (main) => (static-error)
+(data Pair (Pair a b)) (define (main) 1)

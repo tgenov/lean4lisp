@@ -19,6 +19,8 @@ jobs:
         run: |
           L4L_SEED=1 make test
           make test
+      - name: KC differential test (CL reference, Python reference, compiled)
+        run: make kc-diff
       - name: Executable exit codes
         run: |
           make exe

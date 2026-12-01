@@ -1,0 +1,3 @@
+; reject/redeclare-fault.kc -- the static check must reject this program.
+;;@ (main) => (static-error)
+(data E (TypeError)) (define (main) 1)

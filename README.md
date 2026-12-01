@@ -34,6 +34,20 @@ The checker reads the Lean export format 3.1.0 (NDJSON): `lean4lisp check FILE.n
 
 Not implemented yet: proof irrelevance, inductive types, quotients, opaque declarations, literals and projections. These constructs give the verdict **UNKNOWN**, never ACCEPTED. See [ROADMAP.md](ROADMAP.md).
 
+## KC: the kernel calculus
+
+The trusted kernel is moving into KC, a minimal calculus specified in [doc/design/calculus.md](doc/design/calculus.md) (ARCHITECTURE.md ADR-015). Status:
+
+- Done: two independent reference interpreters (`kc/ref/interp.lisp`, `kc/ref/interp.py`), a compiler from KC to SBCL (`kc/compile.lisp`, not trusted), and a differential harness that compares the three paths byte for byte.
+- In progress: the kernel port. Only the universe-level decision procedure exists in KC (`kernel/level.kc`).
+- Not available: `lean4lisp check --certify`. Today every verdict comes from the Common Lisp kernel in `src/kernel/`. Do not treat a verdict as KC-certified.
+
+```sh
+make kc-test      # Lisp tests of the KC paths, then the level benchmark
+make kc-diff      # CL reference, Python reference and compiled path must agree
+python3 -I kc/ref/interp.py kernel/level.kc kc/test/programs/level.kc --call t-dist
+```
+
 ## Verdicts
 
 | Verdict | Meaning | Exit code |
@@ -82,6 +96,8 @@ L4L_SEED=12345 L4L_TEST=prop-defeq make test
 ```
 src/kernel/   trusted logical core (package LEAN4LISP.KERNEL)
 src/shell/    surface reader, verdicts, CLI (only verdict.lisp is trusted)
+kernel/       the kernel in KC (in progress: level.kc)
+kc/           KC reference interpreters (kc/ref/), compiler, differential tests
 test/         tests: unit, property, metamorphic, TCB static checks
 examples/     small inputs in the test surface syntax (.l4l)
 scripts/      build, test, traceability and TCB-size scripts

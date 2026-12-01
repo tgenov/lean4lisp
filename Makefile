@@ -4,7 +4,7 @@
 
 SBCL ?= sbcl
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench
 
 all: test
 
@@ -40,3 +40,15 @@ fetch-arena:
 # for example: make arena ARENA_ARGS="-j 4 tutorial/"
 arena: exe
 	python3 -I scripts/run-arena.py $(ARENA_ARGS)
+
+# KC (doc/design/calculus.md): Lisp tests of the KC paths, then the level benchmark.
+kc-test:
+	L4L_TEST=kc $(SBCL) --script scripts/test.lisp
+	$(SBCL) --script kc/test/level-bench.lisp 200 1
+
+# Differential test: CL reference, Python reference, compiled path.
+kc-diff:
+	scripts/kc-diff.sh
+
+kc-bench:
+	$(SBCL) --script kc/test/level-bench.lisp 200 1

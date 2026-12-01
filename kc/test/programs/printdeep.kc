@@ -1,0 +1,5 @@
+; printdeep.kc -- the printer on a long list and on a deep nest (C-12).
+;;@ (build 3000 (Nil))
+;;@ (nest 3000)
+(define (build n acc) (if (= n 0) acc (build (- n 1) (Cons n acc))))
+(define (nest n) (if (= n 0) (Nil) (Cons (nest (- n 1)) (Nil))))

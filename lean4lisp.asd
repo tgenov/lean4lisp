@@ -4,6 +4,8 @@
 ;;;;   lean4lisp/kernel  -- the trusted logical core (TCB).
 ;;;;   lean4lisp         -- kernel + imperative shell (surface reader, JSON and
 ;;;;                        export readers, verdicts, CLI).
+;;;;   lean4lisp/kc      -- KC: reference interpreter (kc/ref/interp.lisp) and
+;;;;                        the accelerated compiler (kc/compile.lisp, not trusted).
 ;;;;   lean4lisp/test    -- test suite (not trusted; it is the feedback loop).
 ;;;;
 ;;;; No third-party dependencies.  See SOUNDNESS.md, "Trusted computing base".
@@ -50,9 +52,19 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "cli"))
   :in-order-to ((test-op (test-op "lean4lisp/test"))))
 
+(defsystem "lean4lisp/kc"
+  :description "KC kernel calculus: reference interpreter and SBCL compiler."
+  :license "Apache-2.0"
+  :version "0.1.0"
+  :around-compile lean4lisp-safe-compile
+  :serial t
+  :pathname "kc/"
+  :components ((:file "ref/interp")
+               (:file "compile")))
+
 (defsystem "lean4lisp/test"
   :description "Test suite for lean4lisp."
-  :depends-on ("lean4lisp")
+  :depends-on ("lean4lisp" "lean4lisp/kc")
   :serial t
   :pathname "test/"
   :components ((:file "framework")
@@ -67,6 +79,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-json")
                (:file "test-export")
                (:file "test-properties")
+               (:file "test-kc")
                (:file "test-tcb"))
   :perform (test-op (o c)
              (unless (uiop:symbol-call :lean4lisp.test :run-all-tests)

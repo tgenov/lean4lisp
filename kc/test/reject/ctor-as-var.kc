@@ -1,0 +1,3 @@
+; reject/ctor-as-var.kc -- the static check must reject this program.
+;;@ (main) => (static-error)
+(define (main) (lambda (Nil) 1))
