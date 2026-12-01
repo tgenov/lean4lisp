@@ -34,7 +34,7 @@ The KC errors are host stack exhaustion. The verdict is UNKNOWN, never accept.
 
 ## Work in progress: WP-R (the export reader in KC, ADR-024)
 
-The branch is `worktree-agent-aab3acff5360e31e7`, pushed to origin. It is **not reviewed and not verified**. The agent stopped while it was updating the documents (SOUNDNESS.md was next).
+The branch is `wip/wp-r-kc-reader` on origin (local worktree branch `worktree-agent-aab3acff5360e31e7`). It is **not reviewed and not verified**. The agent stopped while it was updating the documents (SOUNDNESS.md was next).
 
 Goal: remove the CL reader (`src/shell/json.lisp`, `src/shell/export.lisp`) and the bridge (`src/shell/kc-bridge.lisp`) from the certified trust chain. A certified verdict must then depend only on these items:
 
