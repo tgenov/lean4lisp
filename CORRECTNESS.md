@@ -1,6 +1,6 @@
 # Correctness argument: the KC kernel implements Lean's type theory
 
-Status: structure defined 2026-12-01; the KC kernel (M1+M2 fragment) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
+Status: structure defined 2026-12-01; the KC kernel (M1+M2, and M3 without literals) and its contracts exist since 2026-12-01. **No obligation is discharged yet.** This document is the third of three specifications:
 
 | # | Specification | Document |
 |---|---|---|
