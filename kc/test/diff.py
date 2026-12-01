@@ -224,7 +224,7 @@ def main(argv):
         for cid, files, fn, args, fuel, _ in cases:
             f.write("\t".join([cid, "|".join(files), fn, args, str(fuel)]) + "\n")
     t0 = time.time()
-    lisp = subprocess.run(["sbcl", "--script", os.path.join(ROOT, "kc", "test", "run-cases.lisp"), tsv, out],
+    lisp = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script", os.path.join(ROOT, "kc", "test", "run-cases.lisp"), tsv, out],
                           capture_output=True, text=True)
     if lisp.returncode != 0:
         sys.stdout.write(lisp.stdout + lisp.stderr)

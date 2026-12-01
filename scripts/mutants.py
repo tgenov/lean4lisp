@@ -507,7 +507,7 @@ def run_mutant(root, rel, old, new):
         open(path, "w", encoding="utf-8").write(text.replace(old, new))
         env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
                    XDG_CACHE_HOME=os.path.join(tmp, "cache"))
-        r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
+        r = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script", "scripts/test.lisp"], cwd=dst,
                            env=env, capture_output=True, text=True, timeout=900)
         return "survived" if r.returncode == 0 else "killed"
 

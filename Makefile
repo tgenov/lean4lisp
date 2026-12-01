@@ -2,7 +2,9 @@
 # All SBCL runs use --script (implies --no-userinit --no-sysinit), so local
 # configuration such as Quicklisp cannot become a hidden dependency.
 
-SBCL ?= sbcl
+# A fixed heap size: SBCL defaults differ between distributions (Ubuntu runs
+# out of heap while compiling the KC kernel with its default).
+SBCL ?= sbcl --dynamic-space-size 4096
 
 .PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench kc-kernel-bench
 
@@ -15,7 +17,7 @@ test:
 	$(SBCL) --script scripts/test.lisp
 
 exe:
-	$(SBCL) --dynamic-space-size 4096 --script scripts/build-exe.lisp
+	$(SBCL) --script scripts/build-exe.lisp
 
 rules: exe
 	./build/lean4lisp rules
