@@ -82,6 +82,36 @@
   (rules nil :type list :read-only t)      ; RECURSOR-RULEs, constructor order
   (k nil :type boolean :read-only t))
 
+(defun structure-like-val (env name)
+  "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9): a
+block of one type, not recursive, zero indices, exactly one constructor,
+return its INDUCTIVE-VAL and the CONSTANT-INFO of the constructor.  Else NIL."
+  (let ((info (env-lookup env name)))
+    (when (and info (eq (constant-kind info) :inductive))
+      (let ((iv (constant-extra info)))
+        (when (and (inductive-val-p iv)
+                   (= (length (inductive-val-all iv)) 1)
+                   (not (inductive-val-is-rec iv))
+                   (zerop (inductive-val-num-indices iv))
+                   (= (length (inductive-val-ctors iv)) 1))
+          (let ((cinfo (env-lookup env (first (inductive-val-ctors iv)))))
+            (unless (and cinfo (eq (constant-kind cinfo) :constructor))
+              (invariant "the constructor of ~A is not in the environment" (name-to-string name)))
+            (values iv cinfo)))))))
+
+(defun inductive-prop-p (env name levels)
+  "True when the inductive type NAME, at the universe LEVELS, is a family of
+propositions: its result level, read from the checked declaration, is
+equivalent to 0.  This test does not depend on reduction (SOUNDNESS.md
+R-PROP-1)."
+  (let* ((info (env-lookup env name))
+         (iv (and info (constant-extra info))))
+    (unless (and (inductive-val-p iv) (= (length levels) (length (constant-level-params info))))
+      (invariant "inductive-prop-p: bad inductive ~A" (name-to-string name)))
+    (level-equiv (level-instantiate (inductive-val-result-level iv)
+                                    (mapcar #'cons (constant-level-params info) levels))
+                 (level-zero))))
+
 (defun recursor-major-index (rv)
   "Position of the major premise in the arguments of a recursor."
   (+ (recursor-val-num-params rv) (recursor-val-num-motives rv)

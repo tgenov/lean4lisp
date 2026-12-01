@@ -251,6 +251,7 @@ make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 -
 | Before M3 (M2 kernel, NDJSON reader) | 0 | 31 | 15 | 0 | 188 | 0 | 0 |
 | M3 stage 1: inductive declarations, generated recursors, I-EXPORT | 0 | 73 | 81 | 44 | 36 | 0 | 0 |
 | M3 stage 2: R-IOTA, R-IOTA-K, theorems unfold (Q-3), safe `opaque` records | 0 | 85 | 63 | 3 | 83 | 0 | 0 |
+| M3 stage 3: T-PROJ, R-PROJ, C-PROJ, C-ETA-STRUCT, C-UNIT, R-IOTA-ETA | 0 | 96 | 76 | 0 | 62 | 0 | 0 |
 
 Notes on stage 1:
 
@@ -263,6 +264,11 @@ Notes on stage 2:
 - 18 correct rejects of stage 1 became declined. They were rejected only because iota was missing; with iota, the checker reaches a projection or a literal and declines. This is the intended change: a rejection must come from a rule, not from a missing reduction.
 - The 3 wrong rejects need structure eta on the major premise (`075_typeSingletonRecReduction`, R-IOTA-ETA) and unit eta (`108_unitEta1`, `109_unitEta2`, C-UNIT). Stage 3 adds both.
 - Declines (83): 47 reach a projection first, 8 a `quot` record, 3 nested inductives, 4 fuel exhaustion, the rest literals, unsafe or partial declarations, and dependencies.
+
+Notes on stage 3:
+
+- No wrong reject remains.
+- Declines (62): 39 reach a Nat literal first (milestone M2-LIT), 7 a `quot` record (stage 4), 4 a nested inductive (stage 5), 5 fuel exhaustion (perf tests: `church-numerals`, `discarded-argument`, `discarded-argument-match`, `refute-cheap-last`, `shared-subterm`), 2 unsafe or partial declarations, and 5 only dependencies of these.
 
 ## Our checker before the NDJSON reader (historical)
 

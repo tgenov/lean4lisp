@@ -8,6 +8,8 @@
 ;;;;               (definitions and theorems; not axioms, not opaque constants)
 ;;;;   iota        I.rec ... (c ps bs) ... ~> rhs_c ...   (SPEC §5.1 R-IOTA)
 ;;;;   iota-k      K-like I.rec on a major premise whose type fixes c ps
+;;;;   iota-eta    structure eta on the major premise of a structure recursor
+;;;;   proj        proj S i (c ps bs) ~> b_i                (SPEC §5.1 R-PROJ)
 ;;;; WHNF-CORE applies beta, zeta and iota at the head.  Iota reduces the major
 ;;;; premise with WHNF (so with delta), as the reference kernel does.  WHNF
 ;;;; adds delta at the head.
@@ -100,6 +102,76 @@ R-K-5).  INFER-TYPE checks fully (no infer-only mode, R-PI-1)."
                                 (subseq args 0 p))))
                   (if (defeq-p (infer-type k) mtype) k major))))))))
 
+(defrule-doc iota-eta :kind :reduction
+  :judgment "I.rec … m …: m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)   if I is structure-like, whnf(type(m)) = I.{ls} ps, I.{ls} ps is not a proposition, m is not a constructor application"
+  :spec "SPEC §5.1 R-IOTA-ETA")
+(defrule-doc proj-reduce :kind :reduction
+  :judgment "proj S i e  ~>  bᵢ   if whnf(e) = c ps b₀ … bₙ₋₁ with c the constructor of S"
+  :spec "SPEC §5.1 R-PROJ")
+
+(defun struct-instance-prop-p (type)
+  "TYPE is S.{ls} ps with S structure-like.  True when it is a proposition
+by its declared result level or by inference (either one suffices; the
+test is conservative)."
+  (let ((head (get-app-fn type)))
+    (or (inductive-prop-p *env* (const-name head) (const-levels head))
+        (proposition-p type))))
+
+(defun expand-eta-struct (type e)
+  "TYPE = S.{ls} ps, with S structure-like.  Return c.{ls} ps (proj S 0 e)
+… (proj S (n-1) e)."
+  (let* ((head (get-app-fn type))
+         (s (const-name head)))
+    (multiple-value-bind (iv cinfo) (structure-like-val *env* s)
+      (let ((p (inductive-val-num-params iv))
+            (nf (constructor-val-num-fields (constant-extra cinfo))))
+        (apply #'mk-app* (mk-const (constant-name cinfo) (const-levels head))
+               (append (subseq (get-app-args type) 0 p)
+                       (loop for i below nf collect (mk-proj s i e))))))))
+
+(defun %struct-eta-major (rv major)
+  "R-IOTA-ETA.  If MAJOR is not a constructor application, its type is a
+structure-like I.{ls} ps and not a proposition, return its eta expansion.
+[MATH] Not for propositions: that would project data out of a proof
+(SOUNDNESS.md R-PROP-1)."
+  (with-rule (iota-eta)
+    (let ((s (recursor-val-induct rv)))
+      (if (not (structure-like-val *env* s))
+          major
+          (let* ((mtype (whnf (infer-type major)))
+                 (head (get-app-fn mtype)))
+            (if (and (const-p head) (eq (const-name head) s)
+                     (= (length (get-app-args mtype))
+                        (inductive-val-num-params (structure-like-val *env* s)))
+                     (not (struct-instance-prop-p mtype)))
+                (expand-eta-struct mtype major)
+                major))))))
+
+(defun constructor-app-p (e)
+  "The head of E is a constructor constant."
+  (let ((h (get-app-fn e)))
+    (and (const-p h)
+         (let ((info (env-lookup *env* (const-name h))))
+           (and info (eq (constant-kind info) :constructor))))))
+
+(defun proj-reduce (e)
+  "R-PROJ.  Return the reduct of the projection E, or NIL."
+  (with-rule (proj-reduce)
+    (let ((c (whnf (proj-struct e))))
+      (when (or (nat-lit-p c) (str-lit-p c))
+        (unsupported "a projection of a literal is not supported yet (literals)"))
+      (let* ((h (get-app-fn c))
+             (info (and (const-p h) (env-lookup *env* (const-name h)))))
+        (when (and info (eq (constant-kind info) :constructor))
+          (let* ((cv (constant-extra info))
+                 (args (get-app-args c))
+                 (p (constructor-val-num-params cv)))
+            (when (and (eq (constructor-val-induct cv) (proj-struct-name e))
+                       (= (length args) (+ p (constructor-val-num-fields cv)))
+                       (< (proj-index e) (constructor-val-num-fields cv)))
+              (tick)
+              (nth (+ p (proj-index e)) args))))))))
+
 (defun iota-reduce (e)
   "R-IOTA.  E is an application whose head is a constant.  Return the
 reduct, or NIL if no iota step applies."
@@ -116,6 +188,8 @@ reduct, or NIL if no iota step applies."
                 (unsupported "iota on a literal major premise is not supported yet (literals)"))
               (when (recursor-val-k rv)
                 (setf major (%k-major rv major)))
+              (unless (constructor-app-p major)
+                (setf major (%struct-eta-major rv major)))
               (let* ((mh (get-app-fn major))
                      (margs (get-app-args major))
                      (p (recursor-val-num-params rv))
@@ -150,9 +224,14 @@ reduct, or NIL if no iota step applies."
                          do (push (pop args) used)
                             (setf body (binder-body body)))
                    (whnf-core (apply #'mk-app* (instantiate body used) args))))
-               (let* ((e1 (if (eq f fn) e (apply #'mk-app* f (get-app-args e))))
-                      (r (and (const-p f) (iota-reduce e1))))
-                 (if r (whnf-core r) e1)))))
+               (if (not (eq f fn))
+                   ;; The head reduced (let, local, projection): continue
+                   ;; with the new head.
+                   (whnf-core (apply #'mk-app* f (get-app-args e)))
+                   (let ((r (and (const-p f) (iota-reduce e))))
+                     (if r (whnf-core r) e))))))
+    (proj (let ((r (proj-reduce e)))
+            (if r (whnf-core r) e)))
     (let-expr (with-rule (zeta)
                 (whnf-core (instantiate1 (let-body e) (let-value e)))))
     (fvar (if (fvar-value e)

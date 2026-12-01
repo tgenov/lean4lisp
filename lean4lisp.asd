@@ -69,6 +69,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-json")
                (:file "test-export")
                (:file "test-inductive")
+               (:file "test-structure")
                (:file "test-properties")
                (:file "test-tcb"))
   :perform (test-op (o c)

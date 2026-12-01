@@ -17,6 +17,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `infer-lam` | SPEC §4.5 T-LAM | Γ ⊢ A : Sort u,   Γ, x:A ⊢ b : B   ⟹   Γ ⊢ (λx:A. b) : (Πx:A. B) | `src/kernel/infer.lisp` `RULE/INFER-LAM` |
 | `infer-let` | SPEC §4.7 T-LET | Γ ⊢ A : Sort u,  Γ ⊢ v : A',  Γ ⊢ A ≡ A',  Γ, x:A:=v ⊢ b : B   ⟹   Γ ⊢ (let x:A := v; b) : B[v/x] | `src/kernel/infer.lisp` `RULE/INFER-LET` |
 | `infer-pi` | SPEC §4.4 T-PI | Γ ⊢ A : Sort u,   Γ, x:A ⊢ B : Sort v   ⟹   Γ ⊢ (Πx:A. B) : Sort (imax u v) | `src/kernel/infer.lisp` `RULE/INFER-PI` |
+| `infer-proj` | SPEC §4.9 T-PROJ | Γ ⊢ e : S.{ls} ps,  S structure-like,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs) | `src/kernel/infer.lisp` `RULE/INFER-PROJ` |
 | `infer-sort` | SPEC §4.1 T-SORT | params(u) ⊆ Δ   ⟹   Γ ⊢ Sort u : Sort (succ u) | `src/kernel/infer.lisp` `RULE/INFER-SORT` |
 
 ## Reduction rules
@@ -26,7 +27,9 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `beta` | SPEC §5.1 R-BETA | (λx:A. b) a  ~>  b[a/x] | `src/kernel/reduce.lisp` |
 | `delta` | SPEC §5.1 R-DELTA | c.{ls}  ~>  v[ls/us]   if (def c.{us} : T := v) ∈ E or (theorem c.{us} : T := v) ∈ E | `src/kernel/reduce.lisp` |
 | `iota` | SPEC §5.1 R-IOTA | I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra   if whnf(m) = c ps' bs, c a ctor of I, \|bs\| = nfields(c) | `src/kernel/reduce.lisp` |
+| `iota-eta` | SPEC §5.1 R-IOTA-ETA | I.rec … m …: m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)   if I is structure-like, whnf(type(m)) = I.{ls} ps, I.{ls} ps is not a proposition, m is not a constructor application | `src/kernel/reduce.lisp` |
 | `iota-k` | SPEC §5.1 R-IOTA-K | K-like I.rec: m ~> c.{ls'} ps'   if whnf(type(m)) = I.{ls'} ps' is  and  type(c.{ls'} ps') ≡ type(m) | `src/kernel/reduce.lisp` |
+| `proj-reduce` | SPEC §5.1 R-PROJ | proj S i e  ~>  bᵢ   if whnf(e) = c ps b₀ … bₙ₋₁ with c the constructor of S | `src/kernel/reduce.lisp` |
 | `zeta` | SPEC §5.1 R-ZETA | let x:A := v; b  ~>  b[v/x] | `src/kernel/reduce.lisp` |
 | `zeta-fvar` | SPEC §5.1 R-ZETA-FVAR | x  ~>  v   if (x : A := v) ∈ Γ | `src/kernel/reduce.lisp` |
 
@@ -38,10 +41,13 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `conv-binder` | SPEC §6 C-PI, C-LAM | A ≡ A',  Γ,x:A ⊢ b[x] ≡ b'[x]  ⟹  (Πx:A.b) ≡ (Πx:A'.b'), same for λ | `src/kernel/defeq.lisp` |
 | `conv-const` | SPEC §6 C-CONST | \|ls\|=\|ls'\|, lsᵢ == ls'ᵢ  ⟹  c.{ls} ≡ c.{ls'} | `src/kernel/defeq.lisp` |
 | `conv-eta` | SPEC §6 C-ETA | Γ ⊢ f : Πx:A.B,  Γ,x:A ⊢ b[x] ≡ f x  ⟹  (λx:A.b) ≡ f | `src/kernel/defeq.lisp` |
+| `conv-eta-struct` | SPEC §6 C-ETA-STRUCT | t = c.{ls} ps b₀…bₙ₋₁ (S structure-like, not a proposition),  type(s) ≡ type(t),  proj S i s ≡ bᵢ  ⟹  s ≡ t | `src/kernel/defeq.lisp` |
+| `conv-proj` | SPEC §6 C-PROJ | e ≡ e'  ⟹  proj S i e ≡ proj S i e' | `src/kernel/defeq.lisp` |
 | `conv-proof-irrel` | SPEC §6 C-PROOF-IRREL | Γ ⊢ a : T,  Γ ⊢ T : Prop,  Γ ⊢ b : T',  T ≡ T'  ⟹  a ≡ b | `src/kernel/defeq.lisp` |
 | `conv-reduce` | SPEC §6 C-RED | a ~>* a',  b ~>* b',  a' ≡ b'  ⟹  a ≡ b | `src/kernel/defeq.lisp` |
 | `conv-refl` | SPEC §6 C-REFL | e ≡ e   (alpha-equivalent terms) | `src/kernel/defeq.lisp` |
 | `conv-sort` | SPEC §6 C-SORT | u == v  ⟹  Sort u ≡ Sort v | `src/kernel/defeq.lisp` |
+| `conv-unit` | SPEC §6 C-UNIT | whnf(type(s)) = S.{ls} ps, S structure-like with a constructor of zero fields,  type(s) ≡ type(t)  ⟹  s ≡ t | `src/kernel/defeq.lisp` |
 
 ## Declaration rules
 

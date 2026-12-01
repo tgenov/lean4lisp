@@ -60,7 +60,7 @@ Unsafe and partial declarations are also excluded (§7.8).
 |---|---|
 | bvar, fvar, sort, const, app, λ, Π, let | Implemented |
 | Nat and String literals | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
-| Projections | Parsed. Inference signals UNSUPPORTED. Verdict UNKNOWN. |
+| Projections | Implemented (M3, §4.9) |
 | axiom, definition, theorem, opaque | Implemented (opaque since M2) |
 | Proof irrelevance (C-PROOF-IRREL) | Implemented (M2) |
 | inductive (non-nested) with generated recursors | Implemented (M3, §7.7) |
@@ -287,18 +287,31 @@ These rules are sound only if `Nat` and `String` exist in E with the expected sh
 
 Milestone 1 signals UNSUPPORTED. Test: `typing-unsupported-literal`.
 
-### §4.9 Projections (UNSUPPORTED in Milestone 1)
+### §4.9 Projections — T-PROJ
 
-[MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. The reference rule [BOOK]:
+[MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. Projection index i counts non-parameter fields from 0.
 
-1. whnf of the type of e is `S ps` with head constant S.
-2. S is an inductive type with exactly one constructor and zero indices.
-3. Instantiate the constructor type with the levels of S and the parameters ps.
-4. Walk the field binders. Replace field j by `proj S j e`.
-5. The result is the type of field i. Require i < number of fields.
-6. If `S ps : Prop`, the projected field type must be a proposition (arena tests `proj-of-prop`, `proj-of-*-prop`).
+**Structure-like.** S is structure-like when its block has one type, S is not recursive, S has zero indices and exactly one constructor (`structure-like-val` in `env.lisp`). [LEAN] The reference kernel uses the same restriction (`is_structure_like`).
 
-Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUPPORTED.
+```
+Γ ⊢ e : T     whnf(T) = S.{ls} ps     S structure-like     i < n
+c.{ls} ps : Π (b₀ : F₀) … (bₙ₋₁ : Fₙ₋₁), S ps
+────────────────────────────────────────────────────────────────
+Γ ⊢ proj S i e : Fᵢ[proj S 0 e / b₀, …, proj S (i-1) e / bᵢ₋₁]
+```
+
+Steps (`proj-field-type` in `infer.lisp`):
+
+1. Infer the type of e (full check: arena `other/proj-of-prop`). Its whnf is `S.{ls} ps`, with exactly p arguments (zero indices).
+2. Instantiate the constructor type with ls, then with ps (whnf at each step).
+3. Walk the fields. Field j < i is replaced by `proj S j e`.
+4. The result is the type of field i. Require i < n.
+5. [MATH] **Prop restriction** (SOUNDNESS.md R-PROP-1). Let *prop* be true when the declared result level of S, instantiated with ls, is equivalent to 0, **or** the whnf of the type of `S ps` is `Sort ℓ` with `ℓ == 0`. Either one suffices; the test is conservative. If prop:
+   - the type of field i must be a proposition (arena `090_projProp2`, `bugs/proj-of-imax-prop`, `bugs/proj-of-param-prop`);
+   - every earlier field j < i on which the later field types depend must be a proof, even if field i does not use it (arena `093_projProp5`, `094_projProp6`). A non-dependent earlier data field is allowed (`091_projProp3`).
+   The declared result level does not depend on reduction. So a structure whose instances are propositions only up to a conversion that the algorithm may not find (arena `bugs/proj-of-subst-prop`, `bugs/proj-of-stuck-prop`) is still treated as a proposition.
+
+Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 
 ---
 
@@ -314,12 +327,14 @@ Projection index i counts non-parameter fields from 0. Milestone 1 signals UNSUP
 | R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` or `(theorem c.{us} : T := v) ∈ E` |
 | R-IOTA | `I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra` | `I.rec` is a generated recursor (§7.7), `whnf(m) = c ps' bs`, c has a rule in `I.rec`, and `|bs| = nfields(c)`. The major premise m is at position `p + nmotives + nminors + nindices`. |
 | R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
+| R-IOTA-ETA | for `I.rec` with I structure-like: `m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)` before R-IOTA | m is not a constructor application, `whnf(type(m)) = I.{ls} ps`, and `I.{ls} ps` is not a proposition (the conservative test of §4.9 step 5) [MATH; R-META] |
+| R-PROJ | `proj S i e  ~>  bᵢ` | `whnf(e) = c ps b₀ … bₙ₋₁`, c is the constructor of S, fully applied |
 
 [MATH] Each rule preserves typing. Subject reduction holds for beta, zeta and delta under the paper's typing judgment [L4L]. Test: `prop-type-preservation-under-whnf`.
 
 `whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR and R-IOTA (with R-IOTA-K) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
 
-**Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise (`natLit`, `strLit`) needs the literal extension: the kernel signals UNSUPPORTED (milestone M2-LIT). Structure eta on the major premise (R-IOTA-ETA) comes with §4.9.
+**Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise (`natLit`, `strLit`) needs the literal extension: the kernel signals UNSUPPORTED (milestone M2-LIT). Structure eta on the major premise (R-IOTA-ETA) applies only to structure-like types that are not propositions (R-PROP-1; arena `075_typeSingletonRecReduction`, `125_accRecNoEta`).
 
 **K.** [MATH] R-IOTA-K replaces a major premise only after the conversion check of the two types, which includes the indices. Without it, a hypothesis `h : Eq a b` would reduce as `Eq.refl a` (SOUNDNESS.md R-K-5; arena `tutorial/100_ruleKbad`, `bugs/k-rec-conv`). `infer-type` checks fully (R-PI-1). Tests: `r-k-5-k-iota-checks-indices`, `iota-nat-rec`, `iota-extra-arguments-and-list-rec`.
 
@@ -339,9 +354,7 @@ These are not implemented. Each is listed with its source.
 | Rule | Description | Source |
 |---|---|---|
 | R-IOTA (literal major) | A literal major premise is first expanded to `Nat.zero` / `Nat.succ`. Now UNSUPPORTED. | [BOOK *Reduction*] |
-| R-IOTA-ETA | Structure eta on a non-constructor major premise. Only for non-Prop structures. | [SRC-K] |
 | R-QUOT | `Quot.lift f h q ~> f a` and `Quot.ind h q ~> h a`, when `whnf q = Quot.mk r a`. Extra arguments are reapplied. | [BOOK] |
-| R-PROJ | `proj S i (c ps fs) ~> fsᵢ` | [BOOK] |
 | R-NAT | `natLit` arithmetic on literal arguments (§6.2). | [LEAN] |
 | R-STR | `strLit s` expands to `String.mk` of a `List Char` (representation: Q-5). | [LEAN] |
 
@@ -364,6 +377,9 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 | C-RED | `a ~>* a'`, `b ~>* b'`, `a' ≡ b'`  ⟹  `a ≡ b` |
 | C-ETA | `Γ ⊢ f : Πx:A.B`, `Γ, x:A ⊢ b[x] ≡ f x`  ⟹  `(λx:A.b) ≡ f` |
 | C-PROOF-IRREL | `Γ ⊢ a : T`, `Γ ⊢ T : Prop`, `Γ ⊢ b : T'`, `T ≡ T'`  ⟹  `a ≡ b` [MATH] |
+| C-PROJ | `e ≡ e'`  ⟹  `proj S i e ≡ proj S i e'` [MATH] |
+| C-ETA-STRUCT | `t = c.{ls} ps b₀ … bₙ₋₁` is a fully applied constructor of a structure-like S, `S.{ls} ps` is not a proposition (conservative test, §4.9), `type(s) ≡ type(t)`, and `proj S i s ≡ bᵢ` for every i  ⟹  `s ≡ t`. Both directions. [MATH; outside the published proof, R-META] Not for a partial constructor application (arena `bugs/eta-ctor-alias`). |
+| C-UNIT | `whnf(type(s)) = S.{ls} ps` with S structure-like and its constructor has zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` [MATH] |
 
 **Algorithm.** `defeq-p` in `src/kernel/defeq.lisp`:
 
@@ -373,6 +389,7 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 3. Lazy delta. If both heads are the same definition, try C-APP with C-CONST first. Otherwise unfold the side with the greater definitional height, or both sides on equal heights [PERF]. The unfolding order affects only performance.
 4. Structural comparison of the weak-head normal forms: sorts, binders, fvars by identity, constants, application spines.
 5. C-ETA in both directions. The non-λ side f must have a Π type `Πx:A'.B`. The checker expands f to `λx:A'. f x` and uses binder congruence, so it also checks `A ≡ A'`.
+6. C-ETA-STRUCT in both directions, then C-UNIT. Structural comparison of two different fvars or constants falls through to these rules (two variables of a unit type are equal). C-PROJ is part of step 4. This is the reference order [SRC-K].
 
 **Inference inside conversion.** C-ETA and C-PROOF-IRREL call `infer-type`. It always checks every premise (there is no infer-only mode), so their typing premises are derived, not assumed. The precondition below is necessary only for completeness. If it is false, `infer-type` signals a rejection, never an acceptance (SOUNDNESS.md R-PI-1).
 
@@ -382,7 +399,7 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 
 **Semi-decision.** Definitional equality is undecidable in Lean [L4L §3.2.4]. A result of T means "derivable by the rules above". A result of NIL means "this algorithm found no derivation". NIL is **not** a proof of inequality. A failed conversion premise yields REJECTED, as in the reference kernel (Q-8).
 
-A literal or projection that reaches structural comparison signals UNSUPPORTED, so the verdict is UNKNOWN.
+A literal that reaches structural comparison signals UNSUPPORTED, so the verdict is UNKNOWN.
 
 Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-eta`, `typing-conversion-sort-levels`, `prop-defeq-reflexive-symmetric`.
 
@@ -390,12 +407,9 @@ Tests: `typing-conversion-beta`, `typing-conversion-delta`, `typing-conversion-e
 
 | Rule | Statement | Class |
 |---|---|---|
-| C-STRUCT-ETA | `t = c ps fs` is a fully applied constructor of a structure-like S, and `type(s) ≡ type(t)`. Then `proj S i s ≡ fsᵢ` for all i gives `s ≡ t`. Both directions. | [MATH] (outside the published proof, R-META) |
-| C-UNIT-ETA | whnf type of s is an inductive with zero indices and one constructor with zero fields, and `type(s) ≡ type(t)`  ⟹  `s ≡ t` | [MATH] |
 | C-NAT-LIT | `natLit 0 ≡ Nat.zero`. `natLit (n+1) ≡ Nat.succ (natLit n)`. | [LEAN] |
 | C-NAT-OP | Literal evaluation of `Nat.add, sub, mul, div, mod, gcd, beq, ble, land, lor, xor, shiftLeft, shiftRight, pow, log2` (list: Q-4). `sub` truncates. `div x 0 = 0`. `mod x 0 = x`. `pow` and `shiftLeft` need size guards (arena `nat-shift-huge`). | [LEAN] |
 | C-STR-LIT | `strLit s ≡ String.mk (list of Char.ofNat (natLit c))` (representation: Q-5). Arena test `str-lit-utf8-bad`. | [LEAN] |
-| C-PROJ | `proj S i e ≡ proj S i e'` when `e ≡ e'` | [MATH] |
 
 The reference kernel's rule order is recorded in `doc/research/kernel-rules.md` §4 [SRC-K]. Order affects performance and completeness, not soundness.
 

@@ -14,6 +14,7 @@
 ;;;;   (-> A B ... Z)          non-dependent function type, right associative
 ;;;;   (fun ((x A) ...) b)     lambda abstraction  (also: lam)
 ;;;;   (let x A v b)           let binding
+;;;;   (proj S i e)            projection of field i (from 0) of structure S
 ;;;;   (f a b ...)             application
 ;;;;   #bvar N                 written (bvar N): a raw de Bruijn index (for
 ;;;;                           malformed-input tests only)
@@ -131,6 +132,10 @@
                                            (append (make-list depth :initial-element " ") scope))
                                (arrow (rest ps) (1+ depth))))))
            (arrow parts 0))))
+      ((%sym= (first x) "proj")
+       (unless (and (= (length x) 4) (integerp (third x)) (>= (third x) 0))
+         (serr "proj takes S i e: ~S" x))
+       (mk-proj (%name (second x)) (third x) (parse-expr (fourth x) scope)))
       ((%sym= (first x) "let")
        (unless (= (length x) 5) (serr "let takes x A v b: ~S" x))
        (destructuring-bind (v ty val body) (rest x)

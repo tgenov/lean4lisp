@@ -114,6 +114,64 @@
   :conclusion
   (instantiate1 (abstract1 body-type y) val))
 
+(defun proj-field-type (sname idx struct struct-type)
+  "The premises of T-PROJ after the inference of STRUCT-TYPE (SPECIFICATION.md
+§4.9).  Return the type of field IDX, or REJECT."
+  (let* ((st (whnf struct-type))
+         (head (get-app-fn st))
+         (args (get-app-args st))
+         (sn (name-to-string sname)))
+    (unless (and (const-p head) (eq (const-name head) sname))
+      (reject "projection ~A.~D of a term whose type is not ~A" sn idx sn))
+    (multiple-value-bind (iv cinfo) (structure-like-val *env* sname)
+      (unless iv
+        (reject "projection ~A.~D: ~A is not a structure-like inductive type" sn idx sn))
+      (let ((p (inductive-val-num-params iv))
+            (nf (constructor-val-num-fields (constant-extra cinfo)))
+            (ls (const-levels head)))
+        (unless (= (length args) p)
+          (reject "projection ~A.~D: the type has ~D arguments, expected ~D" sn idx (length args) p))
+        (unless (< idx nf)
+          (reject "projection ~A.~D: the structure has only ~D fields" sn idx nf))
+        (unless (= (length ls) (length (constant-level-params cinfo)))
+          (invariant "projection ~A.~D: wrong number of universe levels" sn idx))
+        ;; [MATH] A proposition gives only proofs (SOUNDNESS.md R-PROP-1).  The
+        ;; test is conservative: the declared result level, or inference.
+        (let ((prop (or (inductive-prop-p *env* sname ls) (proposition-p st)))
+              (r (expr-instantiate-levels (constant-type cinfo)
+                                          (mapcar #'cons (constant-level-params cinfo) ls))))
+          (flet ((next-pi ()
+                   (setf r (whnf r))
+                   (unless (pi-p r)
+                     (invariant "projection ~A.~D: constructor type is not a telescope" sn idx))))
+            (dolist (a args)
+              (next-pi)
+              (setf r (instantiate1 (binder-body r) a)))
+            (dotimes (i idx)
+              (next-pi)
+              ;; A field that the later field types depend on must be a proof
+              ;; in a proposition, even if the projected field does not use it
+              ;; (arena tutorial/094_projProp6, as the reference kernel).
+              (when (and prop (plusp (expr-lbr (binder-body r)))
+                         (not (proposition-p (binder-type r))))
+                (reject "projection ~A.~D out of a proposition: an earlier data field ~D is used by a later field"
+                        sn idx i))
+              (setf r (instantiate1 (binder-body r) (mk-proj sname i struct))))
+            (next-pi)
+            (let ((field-type (binder-type r)))
+              (when (and prop (not (proposition-p field-type)))
+                (reject "projection ~A.~D out of a proposition: the field is not a proof" sn idx))
+              field-type)))))))
+
+(defrule infer-proj
+    (:kind :infer :form (proj sname idx struct)
+     :judgment "Γ ⊢ e : S.{ls} ps,  S structure-like,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs)"
+     :spec "SPEC §4.9 T-PROJ")
+  :premises
+  ((infer struct => struct-type)
+   (where field-type (proj-field-type sname idx struct struct-type)))
+  :conclusion field-type)
+
 (defun infer-type (e)
   "Infer the type of E, checking every premise.  E must have no loose bound
 variables."
@@ -132,7 +190,7 @@ variables."
     (let-expr (rule/infer-let e))
     (nat-lit (unsupported "Nat literals are not supported yet (Milestone 2)"))
     (str-lit (unsupported "String literals are not supported yet (Milestone 2)"))
-    (proj (unsupported "projections are not supported yet (Milestone 3)"))))
+    (proj (rule/infer-proj e))))
 
 (defun check-expr (e expected)
   "Check Γ ⊢ E : EXPECTED."
