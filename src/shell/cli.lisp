@@ -202,17 +202,79 @@ kernel depth limit (SOUNDNESS.md R-RES-1) still applies."
         (sb-thread:join-thread (sb-thread:make-thread fn :name "lean4lisp checker"))
         (funcall fn))))
 
-(defun toplevel ()
-  "Entry point for the saved executable.
-Exit-path guarantees (SOUNDNESS.md R-RES-1, R-EXIT-1):
-  * the debugger and LDB are disabled first, so no failure can wait on
-    stdin or drop into a debugger;
-  * any condition outside MAIN exits with code 3, never 0;
-  * the image is saved with :SAVE-RUNTIME-OPTIONS T, so the SBCL runtime
-    does not interpret arguments such as --help or --version."
+(defun %run-checker-in-this-process ()
+  "Run MAIN with the debugger disabled.  Return an exit code; any condition
+outside MAIN gives 3, never 0."
   (sb-ext:disable-debugger)
   (let ((code (handler-case (call-with-large-stack #'main)
                 (serious-condition (c)
                   (format *error-output* "internal error: ~A~%" c)
                   3))))
-    (sb-ext:exit :code (if (integerp code) code 3) :abort nil)))
+    (if (and (integerp code) (<= 0 code 4)) code 3)))
+
+(defun %status-file-path ()
+  (format nil "~A/lean4lisp-status-~36R-~36R"
+          (string-right-trim "/" (or (sb-ext:posix-getenv "TMPDIR") "/tmp"))
+          (get-universal-time) (random (expt 36 8) (make-random-state t))))
+
+(defun %read-status-file (path)
+  "The exit code that the child wrote, or NIL if there is none."
+  (with-open-file (in path :if-does-not-exist nil)
+    (when in
+      (let ((line (read-line in nil "")))
+        (and (= (length line) 1) (digit-char-p (char line 0))
+             (let ((c (digit-char-p (char line 0)))) (and (<= c 4) c)))))))
+
+(defun %supervise (args)
+  "Run the checker as a child process of the same executable and return
+the exit code that the child reported through its status file.
+
+Exit-path guarantee R-RES-2: the SBCL runtime can terminate the process
+directly, for example on heap exhaustion during garbage collection, with an
+arbitrary exit status (often 1, which the Lean Kernel Arena reads as
+REJECTED).  The child writes its exit code to a status file as its last
+action.  If the child ends without a status, this process prints UNKNOWN
+and exits 3.  So a crash can never be read as ACCEPTED or REJECTED."
+  (let* ((status (%status-file-path))
+         (proc (sb-ext:run-program sb-ext:*runtime-pathname* args
+                                   :input t :output t :error t :wait t
+                                   :environment (cons (format nil "L4L_STATUS_FILE=~A" status)
+                                                      (sb-ext:posix-environ))))
+         (code (%read-status-file status)))
+    (when (probe-file status) (delete-file status))
+    (or code
+        (progn
+          (finish-output *standard-output*)
+          (format *standard-output* "RESULT UNKNOWN (the checker process ended abnormally: ~(~A~) ~A)~%"
+                  (sb-ext:process-status proc) (sb-ext:process-exit-code proc))
+          3))))
+
+(defun toplevel ()
+  "Entry point for the saved executable.
+Exit-path guarantees (SOUNDNESS.md R-RES-1, R-RES-2, R-EXIT-1):
+  * the debugger and LDB are disabled first, so no failure can wait on
+    stdin or drop into a debugger;
+  * any condition outside MAIN exits with code 3, never 0;
+  * the image is saved with :SAVE-RUNTIME-OPTIONS T, so the SBCL runtime
+    does not interpret arguments such as --help or --version;
+  * the check runs in a supervised child process (%SUPERVISE); the exit
+    code comes from the child's status file, never from a crash status."
+  (sb-ext:disable-debugger)
+  (let ((status-file (sb-ext:posix-getenv "L4L_STATUS_FILE")))
+    (if status-file
+        ;; Child: check, then record the exit code as the last action.
+        (let ((code (%run-checker-in-this-process)))
+          ;; Test hook for the R-RES-2 guarantee (CI step "crash is not a
+          ;; verdict"): end abruptly with status 1 and no status file.
+          (when (sb-ext:posix-getenv "L4L_SIMULATE_CRASH")
+            (sb-ext:exit :code 1 :abort t))
+          (finish-output *standard-output*)
+          (finish-output *error-output*)
+          (with-open-file (out status-file :direction :output :if-exists :supersede)
+            (format out "~D" code))
+          (sb-ext:exit :code code :abort nil))
+        (sb-ext:exit :code (handler-case (%supervise (rest sb-ext:*posix-argv*))
+                             (serious-condition (c)
+                               (format *error-output* "internal error: ~A~%" c)
+                               3))
+                     :abort nil))))

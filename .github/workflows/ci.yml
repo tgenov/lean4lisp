@@ -34,6 +34,9 @@ jobs:
           expect 4 --help
           expect 4 --version
           expect 4
+          # R-RES-2: a child that dies without a status gives 3, never 0 or 1.
+          L4L_SIMULATE_CRASH=1 expect 3 check examples/accept-basics.l4l
+          L4L_SIMULATE_CRASH=1 expect 3 check examples/reject-mismatch.l4l
       - name: Traceability table is up to date
         run: |
           make traceability
