@@ -775,8 +775,9 @@ parameter types of the block."
           (dolist (x (iw-params w))
             (unless (pi-p ty)
               (reject "constructor ~A has fewer than ~D parameters" cname (iw-p w)))
-            (unless (defeq-p (binder-type ty) (fvar-type x))
-              (reject "a parameter of constructor ~A differs from the parameter of its type" cname))
+            (let ((dom (binder-type ty)))
+              (unless (defeq-p dom (fvar-type x))
+                (reject "a parameter of constructor ~A differs from the parameter of its type" cname)))
             (setf ty (instantiate1 (binder-body ty) x))))))))
 
 (defun %check-block (env decl core ni claims fuel)
