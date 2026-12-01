@@ -103,7 +103,7 @@ These are listed so that nothing is assumed implicitly:
 
 ## 6. Plan
 
-1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel (`kernel/*.kc`, 2026-12-01).
+1. During the port, write the contracts for all kernel functions. Done for the M1+M2 kernel and for M3 (`kernel/*.kc`, including `inductive.kc` and `quot.kc`, 2026-12-01).
 2. Discharge the obligations bottom-up: levels, then substitution, reduction, conversion, inference, declarations.
 3. Write each proof as prose in `doc/proofs/O-*.md`, so a person can check it.
 4. Later, consider mechanising the obligations (for example in Lean itself, by encoding KC). Mechanising in Lean adds Lean to the trust chain of the *argument*, not of the checker.

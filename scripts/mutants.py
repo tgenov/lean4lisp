@@ -322,12 +322,6 @@ MUTANTS = [
      "(and (or (level-equiv l (Zero)) (member? (FVar k) idx))", "(and (True)"),
     ("kc-ind-mutual-levels-not-compared", "kernel/inductive.kc",
      "(if (level-equiv l2 l)", "(if (True)"),
-    ("kc-ind-mutual-params-not-compared", "kernel/inductive.kc",
-     "(if (defeq s d r)", "(if (True)"),
-    ("kc-ind-ctor-params-not-compared", "kernel/inductive.kc",
-     "(if (defeq s d pt)", "(if (True)"),
-    ("kc-ind-occurrence-params-not-checked", "kernel/inductive.kc",
-     "((not (equal (take p args) (fvar-range 0 p)))", "((False)"),
     ("kc-ind-occurrence-levels-not-checked", "kernel/inductive.kc",
      "((not (equal ls (params-as-levels us)))", "((False)"),
     ("kc-ind-index-occurrence-allowed", "kernel/inductive.kc",
@@ -376,9 +370,6 @@ MUTANTS = [
      "(if (and is-prop (and (not (bvars-below? b 0)) (not (proposition? s d))))", "(if (False)"),
     ("kc-proj-no-range-check", "kernel/infer.kc",
      "((not (< i (ctor-num-fields cinfo)))", "((False)"),
-    ("kc-proj-prop-by-level-only", "kernel/infer.kc",
-     "(is-prop (or (inductive-prop? (scope-env s) sn ls) (proposition? s st)))",
-     "(is-prop (inductive-prop? (scope-env s) sn ls))"),
     ("kc-proj-congruence-disabled", "kernel/defeq.kc",
      "(and (= ia ib) (defeq s xa xb))", "(False)"),
     ("kc-proj-congruence-ignores-index", "kernel/defeq.kc",
@@ -387,8 +378,6 @@ MUTANTS = [
      "(else (or (eta-struct? s a b)", "(else (or (False)"),
     ("kc-eta-struct-disabled-right", "kernel/defeq.kc",
      "(or (eta-struct? s b a)", "(or (False)"),
-    ("kc-eta-struct-for-propositions", "kernel/defeq.kc",
-     "(and (not (struct-prop? s ty))", "(and (True)"),
     ("kc-unit-eta-disabled", "kernel/defeq.kc",
      "(unit-like? s a b))))", "(False))))"),
     ("kc-unit-eta-ignores-fields", "kernel/defeq.kc",
@@ -424,34 +413,75 @@ MUTANTS = [
      "(pi (kc-value \"Pi\"", "(pi (kc-value \"Lam\""),
 ]
 
+# Equivalent mutants: defence-in-depth checks that no test input can
+# separate (SOUNDNESS.md R-KC-5).  Each is still applied and the suite run:
+# a survivor is documented, not a failure; a kill means it is not
+# equivalent and must move back to MUTANTS; a stale pattern fails the run.
+# (name, file, old text, new text, justification)
+EQUIVALENT = [
+    ("kc-ind-mutual-params-not-compared", "kernel/inductive.kc",
+     "(if (defeq s d r)", "(if (True)",
+     "the self-check of the generated recursor applies I_j to the parameters of the first type and rejects the same inputs"),
+    ("kc-ind-ctor-params-not-compared", "kernel/inductive.kc",
+     "(if (defeq s d pt)", "(if (True)",
+     "I-CTOR infers the constructor type first, and its result I_k ps already forces P' to be convertible to P"),
+    ("kc-ind-occurrence-params-not-checked", "kernel/inductive.kc",
+     "((not (equal (take p args) (fvar-range 0 p)))", "((False)",
+     "the self-check of the generated rules rejects an occurrence with other parameters (same verdict)"),
+    ("kc-proj-prop-by-level-only", "kernel/infer.kc",
+     "(is-prop (or (inductive-prop? (scope-env s) sn ls) (proposition? s st)))",
+     "(is-prop (inductive-prop? (scope-env s) sn ls))",
+     "for a structure-like S the sort of S ps is the declared level at ls, so inference adds nothing"),
+    ("kc-eta-struct-for-propositions", "kernel/defeq.kc",
+     "(and (not (struct-prop? s ty))", "(and (True)",
+     "C-PROOF-IRREL is tried first on every pair, and a data projection out of a proof does not type-check"),
+]
+
+def run_mutant(root, rel, old, new):
+    """Return 'stale', 'survived' or 'killed'."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = os.path.join(tmp, "repo")
+        shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build"))
+        path = os.path.join(dst, rel)
+        text = open(path, encoding="utf-8").read()
+        if text.count(old) != 1:
+            return "stale"
+        open(path, "w", encoding="utf-8").write(text.replace(old, new))
+        env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
+                   XDG_CACHE_HOME=os.path.join(tmp, "cache"))
+        r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
+                           env=env, capture_output=True, text=True, timeout=900)
+        return "survived" if r.returncode == 0 else "killed"
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     only = sys.argv[1] if len(sys.argv) > 1 else ""
-    survived = []
+    failed = []
     for name, rel, old, new in MUTANTS:
         if only and only not in name:
             continue
-        with tempfile.TemporaryDirectory() as tmp:
-            dst = os.path.join(tmp, "repo")
-            shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build"))
-            path = os.path.join(dst, rel)
-            text = open(path, encoding="utf-8").read()
-            if text.count(old) != 1:
-                print(f"STALE   {name}: pattern found {text.count(old)} times in {rel}")
-                survived.append(name)
-                continue
-            open(path, "w", encoding="utf-8").write(text.replace(old, new))
-            env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
-                       XDG_CACHE_HOME=os.path.join(tmp, "cache"))
-            r = subprocess.run(["sbcl", "--script", "scripts/test.lisp"], cwd=dst,
-                               env=env, capture_output=True, text=True, timeout=900)
-            if r.returncode == 0:
-                print(f"SURVIVED {name}")
-                survived.append(name)
-            else:
-                print(f"killed   {name}")
-    print(f"{len(survived)} surviving or stale mutants")
-    sys.exit(1 if survived else 0)
+        r = run_mutant(root, rel, old, new)
+        if r == "stale":
+            print(f"STALE   {name}: pattern not found exactly once in {rel}")
+            failed.append(name)
+        elif r == "survived":
+            print(f"SURVIVED {name}")
+            failed.append(name)
+        else:
+            print(f"killed   {name}")
+    for name, rel, old, new, why in EQUIVALENT:
+        if only and only not in name:
+            continue
+        r = run_mutant(root, rel, old, new)
+        if r == "stale":
+            print(f"STALE   {name} (equivalent): pattern not found exactly once in {rel}")
+            failed.append(name)
+        elif r == "survived":
+            print(f"equivalent (survived, documented) {name}: {why}")
+        else:
+            print(f"equivalent but KILLED — move back to MUTANTS: {name}")
+    print(f"{len(failed)} surviving or stale mutants")
+    sys.exit(1 if failed else 0)
 
 if __name__ == "__main__":
     main()

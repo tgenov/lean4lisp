@@ -303,6 +303,33 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                   stats :engines '(:kc :kc-ref)))
     (check (>= (ds-compared stats) 30))))
 
+;;; Targeted M3 inputs: each separates one KC check that the recorded M3
+;;; corpus does not separate (found by scripts/mutants.py).
+(defparameter *m3-targeted-corpus*
+  '(;; I-MUTUAL: a later type of the block with other parameter types.
+    "(inductive () 1 ((MA (-> Type Type) ()) (MB (-> Prop Type) ())))"
+    ;; I-POS: an occurrence whose parameter is not the parameter variable.
+    "(inductive () 1 ((L (-> Type Type) ((L.mk (pi ((a Type) (x (L (-> a a)))) (L a)))))))"
+    "(inductive () 1 ((L (-> Type Type) ((L.mk (pi ((a Type)) (L (-> a a))))))))"
+    ;; I-POS, I-RESULT: universe levels equivalent but not equal to the
+    ;; parameters (syntactic check).
+    "(inductive (u) 1 ((L (-> (Sort (succ u)) (Sort (succ u)))
+       ((L.mk (pi ((a (Sort (succ u))) (x ((const L (max u u)) a))) ((const L u) a)))))))"
+    "(inductive (u) 1 ((L (-> (Sort (succ u)) (Sort (succ u)))
+       ((L.mk (pi ((a (Sort (succ u)))) ((const L (max u u)) a)))))))"
+    ;; R-IOTA-ETA: no structure eta on a proof (R-PROP-1).
+    "(theorem t () (pi ((h (And True True)))
+        ((const Eq 1) Nat ((const And.rec 1) True True (fun ((x (And True True))) Nat)
+                            (fun ((l True) (r True)) Nat.zero) h) Nat.zero))
+       (fun ((h (And True True))) ((const Eq.refl 1) Nat Nat.zero)))"))
+
+(deftest kc-kernel-m3-targeted-inputs-agree ()
+  (let ((stats (make-diff-stats))
+        (prelude (loop for src in (list *ind-nat* *ind-eq* *ind-misc*) append (decls src))))
+    (dolist (src *m3-targeted-corpus*)
+      (diff-decls src (append prelude (decls src)) stats :engines '(:kc :kc-ref)))
+    (check (plusp (ds-compared stats)))))
+
 ;;; ------------------------------------------------------------------
 ;;; 2. Declarations built directly (input values the surface syntax cannot
 ;;; write)

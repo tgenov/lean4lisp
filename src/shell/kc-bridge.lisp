@@ -26,6 +26,17 @@
 ;;;;           (HintInvalid).  A universe parameter that is not a NAME is
 ;;;;           encoded as the integer -1, which is not a name, so the kernel
 ;;;;           rejects it as malformed.  The translation never repairs input.
+;;;;   INDUCTIVE-DECL  (InductiveDecl uparams num-params types claims):
+;;;;           types -> (IndType name type ctors), ctors -> (IndCtor name
+;;;;           type), in input order; claims NIL -> (NoClaims), else
+;;;;           (Claims type-claims ctor-claims rec-claims) with one
+;;;;           (TypeClaim ...), (CtorClaim ...), (RecClaim ...) per record
+;;;;           entry and (RuleClaim ctor nfields rhs) per rule, every field
+;;;;           of the record (kernel/encoding.md §6).  A claim field of the
+;;;;           wrong CL type (not a name, list, integer, T/NIL or EXPR) is
+;;;;           encoded as -1, which equals no derived datum.
+;;;;   QUOT-DECL  (QuotDecl name uparams type kind), kind :type :ctor :lift
+;;;;           :ind -> (QType) (QCtor) (QLift) (QInd).
 ;;;; Sharing: each translated CL node is stored in an EQ table, so a node
 ;;;; that occurs at many positions gives one KC value.  KC values have no
 ;;;; identity (calculus.md §1), so sharing cannot change a result.
