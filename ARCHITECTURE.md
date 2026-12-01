@@ -236,7 +236,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 
 ### ADR-007 No infer-only mode and no caches in M1
 
-- **Status:** Accepted for M1. Revised in M2: one conversion cache was added (see the M2 update below). There is still no infer-only mode, and there is no infer or whnf cache.
+- **Status:** Accepted for M1. Revised in M2: one conversion cache was added (see the M2 update below). Revised 2026-12-01: an inference cache was added (ADR-018). There is still no infer-only mode.
 - **Context:** The reference kernel has an `inferOnly` flag that skips checks, plus infer, whnf and defeq caches. Each is a soundness hazard if it meets unchecked input or is keyed wrongly (arena tests `open-term-cache-context`, `pi-closure-context`, `closure-level-subst`).
 - **Decision:**
   - `infer-type` always checks every premise.
@@ -386,6 +386,45 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Consequences:**
   - `Init.Data.Nat.Gcd` is ACCEPTED (7630 declarations). The depth limit now bounds the nesting of terms and of sub-derivations, not the length of a reduction chain.
   - Test: `defeq-same-constant-equivalent-levels` (fails at the depth limit without the C-CONST branch). Mutant: `lazy-const-ignores-levels`.
+
+### ADR-018 Inference cache, lazy memo tables, one constant scan, GC tuning, incremental output
+
+- **Status:** Accepted (2026-12-01). [PERF] Strategy and shell only: no rule changes.
+- **Context:** After ADR-017, profiles (sb-sprof) of `Init.Data.Nat.Gcd` showed: garbage collection about 70 % of the time (SBCL default nursery of about 50 MB with a large live heap), `expr-instantiate-levels` in INFER-CONST (the same constant types were instantiated again and again), a new hash table for each substitution walk (`__bzero`, `%alloc-hash-table`), and five or six walks of each declaration to collect its constants (`%fold-expr`).
+- **Decision:**
+  1. **Inference cache.** `infer-type` stores each result in `*infer-cache*`, one EQ table for each declaration (bound by `with-checking-context`, renewed by `%stage`). The table is used only while `*level-params*` is the list it was made for.
+  2. **Lazy memo tables.** The DAG walkers (`lift`, `instantiate`, `abstract1`, `expr-instantiate-levels`, `expr-equal`) create their memo table only after `+memo-threshold+` (64) node results.
+  3. **One constant scan.** `%constant-scan` walks a term once for its constants and its literals, and keeps the last 8 results (keyed by EQ node). `expr-constants` and `expr-literal-constants` use it.
+  4. **GC tuning (shell).** The checker process sets `bytes-consed-between-gcs` to 1/8 of the dynamic space (at most 1 GiB). The executable has an 8 GiB dynamic space.
+  5. **Incremental output (shell).** `check-file` prints each verdict when it is decided (callback `on-verdict` of `check-all`). The RESULT line stays last, and the exit code (status file of the supervised child, R-RES-2) stays authoritative.
+- **Soundness argument:**
+  1. INFER-TYPE is a function of the term, the environment and Δ. The key is the EQ node; nodes are immutable, a term given to INFER-TYPE has no loose bound variable, and each fvar has a unique id and carries its type and value, so the local context is in the key (the bug class `open-term-cache-context` needs a context outside the key). Δ is checked at each use (owner test). The environment only grows during the life of a table (ENV-2: a judgment stays valid in each extension). Only a normal return is stored; a rejection or a resource condition unwinds before the store. So a hit returns a type whose premises were all checked, in this declaration, for this node (SOUNDNESS.md R-CACHE-2).
+  2. and 3. A memo entry is the value of a pure function of the node (and offset); before the table exists, the value is computed again, which is the same value.
+  4. and 5. They change when the collector runs and when lines are printed, not which verdicts are computed. A crash after some ACCEPTED lines still gives exit 3 (R-RES-2), and an ACCEPTED line is about one declaration, never about the file.
+- **Tests:** `prop-infer-cache-transparency` (types and rejections equal with the cache on and off), `infer-cache-respects-level-params`, `infer-cache-skips-failures`, `expr-memo-threshold-is-transparent`, and the existing DAG tests. Mutant: `infer-cache-ignores-level-params`.
+- **Consequences (measured, executable, same laptop):** `Init.Core` 7.6 s → 1.8 s; `Init.Data.Nat.Gcd` 19 s (UNKNOWN) → 3.9 s (ACCEPTED). Results for full `Init` are in doc/research/arena-corpus.md.
+
+### ADR-019 Reducibility hints order lazy delta
+
+- **Status:** Accepted (2026-12-01). Strategy only.
+- **Context:** The export records a hint for each definition (`abbrev`, `opaque`, `regular n`), and the reference kernel uses it in lazy delta (kernel-rules.md §4): an abbreviation unfolds first, an opaque-hint constant (and every theorem) last, else the larger height; the same-head argument comparison is tried only for a regular hint. Our lazy delta used only the computed height, so for example `outParam` and `instLENat` (abbreviations) waited behind higher regular definitions, and a same-head pair of abbreviations compared arguments before it unfolded.
+- **Decision:** `delta-class` gives 2 (definition with hint `:abbrev`), 0 (theorem, or definition with hint `:opaque`), 1 (other definitions). `delta-order` unfolds the higher class first; in class 1 the larger computed height first; else both. The same-head congruence shortcut applies only in class 1. `--no-hints` (`*use-hints*` NIL) restores the old order for comparison.
+- **Soundness argument:** `delta-info` alone still decides which constants unfold. The class only chooses which side lazy delta unfolds first, and whether it tries argument congruence before it unfolds. Each branch still returns T only through C-RED with a rule (ADR-017). A wrong hint in the input can only make the check slower or give UNKNOWN, never add or remove an equation.
+- **Tests:** `delta-order-follows-hints`, `hints-are-transparent` (verdicts equal with hints on and off), plus the verdict comparison with `--no-hints` on real modules (doc/research/arena-corpus.md). No mutant: an order change is not observable as a verdict, so any mutant is equivalent.
+
+### ADR-020 Reduction cache, two-level conversion cache, structural hash
+
+- **Status:** Accepted (2026-12-01). [PERF] Strategy only.
+- **Context:** Arena `perf/discarded-argument` exhausted 10^7 fuel: the same subterms were reduced again and again (the reference kernel caches `whnf` and `whnf_core`), the conversion cache kept one alist for each left term and the alist grew to thousands of entries (`%assoc-eq` 50 % of the time), and `expr-equal` walked long numerals that differ only at the end.
+- **Decision:**
+  1. **Reduction cache.** `whnf-core` and `whnf` store their results in `*whnf-cache*`, two EQ tables for each declaration (bound by `with-checking-context`, renewed by `%stage`, ignored under another Δ). Sorts, binders, constants, literals and fvars without a value are not stored.
+  2. **Two-level conversion cache.** The entry of a left term in `*defeq-cache*` is an alist, and an EQ hash table after 16 entries. The key and the stored values are unchanged (R-CACHE-1).
+  3. **Structural hash (invariant E-2).** Each expression node has a hash slot, computed at construction from the hashes of its children (names: SXHASH of the components). It ignores binder names, binder info and levels. `expr-equal` answers NIL at once when the hashes differ.
+- **Soundness argument:**
+  1. A stored value is a reduct of its key (key ~>* value), computed in this declaration. Reduction is a function of the term (nodes are immutable; an fvar carries its type and value), of the environment, which only grows while the table lives (ENV-2: a step in E is a step in each extension), and of the Nat trust mode, which does not change during a check. A reduct is not a judgment about Δ. Exhaustion unwinds before the store (SOUNDNESS.md R-CACHE-3).
+  2. The same map from (a, b) to a result, in another data structure.
+  3. E-2 holds by construction: two EXPR-EQUAL terms have the same node kinds, the same indices, fvar ids, constant names and literals, and recursively equal children, and the hash reads only these. `expr-equal` uses the hash only to answer NIL. A NIL from `expr-equal` can only make a rule fail, never give T. If E-2 were false, the result would be a false REJECTED or UNKNOWN, never a false ACCEPTED.
+- **Tests:** `prop-whnf-cache-transparency`, `prop-expr-hash-consistent`, the existing `prop-alpha-renaming-invariance` and DAG tests. Mutants: `whnf-cache-wrong-entry`, `expr-hash-uses-binder-name`, `cache-key-ignores-second-term` (moved to the two-level entry). Equivalent: `whnf-cache-ignores-level-params`. `--no-whnf-cache` switches the reduction cache off for comparison on real input.
 
 ## 4. Mathematical semantics versus evaluation strategy
 

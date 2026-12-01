@@ -13,6 +13,10 @@
 ;;;;   LBR       = 1 + the largest loose bound index, or 0 if the term is closed.
 ;;;;               An exact integer: no bit-width limit (SOUNDNESS.md R-K-1).
 ;;;;   HAS-FVAR  = T iff some FVAR occurs in the term.
+;;;;   HASH      = a structural hash (invariant E-2): EXPR-EQUAL terms have
+;;;;               equal hashes.  It ignores binder names, binder info and
+;;;;               levels.  EXPR-EQUAL uses it only as a quick negative test,
+;;;;               so a wrong hash can only make it answer NIL (ADR-020).
 ;;;;
 ;;;; Binder names and binder info have no logical meaning.  EXPR-EQUAL and the
 ;;;; conversion check ignore them.  Alpha-equivalence is syntactic equality.
@@ -21,30 +25,43 @@
 
 (defstruct (expr (:constructor nil) (:copier nil))
   (lbr 0 :type (integer 0) :read-only t)
-  (has-fvar nil :type boolean :read-only t))
+  (has-fvar nil :type boolean :read-only t)
+  ;; [PERF] Structural hash (invariant E-2): EXPR-EQUAL terms have equal
+  ;; hashes.  It ignores binder names, binder info and universe levels,
+  ;; exactly the data that EXPR-EQUAL ignores or may compare differently.
+  (hash 0 :type fixnum :read-only t))
+
+(declaim (inline %mix))
+(defun %mix (tag a &optional (b 0) (c 0))
+  "Combine a tag and up to three fixnum hashes into a fixnum."
+  (flet ((step1 (h x) (logand (+ (* (logand h #xFFFFFFFFFFF) 1000003) x) most-positive-fixnum)))
+    (step1 (step1 (step1 tag a) b) c)))
 
 (defstruct (bvar (:include expr) (:copier nil)
-                 (:constructor %mk-bvar (index &aux (lbr (1+ index)))))
+                 (:constructor %mk-bvar (index &aux (lbr (1+ index))
+                                                    (hash (%mix 1 (logand index most-positive-fixnum))))))
   (index 0 :type (integer 0) :read-only t))
 
 (defstruct (fvar (:include expr) (:copier nil)
-                 (:constructor %mk-fvar (id name type value &aux (has-fvar t))))
+                 (:constructor %mk-fvar (id name type value &aux (has-fvar t)
+                                                         (hash (%mix 2 (logand id most-positive-fixnum))))))
   (id 0 :type (integer 0) :read-only t)
   (name nil :read-only t)
   (type nil :type expr :read-only t)
   (value nil :type (or null expr) :read-only t))
 
-(defstruct (sort (:include expr) (:copier nil) (:constructor %mk-sort (level)))
+(defstruct (sort (:include expr) (:copier nil) (:constructor %mk-sort (level &aux (hash 3))))
   (level nil :type level :read-only t))
 
-(defstruct (const (:include expr) (:copier nil) (:constructor %mk-const (name levels)))
+(defstruct (const (:include expr) (:copier nil) (:constructor %mk-const (name levels &aux (hash (%mix 4 (name-hash name))))))
   (name nil :type name :read-only t)
   (levels nil :type list :read-only t))
 
 (defstruct (app (:include expr) (:copier nil)
                 (:constructor %mk-app (fn arg &aux (lbr (max (expr-lbr fn) (expr-lbr arg)))
                                                    (has-fvar (or (expr-has-fvar fn)
-                                                                 (expr-has-fvar arg))))))
+                                                                 (expr-has-fvar arg)))
+                                                   (hash (%mix 5 (expr-hash fn) (expr-hash arg))))))
   (fn nil :type expr :read-only t)
   (arg nil :type expr :read-only t))
 
@@ -58,13 +75,15 @@
                 (:constructor %mk-lam (name info type body
                                        &aux (lbr (max (expr-lbr type) (max 0 (1- (expr-lbr body)))))
                                             (has-fvar (or (expr-has-fvar type)
-                                                          (expr-has-fvar body)))))))
+                                                          (expr-has-fvar body)))
+                                            (hash (%mix 6 (expr-hash type) (expr-hash body)))))))
 
 (defstruct (pi (:include binder) (:copier nil)
                (:constructor %mk-pi (name info type body
                                      &aux (lbr (max (expr-lbr type) (max 0 (1- (expr-lbr body)))))
                                           (has-fvar (or (expr-has-fvar type)
-                                                        (expr-has-fvar body)))))))
+                                                        (expr-has-fvar body)))
+                                          (hash (%mix 7 (expr-hash type) (expr-hash body)))))))
 
 (defstruct (let-expr (:include expr) (:copier nil) (:conc-name let-)
                      (:constructor %mk-let (name type value body
@@ -72,7 +91,9 @@
                                                            (max 0 (1- (expr-lbr body)))))
                                                  (has-fvar (or (expr-has-fvar type)
                                                                (expr-has-fvar value)
-                                                               (expr-has-fvar body))))))
+                                                               (expr-has-fvar body)))
+                                                 (hash (%mix 8 (expr-hash type) (expr-hash value)
+                                                             (expr-hash body))))))
   (name nil :read-only t)
   (type nil :type expr :read-only t)
   (value nil :type expr :read-only t)
@@ -80,16 +101,19 @@
 
 ;;; Literals and projections are represented now so that the export reader
 ;;; can build them.  Inference on them signals UNSUPPORTED until Milestone 2/3.
-(defstruct (nat-lit (:include expr) (:copier nil) (:constructor mk-nat-lit (value)))
+(defstruct (nat-lit (:include expr) (:copier nil) (:constructor mk-nat-lit (value &aux (hash (%mix 9 (sxhash value))))))
   (value 0 :type (integer 0) :read-only t))
 
-(defstruct (str-lit (:include expr) (:copier nil) (:constructor mk-str-lit (value)))
+(defstruct (str-lit (:include expr) (:copier nil) (:constructor mk-str-lit (value &aux (hash (%mix 10 (sxhash value))))))
   (value "" :type string :read-only t))
 
 (defstruct (proj (:include expr) (:copier nil)
                  (:constructor mk-proj (struct-name index struct
                                         &aux (lbr (expr-lbr struct))
-                                             (has-fvar (expr-has-fvar struct)))))
+                                             (has-fvar (expr-has-fvar struct))
+                                             (hash (%mix 11 (name-hash struct-name)
+                                                         (logand index most-positive-fixnum)
+                                                         (expr-hash struct))))))
   (struct-name nil :type name :read-only t)
   (index 0 :type (integer 0) :read-only t)
   (struct nil :type expr :read-only t))
@@ -136,19 +160,29 @@
 ;;; depths has two entries.  The table lives for one call only.
 ;;; Test: expr-dag-walkers-are-transparent, expr-dag-memo-respects-offset.
 
+(defconstant +memo-threshold+ 64
+  "Number of node results that a walker computes before it creates its memo
+table.  [PERF] Most walks are small; for them the table costs more than the
+walk.  A walk that computes more results than this starts to memoise, so the
+DAG bound of the walkers stays (at most this many extra node results).")
+
 (defmacro %memo ((table node key) form)
   "Return the value stored for (NODE, KEY) in TABLE.  If there is none,
 evaluate FORM, store its value and return it.  TABLE is a variable that holds
-NIL until the first store; then it holds an EQ hash table from a node to an
-alist ((key . value) ...).  Use only where FORM is a pure function of NODE
-and KEY during one walk."
+NIL or a count of computed results until the count reaches +MEMO-THRESHOLD+;
+then it holds an EQ hash table from a node to an alist ((key . value) ...).
+Before the table exists, nothing is stored and FORM is always evaluated: that
+gives the same value, because FORM is a pure function of NODE and KEY during
+one walk."
   (let ((hit (gensym "HIT")) (val (gensym "VAL")))
-    `(let ((,hit (and ,table (assoc ,key (gethash ,node ,table) :test #'eql))))
+    `(let ((,hit (and (hash-table-p ,table) (assoc ,key (gethash ,node ,table) :test #'eql))))
        (if ,hit
            (cdr ,hit)
            (let ((,val ,form))
-             (unless ,table (setf ,table (make-hash-table :test 'eq)))
-             (push (cons ,key ,val) (gethash ,node ,table))
+             (cond ((hash-table-p ,table) (push (cons ,key ,val) (gethash ,node ,table)))
+                   ((< (setf ,table (1+ (or ,table 0))) +memo-threshold+))
+                   (t (setf ,table (make-hash-table :test 'eq))
+                      (push (cons ,key ,val) (gethash ,node ,table))))
              ,val)))))
 
 ;;; ------------------------------------------------------------------
@@ -283,16 +317,21 @@ Levels are compared syntactically.  Free variables are compared by identity.
 [PERF] The walk stores each pair of compound nodes that it found equal, so a
 shared pair is compared once.  It stores only true results; a false result
 ends the whole comparison."
-  (let ((memo nil))                     ; NIL, or EQ table: node a -> list of nodes b
+  (let ((memo nil))                     ; NIL, a count, or EQ table: node a -> list of nodes b
     (labels ((eqv (a b)
                (or (eq a b)
-                   (and (= (expr-lbr a) (expr-lbr b))
+                   (and (= (expr-hash a) (expr-hash b))     ; E-2: a quick negative test
+                        (= (expr-lbr a) (expr-lbr b))
                         (typecase a
                           ((or app binder let-expr proj)
-                           (or (and memo (member b (gethash a memo) :test #'eq))
+                           (or (and (hash-table-p memo) (member b (gethash a memo) :test #'eq))
                                (when (node-eqv a b)
-                                 (unless memo (setf memo (make-hash-table :test 'eq)))
-                                 (push b (gethash a memo))
+                                 ;; [PERF] The table exists only after
+                                 ;; +MEMO-THRESHOLD+ equal pairs (see %MEMO).
+                                 (cond ((hash-table-p memo) (push b (gethash a memo)))
+                                       ((< (setf memo (1+ (or memo 0))) +memo-threshold+))
+                                       (t (setf memo (make-hash-table :test 'eq))
+                                          (push b (gethash a memo))))
                                  t)))
                           (t (node-eqv a b))))))
              (node-eqv (a b)
@@ -339,10 +378,39 @@ positions is visited once, so FN must not count occurrences."
                    (proj (push (proj-struct x) stack))))))
     acc))
 
+(defvar *constant-scan-recent* (make-array 8 :initial-element nil)
+  "[PERF] The last results of %CONSTANT-SCAN, entries (E . RESULT).  One
+declaration asks for the constants of its type and value several times (the
+dependency check, axioms, extensions, height).  The result is a pure function
+of the node E, and nodes are immutable, so a stored result is the result.")
+
+(defvar *constant-scan-next* 0)
+
+(defun %constant-scan (e)
+  "One walk of E.  Return a list (CONSTANTS HAS-NAT-LIT HAS-STR-LIT):
+the names of the constants that occur in E (no duplicates), and whether a Nat
+or a string literal occurs in E."
+  (let ((hit (find e *constant-scan-recent* :key #'car :test #'eq)))
+    (if hit
+        (cdr hit)
+        (let* ((names (make-hash-table :test 'eq)) (nat nil) (str nil)
+               (result (progn
+                         (%fold-expr (lambda (s acc)
+                                       (typecase s
+                                         (const (setf (gethash (const-name s) names) t))
+                                         (nat-lit (setf nat t))
+                                         (str-lit (setf str t)))
+                                       acc)
+                                     e nil)
+                         (list (loop for n being the hash-keys of names collect n) nat str))))
+          (setf (aref *constant-scan-recent* *constant-scan-next*) (cons e result)
+                *constant-scan-next* (mod (1+ *constant-scan-next*)
+                                          (length *constant-scan-recent*)))
+          result))))
+
 (defun expr-constants (e)
   "Names of the constants that occur in E."
-  (%fold-expr (lambda (s acc) (if (const-p s) (adjoin (const-name s) acc :test #'eq) acc))
-              e '()))
+  (copy-list (first (%constant-scan e))))
 
 (defun expr-level-params (e)
   "Names of the universe parameters that occur in E."

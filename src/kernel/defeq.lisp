@@ -147,13 +147,25 @@ constructor has zero fields."
     (and (const-p ha) (const-p hb) (eq (const-name ha) (const-name hb)))))
 
 (defun %cache-get (a b)
-  "The cached result for (A, B): :EQUAL, :UNEQUAL or NIL (no entry)."
+  "The cached result for (A, B): :EQUAL, :UNEQUAL or NIL (no entry).
+The entry of A is an alist (B . result), or, after 16 entries, an EQ hash
+table from B to the result [PERF]."
   (and *defeq-cache*
-       (cdr (assoc b (gethash a *defeq-cache*) :test #'eq))))
+       (let ((entry (gethash a *defeq-cache*)))
+         (if (hash-table-p entry)
+             (values (gethash b entry))
+             (cdr (assoc b entry :test #'eq))))))
 
 (defun %cache-put (a b result)
   (when *defeq-cache*
-    (push (cons b result) (gethash a *defeq-cache*))))
+    (let ((entry (gethash a *defeq-cache*)))
+      (cond ((hash-table-p entry) (setf (gethash b entry) result))
+            ((< (length entry) 16) (push (cons b result) (gethash a *defeq-cache*)))
+            (t (let ((table (make-hash-table :test 'eq)))
+                 ;; Older entries first, so the newest one wins, as in the alist.
+                 (dolist (pair (reverse entry)) (setf (gethash (car pair) table) (cdr pair)))
+                 (setf (gethash b table) result
+                       (gethash a *defeq-cache*) table)))))))
 
 (defun defeq-p (a b)
   "T if A and B are definitionally equal (see the file header)."
@@ -238,16 +250,44 @@ one-step unfolding."
         ((and (const-p a) (const-p b) (eq (const-name b) (const-name a))
               (with-rule (conv-const) (levels-equiv-p (const-levels a) (const-levels b))))
          :equal)
-        ;; Same constant head on both sides: try congruence before unfolding.
+        ;; Same constant head on both sides, regular class: try congruence
+        ;; before unfolding (the reference kernel does this only for a
+        ;; regular hint; an abbreviation unfolds at once).
         ((and da db (app-p a) (app-p b) (same-head-const-p a b)
+              (or (not *use-hints*) (= (delta-class da) 1))
               (levels-equiv-p (const-levels (get-app-fn a)) (const-levels (get-app-fn b)))
               (app-congruence-p a b))
          :equal)
-        ((or (null db) (and da (> (constant-height da) (constant-height db))))
-         (cons (next-a) b))
-        ((or (null da) (< (constant-height da) (constant-height db)))
-         (cons a (next-b)))
-        (t (cons (next-a) (next-b)))))))
+        (t (case (delta-order da db)
+             (:a (cons (next-a) b))
+             (:b (cons a (next-b)))
+             (t (cons (next-a) (next-b)))))))))
+
+(defun delta-class (info)
+  "The unfolding class of a constant that delta may unfold [PERF]: 2 for a
+definition with the hint :ABBREV, 0 for a theorem or a definition with the
+hint :OPAQUE, 1 for every other definition (ARCHITECTURE.md ADR-019).  The
+class orders unfolding only; DELTA-INFO alone decides what can unfold."
+  (cond ((not (eq (constant-kind info) :definition)) 0)
+        ((eq (constant-hint info) :abbrev) 2)
+        ((eq (constant-hint info) :opaque) 0)
+        (t 1)))
+
+(defun delta-order (da db)
+  "Which side lazy delta unfolds: :A, :B or :BOTH.  DA or DB is NIL when that
+side cannot unfold.  The order of the reference kernel: an abbreviation
+first, an opaque-class constant last, else the larger height first, and
+both sides at equal height."
+  (cond ((null db) :a)
+        ((null da) :b)
+        (t (let ((ca (if *use-hints* (delta-class da) 1))
+                 (cb (if *use-hints* (delta-class db) 1)))
+             (cond ((> ca cb) :a)
+                   ((< ca cb) :b)
+                   ((/= ca 1) :both)
+                   ((> (constant-height da) (constant-height db)) :a)
+                   ((< (constant-height da) (constant-height db)) :b)
+                   (t :both))))))
 
 (defun structural-p (a b)
   "A and B are in whnf.  Compare their head structure."

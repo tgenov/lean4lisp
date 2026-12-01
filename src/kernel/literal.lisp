@@ -240,13 +240,8 @@ string literal, so this cannot loop."
   "The constants that the literals of E abbreviate (C-NATLIT, C-STRLIT).
 Axiom and extension tracking and the dependency check (V-4) use them as if
 they occurred in E, because the expansion contains them."
-  (let ((nat nil) (str nil))
-    (%fold-expr (lambda (s acc)
-                  (typecase s
-                    (nat-lit (setf nat t))
-                    (str-lit (setf str t)))
-                  acc)
-                e nil)
+  (destructuring-bind (consts nat str) (%constant-scan e)
+    (declare (ignore consts))
     (append (and (or nat str) (list +nat+ +nat-zero+ +nat-succ+))
             (and str (list +char+ +char-of-nat+ +list-nil+ +list-cons+ +string-of-list+)))))
 

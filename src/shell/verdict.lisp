@@ -188,18 +188,24 @@ More failed names can only give fewer ACCEPTED verdicts."
   (dolist (n (input-names item))
     (setf (gethash n failed) t)))
 
-(defun %check-items (decls env policy fuel engine)
+(defun %check-items (decls env policy fuel engine &optional on-verdict)
+  "Check DECLS in order and return their verdicts.  ON-VERDICT, if non-NIL,
+is called with each verdict as soon as it is decided (incremental output).
+It only observes a verdict; it cannot change one."
   (let ((failed (make-hash-table :test 'eq))
         (engine (if (eq engine :cl) :cl (make-kc-session engine))))
     (mapcar (lambda (d)
-              (if (pending-item-p d)
-                  (%pending-verdict d failed)
-                  (check-one env d :policy policy :failed failed :fuel fuel :engine engine)))
+              (let ((v (if (pending-item-p d)
+                           (%pending-verdict d failed)
+                           (check-one env d :policy policy :failed failed :fuel fuel
+                                            :engine engine))))
+                (when on-verdict (funcall on-verdict v))
+                v))
             decls)))
 
 (defun check-all (decls &key (env (make-empty-environment)) (policy (make-axiom-policy))
                              (fuel +default-fuel+) (engine :cl) certify
-                             (nat-extension *nat-extension*))
+                             (nat-extension *nat-extension*) on-verdict)
   "Check DECLS in order.  Return the list of verdicts and the environment.
 ENGINE is :CL, :KC (compiled KC kernel) or :KC-REF (KC kernel on the
 reference interpreter).  ENV is the CL environment; a KC engine starts from
@@ -207,10 +213,12 @@ the empty KC environment.  If CERTIFY is true, a third value is the
 certification report (CERTIFY-REPORT), and a fourth value is the number of
 declarations that the reference interpreter checked (pending items are not
 checked).  NAT-EXTENSION is the trust mode of the accelerated Nat
-operations (:VALIDATED, :ASSUME or :OFF; doc/design/literals.md §4)."
+operations (:VALIDATED, :ASSUME or :OFF; doc/design/literals.md §4).
+ON-VERDICT, if non-NIL, is called with each verdict of the engine run as soon
+as it is decided."
   (check-type nat-extension (member :validated :assume :off))
   (let* ((*nat-extension* nat-extension)
-         (verdicts (%check-items decls env policy fuel engine)))
+         (verdicts (%check-items decls env policy fuel engine on-verdict)))
     (if certify
         (values verdicts env
                 (certify-report verdicts (%check-items decls (make-empty-environment)
@@ -243,7 +251,7 @@ names are marked failed, so no dependent is accepted (V-4)."
 
 (defun check-input (read-items &key (env (make-empty-environment)) (policy (make-axiom-policy))
                                     (fuel +default-fuel+) (engine :cl) certify
-                                    (nat-extension *nat-extension*))
+                                    (nat-extension *nat-extension*) on-verdict)
   "Call READ-ITEMS, a function of no arguments that returns the items of one
 input, then check the items with CHECK-ALL.  Return the verdicts and ENV.
 If reading fails, return one verdict for the whole input and check nothing.
@@ -259,7 +267,7 @@ them as unreadable input (exit code 4)."
                      (setf *image-tainted* t)
                      (whole-input :unknown :resource (type-of c))))))
       (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify
-                       :nat-extension nat-extension))))
+                       :nat-extension nat-extension :on-verdict on-verdict))))
 
 (defun aggregate-status (verdicts)
   "One status for a whole input: REJECTED if any declaration is rejected,

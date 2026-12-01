@@ -15,7 +15,7 @@ test:
 	$(SBCL) --script scripts/test.lisp
 
 exe:
-	$(SBCL) --dynamic-space-size 4096 --script scripts/build-exe.lisp
+	$(SBCL) --dynamic-space-size 8192 --script scripts/build-exe.lisp
 
 rules: exe
 	./build/lean4lisp rules

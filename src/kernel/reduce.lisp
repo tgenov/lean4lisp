@@ -39,9 +39,38 @@
   "NIL, or the conversion cache of the current declaration (defeq.lisp).
 WITH-CHECKING-CONTEXT binds a new, empty cache for each check.")
 
+(defvar *infer-cache* nil
+  "NIL, or the inference cache of the current declaration (infer.lisp): a
+cons (LEVEL-PARAMS . TABLE).  INFER-TYPE uses TABLE only while
+*LEVEL-PARAMS* is EQ to LEVEL-PARAMS.  WITH-CHECKING-CONTEXT binds a new,
+empty cache for each check.")
+
+(defvar *whnf-cache* nil
+  "NIL, or the reduction cache of the current declaration: a list
+(LEVEL-PARAMS CORE-TABLE WHNF-TABLE) of EQ tables from a term to its
+WHNF-CORE and its WHNF.  Used only while *LEVEL-PARAMS* is LEVEL-PARAMS.")
+
+(defvar *use-whnf-cache* t
+  "When NIL, WITH-CHECKING-CONTEXT binds no reduction cache (lean4lisp check
+--no-whnf-cache, for the transparency comparison).")
+
+(defvar *use-infer-cache* t
+  "When NIL, WITH-CHECKING-CONTEXT binds no inference cache.  For the
+transparency comparison on real input (lean4lisp check --no-infer-cache).")
+
+(defvar *use-hints* t
+  "When NIL, lazy delta ignores the reducibility hints and orders by the
+computed height only (the order before ADR-019).  For the transparency
+comparison (lean4lisp check --no-hints).")
+
 (defmacro with-checking-context ((env level-params &key (fuel '+default-fuel+)) &body body)
-  `(let ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
-         (*defeq-cache* (make-hash-table :test 'eq)))
+  `(let* ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
+          (*defeq-cache* (make-hash-table :test 'eq))
+          (*infer-cache* (and *use-infer-cache*
+                              (cons *level-params* (make-hash-table :test 'eq))))
+          (*whnf-cache* (and *use-whnf-cache*
+                             (list *level-params* (make-hash-table :test 'eq)
+                                   (make-hash-table :test 'eq)))))
      ,@body))
 
 (defvar *max-depth* 20000
@@ -272,12 +301,38 @@ application is first put in whnf-core (a nested call)."
     (fvar (and (fvar-value e) (with-rule (zeta-fvar) (fvar-value e))))
     (t nil)))
 
+(defmacro %with-reduction-cache ((accessor e) &body body)
+  "Return the stored result for E in the table (ACCESSOR *WHNF-CACHE*), or
+evaluate BODY and store its value.  [PERF] (ARCHITECTURE.md ADR-020,
+SOUNDNESS.md R-CACHE-3).  The value of BODY is a reduct of E: E ~>* value by
+the rules of SPEC §5.1.  That is a fact about the term E (nodes are
+immutable, a fvar carries its type and value), about the environment, which
+only grows while the table lives (ENV-2: a reduction step in E is a step in
+each extension), and about the trust mode of the Nat operations, which does
+not change during a check.  Only a normal return is stored."
+  (let ((cache (gensym "CACHE")) (table (gensym "TABLE")) (hit (gensym "HIT"))
+        (val (gensym "VAL")))
+    `(let ((,cache *whnf-cache*))
+       (if (and ,cache (eq (first ,cache) *level-params*))
+           (let ((,table (,accessor ,cache)))
+             (multiple-value-bind (,val ,hit) (gethash ,e ,table)
+               (if ,hit
+                   ,val
+                   (setf (gethash ,e ,table) (progn ,@body)))))
+           (progn ,@body)))))
+
 (defun whnf-core (e)
   "Weak-head normal form under beta, zeta and iota (no delta at the head).
 [PERF] A loop over WHNF-CORE-STEP, so a long chain of head steps uses one
 nesting level, not one level per step (ARCHITECTURE.md ADR-017).  The steps
 and their order are those of the recursive form: each iteration applies one
 rule of SPEC §5.1 to the current term."
+  (typecase e
+    ((or sort pi lam const nat-lit str-lit bvar) e)
+    (fvar (if (fvar-value e) (%whnf-core e) e))
+    (t (%with-reduction-cache (second e) (%whnf-core e)))))
+
+(defun %whnf-core (e)
   (with-depth
     (loop
       (tick)
@@ -289,7 +344,8 @@ rule of SPEC §5.1 to the current term."
 CONSTANT-INFO.  Definitions and theorems unfold.  Axioms, opaque constants
 and inductive constants do not (SPECIFICATION.md §5.1, D-OPAQUE, Q-3).  The
 reducibility hint of a definition is not read here: a hint changes only the
-unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
+unfolding order (DELTA-ORDER, defeq.lisp), never which constants unfold
+(SPECIFICATION.md §7.3)."
   (let ((h (get-app-fn e)))
     (when (const-p h)
       (let ((info (env-lookup *env* (const-name h))))
@@ -311,7 +367,13 @@ unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
 
 (defun whnf (e)
   "Weak-head normal form under beta, zeta, delta, and the literal rules of
-literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta)."
+literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta).
+[PERF] The result is stored in the reduction cache (%WITH-REDUCTION-CACHE)."
+  (typecase e
+    ((or sort pi lam nat-lit str-lit bvar) e)
+    (t (%with-reduction-cache (third e) (%whnf e)))))
+
+(defun %whnf (e)
   (loop
     (let* ((e1 (whnf-core e))
            (r (nat-reduce e1)))

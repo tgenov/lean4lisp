@@ -144,3 +144,107 @@ names (binder names are printed, so the key is finer than alpha-equivalence)."
       (check (expr-equal (expr-instantiate-levels tree subst) (expr-instantiate-levels dag subst)))
       (check (null (set-exclusive-or (expr-constants tree) (expr-constants dag))))
       (check (<= (expr-size dag) (expr-size tree))))))
+
+;;; Inference cache transparency (ARCHITECTURE.md ADR-018, SOUNDNESS.md
+;;; R-CACHE-2): the same sequence of queries gives the same types and the
+;;; same rejections with the cache on and off.
+
+(defun %infer-outcome (e)
+  (handler-case (infer-type e)
+    (kernel-rejection () :rejected)))
+
+(deftest prop-infer-cache-transparency ()
+  ;; Precondition: the pool holds closed subterms of well-typed closed terms
+  ;; (well-typed) and ill-typed mutants (rejected).  Each query is asked
+  ;; twice, so the second one hits the cache.
+  (let ((env (fixture-env)) (hits 0))
+    (for-all (g :cases (max 1 (floor (env-int "L4L_CASES" 200) 2)))
+      (let* ((ty (gen-type g 1))
+             (pool (append (closed-subterms (parse-expr (gen-term g ty '() 3)))
+                           (list (parse-expr (gen-ill-typed g 2)))))
+             (queries (append pool pool))
+             (cached (with-checking-context (env '())
+                       (prog1 (mapcar #'%infer-outcome queries)
+                         (incf hits (hash-table-count (cdr *infer-cache*))))))
+             (uncached (with-checking-context (env '())
+                         (let ((*infer-cache* nil))
+                           (mapcar #'%infer-outcome queries)))))
+        (check (= (length cached) (length uncached)))
+        (loop for c in cached for u in uncached
+              do (check (if (eq c :rejected) (eq u :rejected) (and (expr-p u) (expr-equal c u)))
+                        "cache changed a result: ~A vs ~A"
+                        (if (expr-p c) (expr-to-string c) c) (if (expr-p u) (expr-to-string u) u)))))
+    (check (plusp hits))))
+
+(deftest infer-cache-respects-level-params ()
+  ;; A type inferred under the universe parameters (u) must not be reused
+  ;; when the same node is inferred under (): there, u is undeclared.
+  (let* ((env (fixture-env)) (u (nm "u")) (e (mk-sort (mk-param u))))
+    (with-checking-context (env (list u))
+      (check (expr-p (infer-type e)))
+      (let ((*level-params* '()))
+        (check (eq :rejected (%infer-outcome e))))
+      (check (expr-p (infer-type e))))))
+
+(deftest infer-cache-skips-failures ()
+  ;; A rejection is not stored: the same ill-typed node is rejected again.
+  (let ((env (fixture-env)))
+    (for-all (g :cases 20)
+      (let ((bad (parse-expr (gen-ill-typed g 2))))
+        (with-checking-context (env '())
+          (check (eq :rejected (%infer-outcome bad)))
+          (check (eq :rejected (%infer-outcome bad))))))))
+
+(deftest expr-memo-threshold-is-transparent ()
+  ;; A DAG tower is walked with and without the memo table (the table
+  ;; starts after +MEMO-THRESHOLD+ results).  Small and large towers give
+  ;; the same result as a tree walk, and the large one stays linear.
+  (flet ((tower (n leaf)
+           (let ((e leaf))
+             (dotimes (i n e) (setf e (mk-app (mk-app (ex "h") e) e))))))
+    (dolist (n '(2 5 40))
+      (let* ((open (tower n (mk-bvar 0)))
+             (r (instantiate1 open (ex "a0"))))
+        (check (expr-equal r (tower n (ex "a0"))))
+        (check (expr-equal (lift open 3) (tower n (mk-bvar 3))))
+        (check (expr-equal (instantiate1 (lift open 1 1) (ex "a0")) r))))))
+
+;;; Reduction cache (ADR-020, SOUNDNESS.md R-CACHE-3) and structural hash
+;;; (invariant E-2).
+
+(deftest prop-whnf-cache-transparency ()
+  ;; Precondition: the pool holds closed subterms of well-typed closed terms.
+  ;; WHNF and WHNF-CORE give EXPR-EQUAL results with the cache on and off,
+  ;; also when each query is asked twice (the second one hits).
+  (let ((env (church-env)) (hits 0))
+    (for-all (g :cases (max 1 (floor (env-int "L4L_CASES" 200) 2)))
+      (let* ((ty (gen-type g 2))
+             (pool (append (closed-subterms (parse-expr (gen-term g ty '() 4)))
+                           (list (ex "(add two two)") (ex "(add (add two two) two)"))))
+             (queries (append pool pool))
+             (cached (with-checking-context (env '())
+                       (prog1 (mapcar (lambda (e) (list (whnf e) (whnf-core e))) queries)
+                         (incf hits (hash-table-count (third *whnf-cache*))))))
+             (uncached (with-checking-context (env '())
+                         (let ((*whnf-cache* nil))
+                           (mapcar (lambda (e) (list (whnf e) (whnf-core e))) queries)))))
+        (loop for c in cached for u in uncached
+              do (check (and (expr-equal (first c) (first u)) (expr-equal (second c) (second u)))
+                        "cache changed a reduct: ~A vs ~A"
+                        (expr-to-string (first c)) (expr-to-string (first u))))))
+    (check (plusp hits))))
+
+(deftest prop-expr-hash-consistent ()
+  ;; E-2: EXPR-EQUAL terms have equal hashes: a term, its alpha-renamed copy
+  ;; and its maximally shared copy.
+  (for-all (g :cases 100)
+    (let* ((form (gen-term g (gen-type g 2) '() 4))
+           (e (parse-expr form))
+           (r (parse-expr (rename-vars form)))
+           (d (hash-cons e)))
+      (check (expr-equal e r))
+      (check (= (lean4lisp.kernel::expr-hash e) (lean4lisp.kernel::expr-hash r)))
+      (check (= (lean4lisp.kernel::expr-hash e) (lean4lisp.kernel::expr-hash d)))
+      (dolist (s (all-subterms e))
+        (check (= (lean4lisp.kernel::expr-hash s)
+                  (lean4lisp.kernel::expr-hash (hash-cons s))))))))

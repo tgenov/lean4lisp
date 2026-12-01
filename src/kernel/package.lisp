@@ -58,7 +58,7 @@
    #:*fuel* #:with-fuel #:+default-fuel+
    #:whnf-core #:whnf #:defeq-p #:infer-type #:check-expr #:ensure-sort
    #:with-checking-context #:*level-params* #:*env* #:ensure-defeq #:ensure-pi
-   #:*level-split-limit* #:*fvar-counter* #:*max-depth* #:*defeq-cache*
+   #:*level-split-limit* #:*fvar-counter* #:*max-depth* #:*defeq-cache* #:*infer-cache* #:*use-infer-cache* #:*use-hints* #:*whnf-cache* #:*use-whnf-cache*
    ;; declarations
    #:decl #:decl-p #:make-axiom-decl #:make-definition-decl #:make-theorem-decl
    #:make-opaque-decl
