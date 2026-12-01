@@ -82,16 +82,32 @@
 
 (defun %axioms-of (env exprs self)
   "Transitive axiom dependencies: the axioms of every constant in EXPRS,
-plus SELF if SELF is non-NIL."
+plus SELF if SELF is non-NIL.  The constants that a literal abbreviates
+count as constants of EXPRS (EXPR-DEPENDENCIES, literal.lisp)."
   (let ((acc (if self (list self) '())))
     (dolist (e exprs)
-      (dolist (c (expr-constants e))
+      (dolist (c (expr-dependencies e))
         (let ((info (env-lookup env c)))
           (unless info
             (invariant "axiom tracking: constant ~A not in environment" (name-to-string c)))
           (dolist (a (constant-axioms info))
             (pushnew a acc :test #'eq)))))
     (cl:sort acc #'string< :key #'name-to-string)))
+
+(defun %extensions-of (env exprs used)
+  "Transitive extension IDs (SPECIFICATION.md §9.5): USED (the IDs that this
+check recorded) plus the extension IDs of every constant in EXPRS.  Exactly
+as for axioms: a constant whose check assumed an extension passes the
+assumption to every constant that uses it."
+  (let ((acc (copy-list used)))
+    (dolist (e exprs)
+      (dolist (c (expr-dependencies e))
+        (let ((info (env-lookup env c)))
+          (unless info
+            (invariant "extension tracking: constant ~A not in environment" (name-to-string c)))
+          (dolist (x (constant-extensions info))
+            (pushnew x acc :test #'string=)))))
+    (cl:sort acc #'string<)))
 
 (defun %height-of (env value)
   (1+ (reduce #'max (mapcar (lambda (c) (let ((i (env-lookup env c)))
@@ -123,7 +139,8 @@ ENV is not modified."
       (malformed "bad reducibility hint ~S" (decl-hint decl)))
     (when (and (decl-hint decl) (not (eq kind :definition)))
       (malformed "only a definition can carry a reducibility hint"))
-    (with-checking-context (env us :fuel fuel)
+    (let ((*extensions-used* '()))
+     (with-checking-context (env us :fuel fuel)
       (ecase kind
         (:axiom
          (with-rule (decl-axiom) (ensure-sort (infer-type type))))
@@ -141,11 +158,23 @@ ENV is not modified."
          (with-rule (decl-opaque)
            (ensure-sort (infer-type type))
            (check-expr value type)))))
-    (%make-constant-info name kind us type value
-                         (if (eq kind :definition) (%height-of env value) 0)
-                         (decl-hint decl)
-                         (%axioms-of env (if value (list type value) (list type))
-                                     (and (eq kind :axiom) name)))))
+     (flet ((info (extra)
+              (%make-constant-info name kind us type value
+                                   (if (eq kind :definition) (%height-of env value) 0)
+                                   (decl-hint decl)
+                                   (%axioms-of env (if value (list type value) (list type))
+                                               (and (eq kind :axiom) name))
+                                   extra
+                                   (%extensions-of env (if value (list type value) (list type))
+                                                   *extensions-used*))))
+       ;; NATOP-VALID (literal.lisp): a definition of one of the validatable
+       ;; Nat operations is validated now, by its defining equations.  The
+       ;; result is kernel data, never input.
+       (let ((plain (info nil)))
+         (if (and (eq kind :definition) (not (eq *nat-extension* :off))
+                  (natop-validate env plain :fuel fuel))
+             (info :natop-validated)
+             plain))))))
 
 (defun add-declaration (env decl &key (fuel +default-fuel+))
   "Check DECL and add it to ENV.  Return the new CONSTANT-INFO."

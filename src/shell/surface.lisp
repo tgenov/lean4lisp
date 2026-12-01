@@ -16,6 +16,8 @@
 ;;;;   (let x A v b)           let binding
 ;;;;   (proj S i e)            projection of field i (from 0) of structure S
 ;;;;   (f a b ...)             application
+;;;;   N                       a Nat literal (a non-negative integer)
+;;;;   "s"                     a string literal
 ;;;;   #bvar N                 written (bvar N): a raw de Bruijn index (for
 ;;;;                           malformed-input tests only)
 ;;;; Levels:  N | u | (succ L) | (max L L ...) | (imax L L) | (+ L N)
@@ -99,6 +101,8 @@
                                         (cons (symbol-name (first b)) scope))
                             (parse-expr body (cons (symbol-name (first b)) scope)))))))
     (cond
+      ((and (integerp x) (>= x 0)) (mk-nat-lit x))
+      ((stringp x) (mk-str-lit x))
       ((%sym= x "Prop") (mk-sort (level-zero)))
       ((%sym= x "Type") (mk-sort (level-of-nat 1)))
       ((and (symbolp x) x)

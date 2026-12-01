@@ -159,8 +159,10 @@ structure-like I.{ls} ps and not a proposition, return its eta expansion.
   "R-PROJ.  Return the reduct of the projection E, or NIL."
   (with-rule (proj-reduce)
     (let ((c (whnf (proj-struct e))))
-      (when (or (nat-lit-p c) (str-lit-p c))
-        (unsupported "a projection of a literal is not supported yet (literals)"))
+      ;; C-STRLIT: a string literal is its expansion (literal.lisp).
+      (when (str-lit-p c)
+        (let ((x (str-lit-expand c)))
+          (when x (setf c (whnf x)))))
       (let* ((h (get-app-fn c))
              (info (and (const-p h) (env-lookup *env* (const-name h)))))
         (when (and info (eq (constant-kind info) :constructor))
@@ -208,8 +210,13 @@ reduct, or NIL if no iota step applies."
         (when (> (length args) mi)
           (with-rule (iota)
             (let ((major (whnf (nth mi args))))
-              (when (or (nat-lit-p major) (str-lit-p major))
-                (unsupported "iota on a literal major premise is not supported yet (literals)"))
+              ;; C-NATLIT, C-STRLIT: a literal major premise is its
+              ;; expansion (literal.lisp).  NIL (no shape) leaves it stuck.
+              (cond ((nat-lit-p major)
+                     (setf major (or (nat-lit-expand major) major)))
+                    ((str-lit-p major)
+                     (let ((x (str-lit-expand major)))
+                       (when x (setf major (whnf x))))))
               (when (recursor-val-k rv)
                 (setf major (%k-major rv major)))
               (unless (constructor-app-p major)
@@ -289,10 +296,14 @@ unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
              (get-app-args e)))))
 
 (defun whnf (e)
-  "Weak-head normal form under beta, zeta and delta."
+  "Weak-head normal form under beta, zeta, delta, and the literal rules of
+literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta)."
   (loop
     (let* ((e1 (whnf-core e))
-           (info (delta-info e1)))
-      (if info
-          (setf e (unfold e1 info))
-          (return e1)))))
+           (r (nat-reduce e1)))
+      (if r
+          (setf e r)
+          (let ((info (delta-info e1)))
+            (if info
+                (setf e (unfold e1 info))
+                (return e1)))))))

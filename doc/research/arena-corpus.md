@@ -254,6 +254,8 @@ make exe && python3 -I scripts/run-arena.py --corpus corpus/arena --timeout 60 -
 | M3 stage 3: T-PROJ, R-PROJ, C-PROJ, C-ETA-STRUCT, C-UNIT, R-IOTA-ETA | 0 | 96 | 76 | 0 | 62 | 0 | 0 |
 | M3 stage 4: quotients (Q-INIT, R-QUOT) | 0 | 102 | 77 | 0 | 55 | 0 | 0 |
 | V-6: a safe declaration that uses an unsafe or partial constant is rejected | 0 | 102 | 79 | 0 | 53 | 0 | 0 |
+| M2-LIT, `--nat-extension validated` (default) | 0 | 118 | 86 | 0 | 25 | 0 | 5 |
+| M2-LIT, `--nat-extension assume` | 0 | 119 | 87 | 0 | 25 | 0 | 3 |
 
 Notes on stage 1:
 
@@ -282,6 +284,15 @@ Notes after V-6:
 - `140_falseFromUnsafe` and `141_falseFromPartial` are correct rejects.
 - Remaining declines (53): Nat or String literals 39 (M2-LIT), nested inductives 4 (`bugs/nested-*`, `rec-rule-proof-irrel-nested`; all `bad/`), fuel exhaustion 5 (performance of lazy delta on the Courant–Leroy tests `church-numerals`, `discarded-argument`, `discarded-argument-match`, `refute-cheap-last`, `shared-subterm`), and 5 whose first non-dependency decline is one of these.
 - I-EXPORT conversion path: on the `good/` corpus, 220 claimed recursor types and rules are not syntactically equal to the generated ones. In every case the difference is a type annotation (`outParam` and similar) in a parameter type, which the reference kernel removes (SPECIFICATION.md §7.7, Divergences). The claims type-check and convert.
+
+Notes on M2-LIT (literals; doc/design/literals.md, doc/research/literals-v4.36.md):
+
+- Commands: the default checker (mode `validated`), and `--checker './build/lean4lisp check --format ndjson --nat-extension assume -'`. The executable is now built with a 4 GiB heap (`make exe`).
+- No literal decline remains. The 39 literal declines of V-6 are now accepts or rejects, except where a later step declines (below).
+- `assume` declines (25) and timeouts (3): nested inductives 4 (`bugs/nested-*`, `rec-rule-proof-irrel-nested`) plus 6 whose first decline is a nested inductive in their prelude (`init-prelude`, `grind-ring-5`, `ite-taken-branch(-bad)`, `loop-unfolded-once(-bad)`), and perf tests with fuel or depth exhaustion (18) or a timeout (`fueled-chain`, `grind-field-kernel-cancel`, `proj-lazy-struct`).
+- `validated` differs from `assume` on `bugs/nat-log2-not-native` (accept in both), `bugs/nat-shift-huge` (declined: `Nat.shiftRight` is not validated and unfolds on 2^64), `bugs/str-lit-utf8-bad` (timeout: refuting it computes UTF-8 encodings through `Nat.div` and `Nat.mod`, which unfold), and more perf timeouts. That is the expected cost of never trusting an unvalidated operation.
+- On the v4.36 preludes of the corpus (`init-prelude`, `perf/short-circuit-and`, `perf/gf3-matrix-product`, `bugs/nat-shift-huge`), NATOP-VALID validates add, sub, mul, pow, shiftLeft, beq and ble; div, mod, gcd, land, lor, xor and shiftRight stay unvalidated.
+- `perf/app-lam` crashed with a fatal heap exhaustion in GC under the old 1 GiB heap (exit 1, a wrong reject; SOUNDNESS.md R-RES-2). With 4 GiB it is UNKNOWN (fuel).
 
 ## Our checker before the NDJSON reader (historical)
 

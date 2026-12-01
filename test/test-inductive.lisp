@@ -523,10 +523,11 @@ result of FN, called with the plist of the claim's fields."
                                               ((const Eq.refl 1) Nat four))"))))
     (ind-rejects env "(theorem bad () ((const Eq 1) Nat (double two) two) ((const Eq.refl 1) Nat two))"
                  "type mismatch")
-    ;; whnf reduces the recursor application to a constructor application.
+    ;; whnf reduces the recursor application to a constructor application,
+    ;; and the succ folding of C-NATLIT turns the numeral into a literal.
     (with-checking-context (env '())
       (let ((w (whnf (ex "(double two)"))))
-        (check (and (app-p w) (eq (const-name (get-app-fn w)) (nm "Nat.succ"))))))
+        (check (and (nat-lit-p w) (= (nat-lit-value w) 4)))))
     ;; No reduction on a variable major premise (not K-like).
     (with-checking-context (env '())
       (let* ((x (fresh-local (nm "x") (ex "Nat")))
@@ -585,12 +586,16 @@ result of FN, called with the plist of the claim's fields."
     (with-checking-context (env '())
       (check (not (recursor-val-k (constant-extra (env-lookup env (nm "Acc.rec")))))))))
 
-(deftest iota-literal-major-is-unknown ()
-  ;; A literal major premise needs the Nat extension (milestone M2-LIT).
+(deftest iota-literal-major ()
+  ;; SPEC §5.1 R-IOTA with C-NATLIT: a literal major premise is expanded one
+  ;; step (since M2-LIT; before, the verdict was UNKNOWN).
   (let ((env (iota-env)))
     (with-checking-context (env '())
-      (check-signals unsupported-construct
-                     (whnf (mk-app (ex "double") (mk-nat-lit 2)))))))
+      (let ((w (whnf (mk-app (ex "double") (mk-nat-lit 2)))))
+        (check (and (nat-lit-p w) (= (nat-lit-value w) 4)))))
+    (check (eq :accepted (verdict-status
+                          (ind-verdict env "(theorem t () ((const Eq 1) Nat (double 21) 42)
+                                              ((const Eq.refl 1) Nat 42))"))))))
 
 (deftest decl-theorems-unfold ()
   ;; Q-3 (SPECIFICATION.md §10), revisited in M3: theorems unfold.  Iota on

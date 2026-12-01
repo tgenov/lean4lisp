@@ -16,9 +16,11 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `infer-fvar` | SPEC §4.3 T-VAR | (x : A) ∈ Γ   ⟹   Γ ⊢ x : A | `src/kernel/infer.lisp` `RULE/INFER-FVAR` |
 | `infer-lam` | SPEC §4.5 T-LAM | Γ ⊢ A : Sort u,   Γ, x:A ⊢ b : B   ⟹   Γ ⊢ (λx:A. b) : (Πx:A. B) | `src/kernel/infer.lisp` `RULE/INFER-LAM` |
 | `infer-let` | SPEC §4.7 T-LET | Γ ⊢ A : Sort u,  Γ ⊢ v : A',  Γ ⊢ A ≡ A',  Γ, x:A:=v ⊢ b : B   ⟹   Γ ⊢ (let x:A := v; b) : B[v/x] | `src/kernel/infer.lisp` `RULE/INFER-LET` |
+| `infer-nat-lit` | SPEC §4.8 T-NATLIT | NAT-SHAPE(E)   ⟹   Γ ⊢ natLit n : Nat | `src/kernel/infer.lisp` `RULE/INFER-NAT-LIT` |
 | `infer-pi` | SPEC §4.4 T-PI | Γ ⊢ A : Sort u,   Γ, x:A ⊢ B : Sort v   ⟹   Γ ⊢ (Πx:A. B) : Sort (imax u v) | `src/kernel/infer.lisp` `RULE/INFER-PI` |
 | `infer-proj` | SPEC §4.9 T-PROJ | Γ ⊢ e : S.{ls} ps,  S structure-like,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs) | `src/kernel/infer.lisp` `RULE/INFER-PROJ` |
 | `infer-sort` | SPEC §4.1 T-SORT | params(u) ⊆ Δ   ⟹   Γ ⊢ Sort u : Sort (succ u) | `src/kernel/infer.lisp` `RULE/INFER-SORT` |
+| `infer-str-lit` | SPEC §4.8 T-STRLIT | STR-SHAPE(E)   ⟹   Γ ⊢ strLit s : String | `src/kernel/infer.lisp` `RULE/INFER-STR-LIT` |
 
 ## Reduction rules
 
@@ -29,6 +31,8 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `iota` | SPEC §5.1 R-IOTA | I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra   if whnf(m) = c ps' bs, c a ctor of I, \|bs\| = nfields(c) | `src/kernel/reduce.lisp` |
 | `iota-eta` | SPEC §5.1 R-IOTA-ETA | I.rec … m …: m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)   if I is structure-like, whnf(type(m)) = I.{ls} ps, I.{ls} ps is not a proposition, m is not a constructor application | `src/kernel/reduce.lisp` |
 | `iota-k` | SPEC §5.1 R-IOTA-K | K-like I.rec: m ~> c.{ls'} ps'   if whnf(type(m)) = I.{ls'} ps' is  and  type(c.{ls'} ps') ≡ type(m) | `src/kernel/reduce.lisp` |
+| `nat-succ-fold` | SPEC §6.1 C-NATLIT | Nat.succ a  ~>  natLit (n+1)   if whnf(a) = natLit n or whnf(a) = Nat.zero (n = 0)   (NAT-SHAPE; the inverse of C-NATLIT) | `src/kernel/literal.lisp` |
+| `natop-reduce` | SPEC §5.3 R-NATOP | Nat.op a b  ~>  natLit (op(m, n))  (or Bool.true / Bool.false)   if whnf(a), whnf(b) are literals m, n,  Nat.op one of the 14 operations,  type(Nat.op) = Nat → Nat → Nat (or → Bool),  NAT-SHAPE (and BOOL-SHAPE),  the size guard holds,  and Nat.op is validated (NATOP-VALID) or the mode is `assume` (then ext:Nat.op is recorded) | `src/kernel/literal.lisp` |
 | `proj-reduce` | SPEC §5.1 R-PROJ | proj S i e  ~>  bᵢ   if whnf(e) = c ps b₀ … bₙ₋₁ with c the constructor of S | `src/kernel/reduce.lisp` |
 | `quot-reduce` | SPEC §5.1 R-QUOT | Quot.lift α r β f h (Quot.mk α' r' a) extra ~> f a extra;   Quot.ind α r β h (Quot.mk α' r' a) extra ~> h a extra | `src/kernel/reduce.lisp` |
 | `zeta` | SPEC §5.1 R-ZETA | let x:A := v; b  ~>  b[v/x] | `src/kernel/reduce.lisp` |
@@ -49,11 +53,14 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `conv-refl` | SPEC §6 C-REFL | e ≡ e   (alpha-equivalent terms) | `src/kernel/defeq.lisp` |
 | `conv-sort` | SPEC §6 C-SORT | u == v  ⟹  Sort u ≡ Sort v | `src/kernel/defeq.lisp` |
 | `conv-unit` | SPEC §6 C-UNIT | whnf(type(s)) = S.{ls} ps, S structure-like with a constructor of zero fields,  type(s) ≡ type(t)  ⟹  s ≡ t | `src/kernel/defeq.lisp` |
+| `nat-lit-expand` | SPEC §6.1 C-NATLIT | natLit 0 ≡ Nat.zero;   natLit (n+1) ≡ Nat.succ (natLit n)   (NAT-SHAPE) | `src/kernel/literal.lisp` |
+| `str-lit-expand` | SPEC §6.1 C-STRLIT | strLit s ≡ String.ofList (List.cons.{0} Char (Char.ofNat (natLit c₁)) (… (List.nil.{0} Char)))   c₁ … cₖ the code points of s   (STR-SHAPE) | `src/kernel/literal.lisp` |
 
 ## Declaration rules
 
 | Rule | Spec | Judgment | Implementation |
 |---|---|---|---|
+| `bool-shape` | SPEC §4.8 BOOL-SHAPE | Bool is a checked inductive type, alone in its block, Bool : Sort 1, no universe parameters, no parameters, no indices, constructors exactly Bool.false : Bool and Bool.true : Bool, in this order | `src/kernel/literal.lisp` |
 | `decl-axiom` | SPEC §7 D-AXIOM | us; · ⊢ T : Sort u   ⟹   E ⊢ (axiom c.{us} : T) ok | `src/kernel/decl.lisp` |
 | `decl-closed` | SPEC §7 D-CLOSED | T and v have no loose bound variables and no free variables | `src/kernel/decl.lisp` |
 | `decl-definition` | SPEC §7 D-DEF | us; · ⊢ T : Sort u,  us; · ⊢ v : T   ⟹   E ⊢ (def c.{us} : T := v) ok | `src/kernel/decl.lisp` |
@@ -74,5 +81,8 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `ind-result` | SPEC §7.7 I-RESULT | R = I_k.{us} ps idx  (syntactic),  no I_j occurs in idx | `src/kernel/inductive.lisp` |
 | `ind-type` | SPEC §7.7 I-TYPE | us; · ⊢ T_j : Sort s,  T_j ~>* Π (ps : P) (is : X_j), Sort ℓ_j,  \|ps\| = p | `src/kernel/inductive.lisp` |
 | `ind-univ` | SPEC §7.7 I-UNIV | Fᵢ : Sort sᵢ  ⟹  sᵢ ≤ ℓ  or  ℓ == 0 | `src/kernel/inductive.lisp` |
+| `nat-shape` | SPEC §4.8 NAT-SHAPE | Nat is a checked inductive type, alone in its block, Nat : Sort 1, no universe parameters, no parameters, no indices, constructors exactly Nat.zero : Nat and Nat.succ : Nat → Nat, in this order | `src/kernel/literal.lisp` |
+| `natop-valid` | SPEC §7.3 NATOP-VALID | x, y : Nat fresh;  every defining equation of Nat.op holds by the core rules with every acceleration off;  the operations that the equations use are validated   ⟹   Nat.op is validated | `src/kernel/literal.lisp` |
 | `quot-init` | SPEC §7.6 Q-INIT | Eq, Eq.refl have their fixed shape;  name and kind agree;  T = the fixed type of the kind;  us; · ⊢ T : Sort s | `src/kernel/quot.lisp` |
+| `str-shape` | SPEC §4.8 STR-SHAPE | NAT-SHAPE,  Char : Sort 1,  Char.ofNat : Nat → Char,  List.nil.{u} : Π (α : Sort (u+1)), List.{u} α,  List.cons.{u} : Π (α : Sort (u+1)), α → List.{u} α → List.{u} α,  String.ofList : List.{0} Char → String | `src/kernel/literal.lisp` |
 

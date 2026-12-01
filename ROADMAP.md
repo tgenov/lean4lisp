@@ -10,7 +10,7 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 |---|---|
 | M0 Specification and architecture | Done (2026-11-30). Documents are kept up to date as work proceeds. |
 | M1 Minimal dependent type theory | Done (2026-11-30). |
-| M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (recorded only), conversion cache, DAG-aware walkers. To do: literals, mdata, dependent generator. |
+| M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (recorded only), conversion cache, DAG-aware walkers, Nat and String literals with validated or reported acceleration (M2-LIT, `src/kernel/literal.lisp`). To do: mdata, dependent generator. |
 | M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Open: nested inductives (stage 5, UNKNOWN until then). |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
 | M5 Hardening | Not started. |
@@ -57,8 +57,8 @@ Deliverables:
 1. **Proof irrelevance.** (Done.) Conversion rule C-PROOF-IRREL, with type inference in `defeq-p` on checked terms only. This flips the test `decl-theorems-do-not-unfold`, which records the M1 behaviour.
 2. **Opaque declarations.** (Done.) A type with no equation. Decide whether theorems unfold (Q-3), with reference-kernel evidence.
 3. **mdata** stripping (in the reader) and `letE.nondep` ignored.
-4. **Nat literal extension**, enabled only after shape validation of `Nat`, `Nat.zero`, `Nat.succ`, `Bool` and the operations (`add sub mul div mod gcd beq ble land lor xor shiftLeft shiftRight pow log2`). Size guards.
-5. **String literal extension**, using the v4.36.0 representation. Verify it against the prelude source.
+4. **Nat literal extension.** (Done, M2-LIT.) NAT-SHAPE and BOOL-SHAPE; R-NATOP for the 14 operations that v4.36.0 computes (`add sub mul div mod gcd beq ble land lor xor shiftLeft shiftRight pow`; not `log2`, doc/research/literals-v4.36.md). NATOP-VALID validates add, sub, mul, pow, shiftLeft, beq and ble by their defining equations; the others accelerate only in mode `assume`, and are reported as `ext:Nat.<op>`. Size guards. CLI `--nat-extension validated|assume|off`.
+5. **String literal extension.** (Done, M2-LIT.) The v4.36.0 representation: `String.ofList` of `Char.ofNat` over the code points; STR-SHAPE.
 6. **Dependent term generator** for property tests: Pi types, universe-polymorphic constants.
 7. **Defeq and infer caches** (defeq cache done; no infer cache), only if profiling shows they are needed, each with a cache-transparency property test (ADR-007).
 8. **Generated traceability.** `TRACEABILITY.md` generated from the rule registry; a CI check that it is current.
@@ -67,8 +67,8 @@ Exit criteria:
 
 - New unit tests for each rule, accept and reject, with spec tags.
 - A property test: cached and uncached verdicts agree on 10^4 generated cases.
-- A property test: a literal and its unary expansion are convertible for random n < 1000.
-- An adversarial test: a forged `Nat.add` (wrong type or body) disables the extension, and literal terms give UNKNOWN, not ACCEPTED.
+- A property test: a literal and its unary expansion are convertible for random n < 1000. (Done: `literal-nat-conversion-property`.)
+- An adversarial test: a forged `Nat.add` (wrong type or body) disables the extension, and literal terms give UNKNOWN, not ACCEPTED. (Done: `r-lit-1-fake-nat-add-is-not-trusted`, `r-lit-6-natop-needs-exact-type`. The forged operation unfolds, so a false claim is REJECTED.)
 
 Risks:
 

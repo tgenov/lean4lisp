@@ -127,7 +127,7 @@ generated recursors and every name in the claims."
 (defun inductive-decl-constants (d)
   "Names of the constants that the expressions of D (input and claims) use."
   (let ((acc '()))
-    (flet ((add (e) (when (expr-p e) (dolist (c (expr-constants e)) (pushnew c acc :test #'eq)))))
+    (flet ((add (e) (when (expr-p e) (dolist (c (expr-dependencies e)) (pushnew c acc :test #'eq)))))
       (dolist (ty (inductive-decl-types d))
         (add (ind-type-spec-type ty))
         (dolist (c (ind-type-spec-ctors ty)) (add (ind-ctor-spec-type c))))
@@ -658,13 +658,26 @@ recursors.  All claimed recursors must agree."
 (defun %block-axioms (env exprs block-names)
   (let ((acc '()))
     (dolist (e exprs)
-      (dolist (c (expr-constants e))
+      (dolist (c (expr-dependencies e))
         (unless (member c block-names :test #'eq)
           (let ((info (env-lookup env c)))
             (unless info
               (invariant "axiom tracking: constant ~A not in environment" (%nm c)))
             (dolist (a (constant-axioms info)) (pushnew a acc :test #'eq))))))
     (cl:sort acc #'string< :key #'name-to-string)))
+
+(defun %block-extensions (env exprs block-names used)
+  "The extension IDs of the block: USED plus those of the constants that its
+types use (as %BLOCK-AXIOMS)."
+  (let ((acc (copy-list used)))
+    (dolist (e exprs)
+      (dolist (c (expr-dependencies e))
+        (unless (member c block-names :test #'eq)
+          (let ((info (env-lookup env c)))
+            (unless info
+              (invariant "extension tracking: constant ~A not in environment" (%nm c)))
+            (dolist (x (constant-extensions info)) (pushnew x acc :test #'string=))))))
+    (cl:sort acc #'string<)))
 
 (defun %stage (ext infos)
   "Add INFOS to the staging extension EXT and start a new conversion cache:
@@ -709,7 +722,8 @@ ENV is not modified."
            ;; The staged copies of the types carry no axioms.  The final
            ;; constants get the axioms of the block, computed after the
            ;; checks have established that every constant used exists.
-           (axioms '()))
+           (axioms '())
+           (*extensions-used* '()))
       (with-checking-context (ext us :fuel fuel)
         ;; I-TYPE, I-MUTUAL.
         (%check-types w)
@@ -773,7 +787,16 @@ ENV is not modified."
               (%self-check-recursors gens)
               ;; I-EXPORT.
               (when claims (%compare-claims w claims gens k))
-              (append type-infos ctor-infos rec-infos))))))))
+              ;; Extension IDs (SPECIFICATION.md §9.5): known only now, after
+              ;; every check of the block.  Every constant of the block gets
+              ;; the same set, as for axioms.
+              (let ((exts (%block-extensions env (loop for s in specs
+                                                       collect (ind-type-spec-type s)
+                                                       append (mapcar #'ind-ctor-spec-type
+                                                                      (ind-type-spec-ctors s)))
+                                             names *extensions-used*)))
+                (mapcar (lambda (i) (%constant-with-extensions i exts))
+                        (append type-infos ctor-infos rec-infos))))))))))
 
 (defun add-inductive (env decl &key (fuel +default-fuel+))
   "Check DECL and add all its constants to ENV.  Return the first new

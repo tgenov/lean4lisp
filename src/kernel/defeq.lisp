@@ -194,7 +194,16 @@ constructor has zero fields."
 
 (defun lazy-delta-p (a b)
   "A and B are in whnf-core.  Unfold definitions lazily, largest height first.
-Unfolding order affects only performance, never the answer's soundness."
+Unfolding order affects only performance, never the answer's soundness.
+Before each delta step, R-NATOP and the succ folding of C-NATLIT
+(NAT-REDUCE, literal.lisp) are tried on both sides, as in the reference
+kernel; otherwise delta would unfold Nat.add on two literals."
+  (let ((ra (nat-reduce a)) (rb (nat-reduce b)))
+    (if (or ra rb)
+        (with-rule (conv-reduce) (defeq-p (or ra a) (or rb b)))
+        (lazy-delta-step a b))))
+
+(defun lazy-delta-step (a b)
   (let ((da (delta-info a)) (db (delta-info b)))
     (cond
       ((and (null da) (null db)) (structural-p a b))
@@ -227,8 +236,9 @@ Unfolding order affects only performance, never the answer's soundness."
     ((and (app-p a) (app-p b) (app-congruence-p a b)) t)
     ((and (lam-p a) (not (lam-p b))) (eta-p a b))
     ((and (lam-p b) (not (lam-p a))) (eta-p b a))
+    ;; C-NATLIT, C-STRLIT (literal.lisp).
     ((or (nat-lit-p a) (nat-lit-p b) (str-lit-p a) (str-lit-p b))
-     (unsupported "conversion on literals is not implemented"))
+     (literal-defeq-p a b))
     ((eta-struct-p a b) t)
     ((eta-struct-p b a) t)
     ((unit-like-p a b) t)

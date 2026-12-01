@@ -24,7 +24,7 @@
 
 (defstruct (constant-info (:constructor %make-constant-info
                               (name kind level-params type value height hint axioms
-                               &optional extra))
+                               &optional extra extensions))
                           (:conc-name constant-) (:copier nil))
   (name nil :type name :read-only t)
   (kind nil :type (member :axiom :definition :theorem :opaque
@@ -38,8 +38,14 @@
   (axioms nil :type list :read-only t)           ; transitive axiom dependencies
   ;; Derived data of an inductive, constructor, recursor or quotient constant
   ;; (an INDUCTIVE-VAL, CONSTRUCTOR-VAL, RECURSOR-VAL or a QUOT kind keyword).
-  ;; The kernel computes it; it never comes from the input.
-  (extra nil :read-only t))
+  ;; The kernel computes it; it never comes from the input.  For a
+  ;; definition, :NATOP-VALIDATED records NATOP-VALID (literal.lisp).
+  (extra nil :read-only t)
+  ;; Transitive extension IDs (strings, for example "ext:Nat.div"): the
+  ;; assumed extensions that the check of this constant, or of a constant it
+  ;; uses, needed (SPECIFICATION.md §9.5).  Not NAMEs, so an extension ID can
+  ;; never be confused with an axiom of the same spelling.
+  (extensions nil :type list :read-only t))
 
 ;;; Derived data (SPECIFICATION.md §7.7).  inductive.lisp builds these values
 ;;; only from checked declarations.  reduce.lisp and infer.lisp read them.
@@ -116,6 +122,13 @@ R-PROP-1)."
   "Position of the major premise in the arguments of a recursor."
   (+ (recursor-val-num-params rv) (recursor-val-num-motives rv)
      (recursor-val-num-minors rv) (recursor-val-num-indices rv)))
+
+(defun %constant-with-extensions (info extensions)
+  "A copy of INFO whose extension IDs are EXTENSIONS (inductive.lisp)."
+  (%make-constant-info (constant-name info) (constant-kind info) (constant-level-params info)
+                       (constant-type info) (constant-value info) (constant-height info)
+                       (constant-hint info) (constant-axioms info) (constant-extra info)
+                       extensions))
 
 (defmethod print-object ((c constant-info) stream)
   (print-unreadable-object (c stream :type t)
