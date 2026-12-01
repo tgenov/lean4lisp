@@ -89,11 +89,18 @@ def run_one(test, checker, timeout):
             code = proc.returncode
             status = status_of(code)
         except subprocess.TimeoutExpired:
+            # macOS gives EPERM for killpg when the group holds a zombie;
+            # then kill what can be killed and stop waiting after 10 s.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            out, err = proc.communicate()
+            except (ProcessLookupError, PermissionError):
+                subprocess.run(["pkill", "-KILL", "-g", str(proc.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                out, err = proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = b"", b""
             code, status = None, "timeout"
     wall = time.monotonic() - start
     return {"test": test["name"], "category": test["category"],

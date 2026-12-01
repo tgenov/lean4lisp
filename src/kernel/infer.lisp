@@ -194,9 +194,30 @@
 
 (defun infer-type (e)
   "Infer the type of E, checking every premise.  E must have no loose bound
-variables."
-  (tick)
-  (with-depth (%infer-type e)))
+variables.
+
+Inference cache [PERF] (ARCHITECTURE.md ADR-018, SOUNDNESS.md R-CACHE-2).
+The type of E is stored in *INFER-CACHE* under the key E, by EQ identity.
+  * Key.  Nodes are immutable, so EQ nodes are the same term.  E has no
+    loose bound variables (else %INFER-TYPE signals MALFORMED-INPUT), and
+    each FVAR has a unique id and carries its own type and value, so the
+    local context is part of the term (the arena bug class
+    open-term-cache-context needs a context that is not in the key).  The
+    universe parameters are checked against *LEVEL-PARAMS*, so the table is
+    used only while *LEVEL-PARAMS* is the list it was made for.  The
+    environment only grows during the life of a table (ENV-2), and a
+    judgment in E stays valid in every extension of E.
+  * Only a normal return is stored.  A rejection, or fuel or depth
+    exhaustion, unwinds before the store.  So a hit returns a type for which
+    every premise was checked, in this declaration, for this same term."
+  (let ((cache *infer-cache*))
+    (if (and cache (eq (car cache) *level-params*))
+        (multiple-value-bind (type hit) (gethash e (cdr cache))
+          (if hit
+              (progn (tick) type)       ; a hit costs one unit of fuel
+              (setf (gethash e (cdr cache))
+                    (progn (tick) (with-depth (%infer-type e))))))
+        (progn (tick) (with-depth (%infer-type e))))))
 
 (defun %infer-type (e)
   (etypecase e

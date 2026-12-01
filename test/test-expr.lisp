@@ -126,3 +126,34 @@ DAG has n+1."
   (let ((s (ex "(f a0)")))
     (check (not (expr-equal (mk-app s s) (mk-app (ex "(f a0)") (ex "(f b0)")))))
     (check (expr-equal (mk-app s s) (mk-app (ex "(f a0)") (ex "(f a0)"))))))
+
+(defun %memo-pad (leaf n)
+  "A chain of N distinct application nodes over LEAF.  Walked first, it
+makes a walker create its memo table (+MEMO-THRESHOLD+, ADR-018)."
+  (let ((e leaf))
+    (dotimes (i n e) (setf e (mk-app (mk-app (ex "h") e) leaf)))))
+
+(deftest expr-dag-memo-respects-offset-with-table ()
+  ;; The cases of EXPR-DAG-MEMO-RESPECTS-OFFSET, after a padding that is
+  ;; walked first, so the memo table exists when the shared node is reached.
+  (let* ((s (mk-app (mk-bvar 0) (mk-bvar 1)))
+         (e (mk-app s (mk-lam (nm "y") (ex "A") s)))
+         (padded (mk-app (%memo-pad (mk-bvar 0) 80) e)))
+    (check (expr-equal (app-arg (instantiate1 padded (ex "a0")))
+                       (mk-app (mk-app (ex "a0") (mk-bvar 0))
+                               (mk-lam (nm "y") (ex "A") (mk-app (mk-bvar 0) (ex "a0"))))))
+    (check (expr-equal (app-arg (lift padded 1))
+                       (mk-app (mk-app (mk-bvar 1) (mk-bvar 2))
+                               (mk-lam (nm "y") (ex "A") (mk-app (mk-bvar 0) (mk-bvar 2)))))))
+  (let* ((x (fresh-local (nm "x") (ex "A")))
+         (s (mk-app x x))
+         (e (mk-app s (mk-lam (nm "y") (ex "A") s)))
+         (padded (mk-app (%memo-pad x 80) e)))
+    (check (expr-equal (app-arg (abstract1 padded x))
+                       (mk-app (mk-app (mk-bvar 0) (mk-bvar 0))
+                               (mk-lam (nm "y") (ex "A") (mk-app (mk-bvar 1) (mk-bvar 1)))))))
+  (let ((s (ex "(f a0)")))
+    (check (not (expr-equal (mk-app (mk-app (%memo-pad (ex "a0") 80) s) s)
+                            (mk-app (mk-app (%memo-pad (ex "a0") 80) (ex "(f a0)")) (ex "(f b0)")))))
+    (check (expr-equal (mk-app (mk-app (%memo-pad (ex "a0") 80) s) s)
+                       (mk-app (mk-app (%memo-pad (ex "a0") 80) (ex "(f a0)")) (ex "(f a0)"))))))

@@ -236,7 +236,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 
 ### ADR-007 No infer-only mode and no caches in M1
 
-- **Status:** Accepted for M1. Revised in M2: one conversion cache was added (see the M2 update below). There is still no infer-only mode, and there is no infer or whnf cache.
+- **Status:** Accepted for M1. Revised in M2: one conversion cache was added (see the M2 update below). Revised 2026-12-01: an inference cache was added (ADR-018). There is still no infer-only mode.
 - **Context:** The reference kernel has an `inferOnly` flag that skips checks, plus infer, whnf and defeq caches. Each is a soundness hazard if it meets unchecked input or is keyed wrongly (arena tests `open-term-cache-context`, `pi-closure-context`, `closure-level-subst`).
 - **Decision:**
   - `infer-type` always checks every premise.
@@ -253,7 +253,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Context:** Lean's conversion is undecidable (the Abel–Coquand counterexample) [MATH]. Deep terms can exhaust the Lisp stack. In SBCL, control stack exhaustion is sometimes fatal rather than a catchable condition. We observed this in development.
 - **Decision:**
   - **Fuel.** Every `whnf-core`, `defeq-p`, `infer-type` and unfold step decrements `*fuel*` (default 10^7 per declaration). Exhaustion signals RESOURCE-EXHAUSTED, which gives UNKNOWN. Fuel never produces "not equal".
-  - **Depth limit.** `*max-depth*` (20000) bounds the nesting of `infer-type`, `whnf-core` and `defeq-p`.
+  - **Depth limit.** `*max-depth*` (kernel default 20000; the shell sets stack size / 4096, ADR-021) bounds the nesting of `infer-type`, `whnf`, `whnf-core` and `defeq-p`.
   - **Level split limit.** `*level-split-limit*` (16).
   - **Large stack.** The shell runs checking in a thread with a 1 GiB control stack. It sets SBCL's `thread_control_stack_size` runtime variable, an internal interface; if that fails it falls back to the current thread.
   - **Iteration.** Traversals that do not need recursion, such as `%fold-expr`, are iterative.
@@ -371,6 +371,80 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
   - Today `define-memo` has exactly the meaning and the fuel cost of `define` on all three paths.
   - Measured need (2026-12-01, M3 in KC): without the strategies, arena `perf/shared-subterm` exhausted the 1 GiB heap in `instantiate-at`, and `perf/repeated-subproblem` took 37 s (CL kernel: 0.1 s).
   - Earlier measurement (M1+M2 only): none. The KC kernel walks terms as trees, but no arena input that the M1+M2 fragment decides is large enough to show it: the KC kernel time on all 234 arena files equals the CL kernel time. `perf/shared-subterm` uses inductive types, so every engine declines it. Implement this ADR when M3 makes such inputs decidable.
+
+### ADR-017 Conversion strategy for real modules: iterative loops and the reference order
+
+- **Status:** Accepted (2026-12-01). Strategy only: no rule is added, removed or changed.
+- **Context:** `Init.Data.Nat.Gcd` declined 7 declarations at the depth limit (`*max-depth*`), first `Nat.gcd._unary.eq_def`, and full `Init` did not finish (arena-corpus.md). Two causes:
+  1. A defect of `lazy-delta-step`: for two occurrences of one definition with no arguments and with levels that are equivalent but not syntactically equal (`PSigma.casesOn.{1,1,1}` against `PSigma.casesOn.{max 1 1,…}`), the congruence branch called `app-congruence-p`, which called `defeq-p` on the same pair again. The recursion ended only at the depth limit. A larger limit cannot fix this.
+  2. `whnf-core` and lazy delta were recursive in each step. Each beta, iota or delta step added one nesting level, so a long chain of steps reached the depth limit although the terms were small.
+- **Decision:**
+  - `lazy-delta-step` has a C-CONST branch: the same constant, no arguments, equivalent levels. The congruence branch applies only to two applications (as in the reference kernel, which requires `is_app` on both sides).
+  - `whnf-core` is a loop over `whnf-core-step`. One iteration applies one head rule (beta, zeta, zeta-fvar, iota, quot, proj). Only the reduction of the head of an application, and the reductions inside iota, proj and quot (major premise), are nested calls.
+  - Lazy delta is a loop, as in the reference kernel (`lazy_delta_reduction`). One iteration tries the Nat rules, then one `lazy-delta-step`. The step returns `:equal` (a rule applies), `:stuck` (neither side unfolds; continue with `structural-p`) or the next pair, where each side is the side or the whnf-core of its one-step unfolding. After each step the loop tries C-REFL and the conversion cache on the new pair.
+- **Soundness argument:** each iteration replaces a side by a reduct (R-DELTA followed by whnf-core steps), so A₀ ~>* A and B₀ ~>* B hold for the current pair at every iteration. The loop returns T only when a rule (C-CONST, C-APP, C-REFL, a cached T, or `structural-p`) shows A ≡ B, and then A₀ ≡ B₀ follows by C-RED. This is the same derivation that the recursive form built, with fewer intermediate `defeq-p` calls. The loop stops proof irrelevance from running again at each intermediate pair; that changes only cost and completeness. A cached NIL can still only give NIL (R-CACHE-1).
+- **Consequences:**
+  - `Init.Data.Nat.Gcd` is ACCEPTED (7630 declarations). The depth limit now bounds the nesting of terms and of sub-derivations, not the length of a reduction chain.
+  - Test: `defeq-same-constant-equivalent-levels` (fails at the depth limit without the C-CONST branch). Mutant: `lazy-const-ignores-levels`.
+
+### ADR-018 Inference cache, lazy memo tables, one constant scan, GC tuning, incremental output
+
+- **Status:** Accepted (2026-12-01). [PERF] Strategy and shell only: no rule changes.
+- **Context:** After ADR-017, profiles (sb-sprof) of `Init.Data.Nat.Gcd` showed: garbage collection about 70 % of the time (SBCL default nursery of about 50 MB with a large live heap), `expr-instantiate-levels` in INFER-CONST (the same constant types were instantiated again and again), a new hash table for each substitution walk (`__bzero`, `%alloc-hash-table`), and five or six walks of each declaration to collect its constants (`%fold-expr`).
+- **Decision:**
+  1. **Inference cache.** `infer-type` stores each result in `*infer-cache*`, one EQ table for each declaration (bound by `with-checking-context`, renewed by `%stage`). The table is used only while `*level-params*` is the list it was made for.
+  2. **Lazy memo tables.** The DAG walkers (`lift`, `instantiate`, `abstract1`, `expr-instantiate-levels`, `expr-equal`) create their memo table only after `+memo-threshold+` (64) node results.
+  3. **One constant scan.** `%constant-scan` walks a term once for its constants and its literals, and keeps the last 8 results (keyed by EQ node). `expr-constants` and `expr-literal-constants` use it.
+  4. **GC tuning (shell).** The checker process sets `bytes-consed-between-gcs` to 1/8 of the dynamic space (at most 1 GiB). The executable has an 8 GiB dynamic space.
+  5. **Incremental output (shell).** `check-file` prints each verdict when it is decided (callback `on-verdict` of `check-all`). The RESULT line stays last, and the exit code (status file of the supervised child, R-RES-2) stays authoritative.
+- **Soundness argument:**
+  1. INFER-TYPE is a function of the term, the environment and Δ. The key is the EQ node; nodes are immutable, a term given to INFER-TYPE has no loose bound variable, and each fvar has a unique id and carries its type and value, so the local context is in the key (the bug class `open-term-cache-context` needs a context outside the key). Δ is checked at each use (owner test). The environment only grows during the life of a table (ENV-2: a judgment stays valid in each extension). Only a normal return is stored; a rejection or a resource condition unwinds before the store. So a hit returns a type whose premises were all checked, in this declaration, for this node (SOUNDNESS.md R-CACHE-2).
+  2. and 3. A memo entry is the value of a pure function of the node (and offset); before the table exists, the value is computed again, which is the same value.
+  4. and 5. They change when the collector runs and when lines are printed, not which verdicts are computed. A crash after some ACCEPTED lines still gives exit 3 (R-RES-2), and an ACCEPTED line is about one declaration, never about the file.
+- **Tests:** `prop-infer-cache-transparency` (types and rejections equal with the cache on and off), `infer-cache-respects-level-params`, `infer-cache-skips-failures`, `expr-memo-threshold-is-transparent`, and the existing DAG tests. Mutant: `infer-cache-ignores-level-params`.
+- **Consequences (measured, executable, same laptop):** `Init.Core` 7.6 s → 1.8 s; `Init.Data.Nat.Gcd` 19 s (UNKNOWN) → 3.9 s (ACCEPTED). Results for full `Init` are in doc/research/arena-corpus.md.
+
+### ADR-019 Reducibility hints order lazy delta
+
+- **Status:** Accepted (2026-12-01). Strategy only.
+- **Context:** The export records a hint for each definition (`abbrev`, `opaque`, `regular n`), and the reference kernel uses it in lazy delta (kernel-rules.md §4): an abbreviation unfolds first, an opaque-hint constant (and every theorem) last, else the larger height; the same-head argument comparison is tried only for a regular hint. Our lazy delta used only the computed height, so for example `outParam` and `instLENat` (abbreviations) waited behind higher regular definitions, and a same-head pair of abbreviations compared arguments before it unfolded.
+- **Decision:** `delta-class` gives 2 (definition with hint `:abbrev`), 0 (theorem, or definition with hint `:opaque`), 1 (other definitions). `delta-order` unfolds the higher class first; in class 1 the larger computed height first; else both. The same-head congruence shortcut applies only in class 1. `--no-hints` (`*use-hints*` NIL) restores the old order for comparison.
+- **Soundness argument:** `delta-info` alone still decides which constants unfold. The class only chooses which side lazy delta unfolds first, and whether it tries argument congruence before it unfolds. Each branch still returns T only through C-RED with a rule (ADR-017). A wrong hint in the input can only make the check slower or give UNKNOWN, never add or remove an equation.
+- **Measured trade-off:** with the hints, `perf/proj-lazy-struct` is decided at once (`Prod.fst` is an abbreviation: unfold, then project). `perf/proj-applied-struct` becomes slow (about 7 s with `--no-hints`, timeout at 120 s with hints): like the reference kernel, which needs 19 s there, the abbreviation is unfolded before the arguments are compared, and the structure is evaluated. Both orders are sound; we follow the reference order.
+- **Tests:** `delta-order-follows-hints`, `hints-are-transparent` (verdicts equal with hints on and off), plus the verdict comparison with `--no-hints` on real modules (doc/research/arena-corpus.md). No mutant: an order change is not observable as a verdict, so any mutant is equivalent.
+
+### ADR-020 Reduction cache, two-level conversion cache, structural hash
+
+- **Status:** Accepted (2026-12-01). [PERF] Strategy only.
+- **Context:** Arena `perf/discarded-argument` exhausted 10^7 fuel: the same subterms were reduced again and again (the reference kernel caches `whnf` and `whnf_core`), the conversion cache kept one alist for each left term and the alist grew to thousands of entries (`%assoc-eq` 50 % of the time), and `expr-equal` walked long numerals that differ only at the end.
+- **Decision:**
+  1. **Reduction cache.** `whnf-core` and `whnf` store their results in `*whnf-cache*`, two EQ tables for each declaration (bound by `with-checking-context`, renewed by `%stage`, ignored under another Δ). Sorts, binders, constants, literals and fvars without a value are not stored. When the live heap passes half of the heap budget of the declaration (ADR-021), both tables are emptied before the next store (they keep every reduced term alive; `Init` in mode `validated` exhausted the heap without this). A fixed cap of 200000 entries was tried first and rejected: it made `perf/discarded-argument` exhaust its fuel (2.4 s without the cap).
+  2. **Two-level conversion cache.** The entry of a left term in `*defeq-cache*` is an alist, and an EQ hash table after 16 entries. The key and the stored values are unchanged (R-CACHE-1).
+  3. **Structural hash (invariant E-2).** Each expression node has a hash slot, computed at construction from the hashes of its children (names: SXHASH of the components). It ignores binder names, binder info and levels. `expr-equal` answers NIL at once when the hashes differ.
+- **Soundness argument:**
+  1. A stored value is a reduct of its key (key ~>* value), computed in this declaration. Reduction is a function of the term (nodes are immutable; an fvar carries its type and value), of the environment, which only grows while the table lives (ENV-2: a step in E is a step in each extension), and of the Nat trust mode, which does not change during a check. A reduct is not a judgment about Δ. Exhaustion unwinds before the store (SOUNDNESS.md R-CACHE-3).
+  2. The same map from (a, b) to a result, in another data structure.
+  3. E-2 holds by construction: two EXPR-EQUAL terms have the same node kinds, the same indices, fvar ids, constant names and literals, and recursively equal children, and the hash reads only these. `expr-equal` uses the hash only to answer NIL. A NIL from `expr-equal` can only make a rule fail, never give T. If E-2 were false, the result would be a false REJECTED or UNKNOWN, never a false ACCEPTED.
+- **Fuel:** a hit in any of the three caches costs one unit of fuel, so fuel still bounds the work of a declaration (ADR-008). Without this, a declaration that exhausts its fuel did much more work first (mode `validated` on `Init`: several minutes for each fuel decline).
+- **Tests:** `prop-whnf-cache-transparency`, `prop-expr-hash-consistent`, the existing `prop-alpha-renaming-invariance` and DAG tests. Mutants: `whnf-cache-wrong-entry`, `expr-hash-uses-binder-name`, `cache-key-ignores-second-term` (moved to the two-level entry). Equivalent: `whnf-cache-ignores-level-params`. `--no-whnf-cache` switches the reduction cache off for comparison on real input.
+
+### ADR-021 Resource limits sized to the machine: depth from the stack, a heap guard, no dynamic bindings per level
+
+- **Status:** Accepted (2026-12-01). Resource control only (ADR-008).
+- **Context:** With `*max-depth*` 20000 the deep arena tests (`perf/gf3-matrix-product`, `bugs/nat-shift-huge`) stopped at the depth limit. A larger limit crashed in SBCL's binding stack (1 MiB for each thread), because `with-depth` and `with-rule` bound `*depth*` and `*current-rules*` with LET at each level. Measured on gf3: about 600 bytes of control stack for each depth level. A deep evaluation can also fill the heap; a heap exhaustion inside the collector is fatal (R-RES-2: exit 3, "error" for the arena).
+- **Decision:**
+  - `with-depth` and `with-rule` set and restore their variable with UNWIND-PROTECT (no binding stack). `whnf` now counts as one depth level, like `whnf-core`.
+  - The shell sets `*max-depth*` in the checking thread to the stack size / 4096 bytes (262144 for the 1 GiB stack), never below the kernel default 20000.
+  - Heap budget (`*heap-limit*` = (growth cap)): when a check starts, its ceiling is min(cap, live heap + growth). A hook after each garbage collection sets a flag when the heap in use is above the ceiling; the next fuel tick runs a full collection and signals RESOURCE-EXHAUSTED only if the live heap is still above the ceiling. Above half of the growth budget, the reduction cache is emptied (ADR-020). The shell sets growth = 1/4 and cap = 1/2 of the dynamic space (the copying collector needs free space). Cost: arena `perf/app-lam` needs more than 2 GiB of live heap; it was ACCEPTED without the budget (74 s) and is now UNKNOWN (heap limit). With 3/8 and 5/8 it still declined and `perf/gf3-matrix-product` crashed in the collector again. A first version checked the heap every 4096 ticks with a full collection at 75 % and then 40 % of the heap; the collection itself exhausted the heap on `perf/gf3-matrix-product`, so the check now starts from the growth of one declaration.
+- **Soundness argument:** the value of each variable inside and after the form is the same as with LET (single checking thread; every exit runs the cleanup). The limits only move a verdict to UNKNOWN (ADR-008). Exhaustion unwinds before every cache store (R-CACHE-1..3).
+- **Tests:** `depth-and-rule-stack-restored-after-unwind`, `heap-limit-gives-resource-exhausted`, the existing `verdict-deep-term-is-unknown`. Mutants: `depth-not-restored`, `depth-limit-off-by-many`.
+
+### ADR-022 No literal folding of open terms: tried and rejected
+
+- **Status:** Rejected (2026-12-01). Recorded so that it is not tried again without new evidence.
+- **Context:** Arena `perf/let-fold` checks `let d := bits n 0; (rfl : d + 0 = Nat.add d 0)`. The body is checked with `d` as a local whose value is `bits n 0`. `nat-reduce` reaches the value of `d` (zeta-fvar inside `whnf-nat-value`) and evaluates it (2^n steps) before delta can unfold `HAdd.hAdd`. The task description says that the reference kernel folds only terms without free variables.
+- **Experiment:** (1) `nat-reduce` returned NIL for every term with a free variable; (2) only lazy delta skipped the fold on such terms. Both made `perf/let-fold` ACCEPTED in 0.04 s. Both made `Init` decline declarations that were ACCEPTED before (`Char.ofOrdinal_ordinal._proof_1_5` in mode `assume`: structural `Nat.sub` and `Nat.pow` on numerals near 10^4 exhausted the fuel, because the open terms were no longer folded).
+- **Decision:** keep folding open terms. `Init` outranks one perf test. A future attempt needs a cheaper unfolding path for open numerals first (for example, binary representations or a fold that stops at let-bound locals only).
 
 ## 4. Mathematical semantics versus evaluation strategy
 

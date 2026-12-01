@@ -10,10 +10,17 @@
 
 (in-package #:lean4lisp.kernel)
 
-(defstruct (name (:constructor %make-name (prefix component))
+(defstruct (name (:constructor %make-name
+                    (prefix component
+                     &aux (hash (logand (+ (* 31 (if prefix (name-hash prefix) 17))
+                                           (sxhash component))
+                                        most-positive-fixnum))))
                  (:copier nil) (:predicate name-p))
   (prefix nil :read-only t)              ; NAME or NIL (for anonymous)
-  (component nil :read-only t))          ; STRING, (INTEGER 0), or NIL
+  (component nil :read-only t)           ; STRING, (INTEGER 0), or NIL
+  ;; [PERF] A hash of the components (SXHASH of strings and integers, so it
+  ;; does not depend on addresses).  Only EXPR-HASH (expr.lisp) uses it.
+  (hash 0 :type fixnum :read-only t))
 
 (defmethod print-object ((n name) stream)
   (if *print-readably*

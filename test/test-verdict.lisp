@@ -34,7 +34,10 @@
 (deftest verdict-deep-term-is-unknown ()
   ;; R-RES-1: a very deep term hits the kernel depth limit and gives
   ;; UNKNOWN [resource] before the Lisp control stack can overflow.
+  ;; The test runs in the large-stack thread, where the shell raised
+  ;; *MAX-DEPTH* (ADR-021); bind the kernel default so the term is deeper.
   (let ((*image-tainted* nil)
+        (*max-depth* 20000)
         (deep (let ((e (ex "a0")))
                 (dotimes (i 200000 e) (setf e (mk-app (ex "(fun ((x A)) x)") e))))))
     (let ((v (check-one (fixture-env) (make-definition-decl (nm "deep") '() (ex "A") deep))))

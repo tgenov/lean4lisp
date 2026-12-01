@@ -39,31 +39,129 @@
   "NIL, or the conversion cache of the current declaration (defeq.lisp).
 WITH-CHECKING-CONTEXT binds a new, empty cache for each check.")
 
+(defvar *infer-cache* nil
+  "NIL, or the inference cache of the current declaration (infer.lisp): a
+cons (LEVEL-PARAMS . TABLE).  INFER-TYPE uses TABLE only while
+*LEVEL-PARAMS* is EQ to LEVEL-PARAMS.  WITH-CHECKING-CONTEXT binds a new,
+empty cache for each check.")
+
+(defvar *whnf-cache* nil
+  "NIL, or the reduction cache of the current declaration: a list
+(LEVEL-PARAMS CORE-TABLE WHNF-TABLE) of EQ tables from a term to its
+WHNF-CORE and its WHNF.  Used only while *LEVEL-PARAMS* is LEVEL-PARAMS.")
+
+(defvar *use-whnf-cache* t
+  "When NIL, WITH-CHECKING-CONTEXT binds no reduction cache (lean4lisp check
+--no-whnf-cache, for the transparency comparison).")
+
+(defvar *use-infer-cache* t
+  "When NIL, WITH-CHECKING-CONTEXT binds no inference cache.  For the
+transparency comparison on real input (lean4lisp check --no-infer-cache).")
+
+(defvar *use-hints* t
+  "When NIL, lazy delta ignores the reducibility hints and orders by the
+computed height only (the order before ADR-019).  For the transparency
+comparison (lean4lisp check --no-hints).")
+
 (defmacro with-checking-context ((env level-params &key (fuel '+default-fuel+)) &body body)
-  `(let ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
-         (*defeq-cache* (make-hash-table :test 'eq)))
+  `(let* ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
+          (*defeq-cache* (make-hash-table :test 'eq))
+          (*infer-cache* (and *use-infer-cache*
+                              (cons *level-params* (make-hash-table :test 'eq))))
+          (*whnf-cache* (and *use-whnf-cache*
+                             (list *level-params* (make-hash-table :test 'eq)
+                                   (make-hash-table :test 'eq)))))
+     (%start-heap-budget)
      ,@body))
 
 (defvar *max-depth* 20000
-  "Maximum nesting of INFER-TYPE, WHNF-CORE and DEFEQ-P calls.  Exceeding it
+  "Maximum nesting of INFER-TYPE, WHNF, WHNF-CORE and DEFEQ-P calls.  The shell
+raises it to the size of the checking thread's stack (ADR-021).  Exceeding it
 signals RESOURCE-EXHAUSTED (verdict UNKNOWN) before the Lisp control stack
 can overflow (SOUNDNESS.md R-RES-1).")
 
 (defvar *depth* 0)
 
 (defmacro with-depth (&body body)
-  "Run BODY one nesting level deeper; signal RESOURCE-EXHAUSTED at the limit."
-  `(let ((*depth* (1+ *depth*)))
-     (when (> *depth* *max-depth*)
-       (error 'resource-exhausted :rule (first *current-rules*)
-                                  :message "recursion depth limit reached"))
-     ,@body))
+  "Run BODY one nesting level deeper; signal RESOURCE-EXHAUSTED at the limit.
+[PERF] *DEPTH* is incremented and restored with UNWIND-PROTECT, not bound
+with LET, so deep checks do not exhaust SBCL's binding stack (ADR-021)."
+  (let ((saved (gensym "SAVED")))
+    `(let ((,saved *depth*))
+       (when (>= ,saved *max-depth*)
+         (error 'resource-exhausted :rule (first *current-rules*)
+                                    :message "recursion depth limit reached"))
+       (setf *depth* (1+ ,saved))
+       (unwind-protect (progn ,@body)
+         (setf *depth* ,saved)))))
+
+(defvar *heap-limit* nil
+  "NIL, or a list (GROWTH CAP) of byte counts.  A declaration may raise the
+live heap by GROWTH over its value at the start of the check, and never above
+CAP.  The shell installs NOTE-HEAP-AFTER-GC as a hook that runs after each
+garbage collection; when the live heap is above the ceiling, the hook sets
+*HEAP-EXCEEDED*, and the next fuel tick signals RESOURCE-EXHAUSTED (UNKNOWN)
+before a fatal heap exhaustion (SOUNDNESS.md R-RES-2, ADR-021).  The kernel
+default is NIL (no limit).")
+
+(defvar *heap-live* nil "The dynamic space in use after the last collection.")
+(defvar *heap-ceiling* nil "The heap ceiling of the current declaration.")
+(defvar *heap-exceeded* nil
+  "Set by NOTE-HEAP-AFTER-GC.  TICK clears it when it signals.")
+(defvar *heap-soft-ceiling* nil
+  "Half of the growth budget of the current declaration: above it, the
+reduction cache is emptied (%WITH-REDUCTION-CACHE).")
+(defvar *heap-pressure* nil "Set by NOTE-HEAP-AFTER-GC above the soft ceiling.")
+
+(defun note-heap-after-gc ()
+  "For SB-EXT:*AFTER-GC-HOOKS* (it may run in another thread, so it reads and
+sets only global values): record the live heap and compare it with the
+ceiling."
+  (let ((used (sb-kernel:dynamic-usage)))
+    (setf *heap-live* used)
+    (when (and *heap-soft-ceiling* (> used *heap-soft-ceiling*))
+      (setf *heap-pressure* t))
+    (when (and *heap-ceiling* (> used *heap-ceiling*))
+      (setf *heap-exceeded* t))))
+
+(defun %start-heap-budget ()
+  "Called when a check starts (WITH-CHECKING-CONTEXT)."
+  (when *heap-limit*
+    (destructuring-bind (growth cap) *heap-limit*
+      (setf *heap-exceeded* nil
+            *heap-pressure* nil
+            *heap-ceiling* (min cap (+ (or *heap-live* 0) growth))
+            *heap-soft-ceiling* (min cap (+ (or *heap-live* 0) (floor growth 2)))))))
+
+(defun %confirm-heap-exceeded ()
+  "The after-GC hook found the heap above the ceiling, but a young
+collection leaves garbage in the older generations.  Collect everything; if
+the live heap is still above the ceiling, signal RESOURCE-EXHAUSTED.  The
+ceiling is well below the heap size, so the full collection has room."
+  (sb-ext:gc :full t)
+  (let ((used (sb-kernel:dynamic-usage)))
+    (setf *heap-live* used)
+    (when (and *heap-ceiling* (> used *heap-ceiling*))
+      (error 'resource-exhausted :rule (first *current-rules*)
+                                 :message "heap limit reached"))
+    ;; The live heap is now measured exactly: move the ceilings up to it, so
+    ;; that garbage in the older generations does not cause a full
+    ;; collection after every young one.  The cap still bounds them.
+    (when *heap-limit*
+      (destructuring-bind (growth cap) *heap-limit*
+        (setf *heap-ceiling* (max *heap-ceiling* (min cap (+ used growth)))
+              *heap-soft-ceiling* (max (or *heap-soft-ceiling* 0)
+                                       (min cap (+ used (floor growth 2)))))))))
 
 (declaim (inline tick))
 (defun tick ()
-  (when (<= (decf *fuel*) 0)
-    (error 'resource-exhausted :rule (first *current-rules*)
-                               :message "reduction fuel exhausted")))
+  (let ((f (decf *fuel*)))
+    (when (<= f 0)
+      (error 'resource-exhausted :rule (first *current-rules*)
+                                 :message "reduction fuel exhausted"))
+    (when *heap-exceeded*
+      (setf *heap-exceeded* nil)
+      (%confirm-heap-exceeded))))
 
 (defrule-doc beta :kind :reduction
   :judgment "(λx:A. b) a  ~>  b[a/x]" :spec "SPEC §5.1 R-BETA")
@@ -247,42 +345,96 @@ reduct, or NIL if no iota step applies."
                                    (nthcdr p margs)
                                    (nthcdr (1+ mi) args)))))))))))))
 
-(defun whnf-core (e)
-  "Weak-head normal form under beta, zeta and iota (no delta at the head)."
-  (tick)
-  (with-depth
-   (typecase e
+(defun whnf-core-step (e)
+  "One head step of WHNF-CORE: the reduct of E by beta, zeta, zeta-fvar,
+iota, quot or proj at the head, or NIL if E is in whnf-core.  The head of an
+application is first put in whnf-core (a nested call)."
+  (typecase e
     (app (let* ((fn (get-app-fn e))
                 (f (whnf-core fn)))
-           (if (lam-p f)
-               ;; Beta: substitute as many arguments as there are lambdas.
-               (with-rule (beta)
-                 (let ((args (get-app-args e)) (body f) (used '()))
-                   (loop while (and (lam-p body) args)
-                         do (push (pop args) used)
-                            (setf body (binder-body body)))
-                   (whnf-core (apply #'mk-app* (instantiate body used) args))))
-               (if (not (eq f fn))
-                   ;; The head reduced (let, local, projection): continue
-                   ;; with the new head.
-                   (whnf-core (apply #'mk-app* f (get-app-args e)))
-                   (let ((r (and (const-p f) (or (iota-reduce e) (quot-reduce e)))))
-                     (if r (whnf-core r) e))))))
-    (proj (let ((r (proj-reduce e)))
-            (if r (whnf-core r) e)))
-    (let-expr (with-rule (zeta)
-                (whnf-core (instantiate1 (let-body e) (let-value e)))))
-    (fvar (if (fvar-value e)
-              (with-rule (zeta-fvar) (whnf-core (fvar-value e)))
-              e))
-    (t e))))
+           (cond
+             ((lam-p f)
+              ;; Beta: substitute as many arguments as there are lambdas.
+              (with-rule (beta)
+                (let ((args (get-app-args e)) (body f) (used '()))
+                  (loop while (and (lam-p body) args)
+                        do (push (pop args) used)
+                           (setf body (binder-body body)))
+                  (apply #'mk-app* (instantiate body used) args))))
+             ;; The head reduced (let, local, projection): continue with the
+             ;; new head.
+             ((not (eq f fn)) (apply #'mk-app* f (get-app-args e)))
+             (t (and (const-p f) (or (iota-reduce e) (quot-reduce e)))))))
+    (proj (proj-reduce e))
+    (let-expr (with-rule (zeta) (instantiate1 (let-body e) (let-value e))))
+    (fvar (and (fvar-value e) (with-rule (zeta-fvar) (fvar-value e))))
+    (t nil)))
+
+(defun %empty-caches ()
+  "Empty the reduction, inference and conversion caches of the current
+declaration (memory pressure, ADR-021).  An empty cache gives the same
+results as a full one (R-CACHE-1..3)."
+  (setf *heap-pressure* nil)
+  (when *whnf-cache*
+    (clrhash (second *whnf-cache*))
+    (clrhash (third *whnf-cache*)))
+  (when *infer-cache* (clrhash (cdr *infer-cache*)))
+  (when *defeq-cache* (clrhash *defeq-cache*)))
+
+(defmacro %with-reduction-cache ((accessor e) &body body)
+  "Return the stored result for E in the table (ACCESSOR *WHNF-CACHE*), or
+evaluate BODY and store its value.  [PERF] (ARCHITECTURE.md ADR-020,
+SOUNDNESS.md R-CACHE-3).  The value of BODY is a reduct of E: E ~>* value by
+the rules of SPEC §5.1.  That is a fact about the term E (nodes are
+immutable, a fvar carries its type and value), about the environment, which
+only grows while the table lives (ENV-2: a reduction step in E is a step in
+each extension), and about the trust mode of the Nat operations, which does
+not change during a check.  Only a normal return is stored."
+  (let ((cache (gensym "CACHE")) (table (gensym "TABLE")) (hit (gensym "HIT"))
+        (val (gensym "VAL")))
+    `(let ((,cache *whnf-cache*))
+       (if (and ,cache (eq (first ,cache) *level-params*))
+           (let ((,table (,accessor ,cache)))
+             (multiple-value-bind (,val ,hit) (gethash ,e ,table)
+               (if ,hit
+                   ;; A hit costs one unit of fuel, so fuel still bounds the
+                   ;; work of a declaration (ADR-008).
+                   (progn (tick) ,val)
+                   (let ((,val (progn ,@body)))
+                     ;; [PERF] Under memory pressure (half of the heap budget
+                     ;; of the declaration, ADR-021) the caches of the
+                     ;; declaration are emptied: they hold every reduced term
+                     ;; alive.  Forgetting entries cannot change a result.
+                     (when *heap-pressure*
+                       (%empty-caches))
+                     (setf (gethash ,e ,table) ,val)))))
+           (progn ,@body)))))
+
+(defun whnf-core (e)
+  "Weak-head normal form under beta, zeta and iota (no delta at the head).
+[PERF] A loop over WHNF-CORE-STEP, so a long chain of head steps uses one
+nesting level, not one level per step (ARCHITECTURE.md ADR-017).  The steps
+and their order are those of the recursive form: each iteration applies one
+rule of SPEC §5.1 to the current term."
+  (typecase e
+    ((or sort pi lam const nat-lit str-lit bvar) e)
+    (fvar (if (fvar-value e) (%whnf-core e) e))
+    (t (%with-reduction-cache (second e) (%whnf-core e)))))
+
+(defun %whnf-core (e)
+  (with-depth
+    (loop
+      (tick)
+      (let ((next (whnf-core-step e)))
+        (if next (setf e next) (return e))))))
 
 (defun delta-info (e)
   "If the head of E is a constant that delta may unfold, return its
 CONSTANT-INFO.  Definitions and theorems unfold.  Axioms, opaque constants
 and inductive constants do not (SPECIFICATION.md §5.1, D-OPAQUE, Q-3).  The
 reducibility hint of a definition is not read here: a hint changes only the
-unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
+unfolding order (DELTA-ORDER, defeq.lisp), never which constants unfold
+(SPECIFICATION.md §7.3)."
   (let ((h (get-app-fn e)))
     (when (const-p h)
       (let ((info (env-lookup *env* (const-name h))))
@@ -304,7 +456,13 @@ unfolding order, never which constants unfold (SPECIFICATION.md §7.3)."
 
 (defun whnf (e)
   "Weak-head normal form under beta, zeta, delta, and the literal rules of
-literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta)."
+literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta).
+[PERF] The result is stored in the reduction cache (%WITH-REDUCTION-CACHE)."
+  (typecase e
+    ((or sort pi lam nat-lit str-lit bvar) e)
+    (t (%with-reduction-cache (third e) (with-depth (%whnf e))))))
+
+(defun %whnf (e)
   (loop
     (let* ((e1 (whnf-core e))
            (r (nat-reduce e1)))

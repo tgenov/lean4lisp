@@ -23,6 +23,11 @@
 ;;;;                         declaration; else print each difference and exit 3
 ;;;;                         (doc/design/calculus.md §8, item 3)
 ;;;;     --quiet             print only the final status
+;;;;     --no-infer-cache    check without the inference cache (ADR-018); for
+;;;;                         the transparency comparison on real input
+;;;;     --no-whnf-cache     check without the reduction cache (ADR-020)
+;;;;     --no-hints          order lazy delta by computed height only, without
+;;;;                         the reducibility hints (ADR-019); for comparison
 ;;;;   lean4lisp rules       print the registered inference rules
 ;;;;
 ;;;; Exit codes: 0 accepted, 1 rejected, 2 unknown, 3 internal error,
@@ -70,7 +75,15 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
              (if (string= path "-")
                  (funcall fn (%stdin-utf-8))
                  (with-open-file (in path :external-format :utf-8) (funcall fn in)))))
-      (let* ((report nil) (certified-count 0)
+      (let* ((report nil) (certified-count 0) (printed 0)
+             ;; Incremental output: each verdict is printed as soon as it is
+             ;; decided.  The RESULT line comes last, and the exit code (from
+             ;; the supervised child's status file) stays authoritative.
+             (on-verdict (unless quiet
+                           (lambda (v)
+                             (%print-verdict v stream)
+                             (finish-output stream)
+                             (incf printed))))
              (verdicts
               (cond
                 ((string= format "sexp")
@@ -83,7 +96,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                   (give-up :input "cannot parse ~A: ~A" path c)))))
                    (multiple-value-bind (vs env rep n)
                        (check-all decls :policy policy :fuel fuel :engine engine :certify certify
-                                        :nat-extension nat-extension)
+                                        :nat-extension nat-extension :on-verdict on-verdict)
                      (declare (ignore env))
                      (setf report rep certified-count (or n 0))
                      vs)))
@@ -98,14 +111,17 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                       (check-input (lambda () (read-export in))
                                                    :policy policy :fuel fuel
                                                    :engine engine :certify certify
-                                                   :nat-extension nat-extension))))
+                                                   :nat-extension nat-extension
+                                                   :on-verdict on-verdict))))
                                 (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
                                 (stream-error (c) (give-up :input "cannot read ~A: ~A" path c)))))
                    (setf report (third items) certified-count (or (fourth items) 0))
                    (first items)))
                 (t (give-up :unsupported "input format ~A is not implemented" format)))))
         (let ((status (aggregate-status verdicts)))
-          (unless quiet (dolist (v verdicts) (%print-verdict v stream)))
+          ;; Verdicts that the callback did not print (a whole-input verdict
+          ;; when reading fails) are printed now.
+          (unless quiet (dolist (v (nthcdr printed verdicts)) (%print-verdict v stream)))
           (format stream "RESULT ~A (~D declarations)~%" (string-upcase (symbol-name status))
                   (length verdicts))
           (when certify
@@ -163,6 +179,9 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                              (t (usage *error-output*) (return-from main 4))))))
                               ((equal a "--fuel") (setf fuel (parse-integer (pop args))))
                               ((equal a "--quiet") (setf quiet t))
+                              ((equal a "--no-infer-cache") (setf *use-infer-cache* nil))
+                              ((equal a "--no-hints") (setf *use-hints* nil))
+                              ((equal a "--no-whnf-cache") (setf *use-whnf-cache* nil))
                               ((equal a "--certify") (setf certify t))
                               ((equal a "--engine")
                                (let ((e (pop args)))
@@ -188,6 +207,12 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
   "Control stack size for the checking thread.  This is reserved address
 space, not committed memory.")
 
+(defparameter *stack-bytes-per-depth* 4096
+  "Control stack bytes reserved for one level of *MAX-DEPTH*.  Measured
+(2026-12-01, arena perf/gf3-matrix-product): about 600 bytes for each level
+of the deepest kernel recursion (whnf-core, iota, proj, whnf).  The margin
+covers the term walkers that run between two levels (ADR-021).")
+
 (defun call-with-large-stack (fn &optional (bytes *checker-stack-bytes*))
   "Call FN in a new thread whose control stack has BYTES bytes, and return
 its value.  SBCL has no public API for this; we set the runtime variable
@@ -199,13 +224,35 @@ kernel depth limit (SOUNDNESS.md R-RES-1) still applies."
                        t)
               (serious-condition () nil))))
     (if ok
-        (sb-thread:join-thread (sb-thread:make-thread fn :name "lean4lisp checker"))
+        ;; The depth limit follows the stack: BYTES / *STACK-BYTES-PER-DEPTH*
+        ;; (262144 levels for 1 GiB), never less than the kernel default.
+        (let ((depth (max *max-depth* (floor bytes *stack-bytes-per-depth*))))
+          (sb-thread:join-thread
+           (sb-thread:make-thread (lambda () (let ((*max-depth* depth)) (funcall fn)))
+                                  :name "lean4lisp checker")))
         (funcall fn))))
+
+(defun %tune-gc ()
+  "[PERF] Let the nursery grow to 1/8 of the dynamic space (at most 1 GiB).
+A real module keeps a large live heap (the expression tables of the reader),
+and with SBCL's default nursery (about 50 MB) most of the time went to
+garbage collection (Init.Data.Nat.Gcd: 10 s of GC in 15 s).  This changes
+only when the collector runs, never a result."
+  (setf (sb-ext:bytes-consed-between-gcs)
+        (min (* 1024 1024 1024) (floor (sb-ext:dynamic-space-size) 8)))
+  ;; A declaration that raises the live heap by more than 1/4 of the heap,
+  ;; or above 1/2 of it, gets UNKNOWN (resource), not a fatal heap
+  ;; exhaustion.  The copying collector needs free space of the size of the
+  ;; generation that it collects, so the cap is well below the heap size.
+  (setf *heap-limit* (list (floor (sb-ext:dynamic-space-size) 4)
+                           (floor (sb-ext:dynamic-space-size) 2)))
+  (pushnew 'note-heap-after-gc sb-ext:*after-gc-hooks*))
 
 (defun %run-checker-in-this-process ()
   "Run MAIN with the debugger disabled.  Return an exit code; any condition
 outside MAIN gives 3, never 0."
   (sb-ext:disable-debugger)
+  (%tune-gc)
   (let ((code (handler-case (call-with-large-stack #'main)
                 (serious-condition (c)
                   (format *error-output* "internal error: ~A~%" c)

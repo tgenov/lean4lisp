@@ -22,10 +22,11 @@
 ;;;;
 ;;;; Reducibility hints (SPECIFICATION.md §7.3) [PERF]: a definition can carry
 ;;;; a hint, :OPAQUE, :ABBREV or (:REGULAR n).  The kernel validates its shape
-;;;; and records it in the CONSTANT-INFO.  No rule reads it: the definitional
-;;;; height that the kernel computes itself sets the unfolding order, and a
-;;;; definition with hint :OPAQUE still unfolds.  A hint can never add or
-;;;; remove a definitional equation.
+;;;; and records it in the CONSTANT-INFO.  No rule reads it.  Only the
+;;;; unfolding order of lazy delta reads its kind (DELTA-CLASS, defeq.lisp,
+;;;; ADR-019); the definitional height that the kernel computes itself orders
+;;;; regular definitions, and a definition with hint :OPAQUE still unfolds.
+;;;; A hint can never add or remove a definitional equation.
 
 (in-package #:lean4lisp.kernel)
 

@@ -45,6 +45,9 @@ MUTANTS = [
      "((and (const-p a) (const-p b) (eq (const-name a) (const-name b))", "((and (const-p a) (const-p b)"),
     ("defeq-binder-skips-domain", "src/kernel/defeq.lisp",
      "(and (defeq-p (binder-type a) (binder-type b))", "(and t"),
+    ("lazy-const-ignores-levels", "src/kernel/defeq.lisp",
+     "(with-rule (conv-const) (levels-equiv-p (const-levels a) (const-levels b))))\n         :equal)",
+     "(with-rule (conv-const) t))\n         :equal)"),
     ("defeq-app-skips-args", "src/kernel/defeq.lisp",
      "(every #'defeq-p args-a args-b)", "t"),
     ("level-leq-ignores-offsets", "src/kernel/level.lisp",
@@ -84,10 +87,28 @@ MUTANTS = [
      "(when (and (decl-hint decl) (not (eq kind :definition)))", "(when nil"),
     # --- Milestone 2: conversion cache (SOUNDNESS.md R-CACHE-1) ---
     ("cache-key-ignores-second-term", "src/kernel/defeq.lisp",
-     "(cdr (assoc b (gethash a *defeq-cache*) :test #'eq))",
-     "(cdr (first (gethash a *defeq-cache*)))"),
+     "(cdr (assoc b entry :test #'eq))",
+     "(cdr (first entry))"),
     ("cache-failure-stored-as-success", "src/kernel/defeq.lisp",
      "(%cache-put a b (if result :equal :unequal))", "(%cache-put a b :equal)"),
+    # --- Inference cache (ADR-018, SOUNDNESS.md R-CACHE-2) ---
+    ("infer-cache-ignores-level-params", "src/kernel/infer.lisp",
+     "(if (and cache (eq (car cache) *level-params*))", "(if cache"),
+    # --- Reduction cache and structural hash (ADR-020, R-CACHE-3, E-2) ---
+    ("whnf-cache-wrong-entry", "src/kernel/reduce.lisp",
+     "(multiple-value-bind (,val ,hit) (gethash ,e ,table)",
+     "(multiple-value-bind (,val ,hit) (gethash (get-app-fn ,e) ,table)"),
+    ("reduction-cache-ignores-pressure", "src/kernel/reduce.lisp",
+     "                     (when *heap-pressure*\n                       (%empty-caches))", "                     (when nil\n                       (%empty-caches))"),
+    ("expr-hash-uses-binder-name", "src/kernel/expr.lisp",
+     "(hash (%mix 6 (expr-hash type) (expr-hash body)))",
+     "(hash (%mix 6 (expr-hash type) (expr-hash body) (sxhash (princ-to-string name))))"),
+    # --- Resource control without dynamic bindings (ADR-021) ---
+    ("depth-not-restored", "src/kernel/reduce.lisp",
+     "       (unwind-protect (progn ,@body)\n         (setf *depth* ,saved)))))",
+     "       (progn ,@body))))"),
+    ("depth-limit-off-by-many", "src/kernel/reduce.lisp",
+     "(when (>= ,saved *max-depth*)", "(when (>= ,saved (* 1000 *max-depth*))"),
     # --- Milestone 2: DAG memoisation keys (ADR-010) ---
     ("lift-memo-ignores-cutoff", "src/kernel/expr.lisp",
      "(t (%memo (memo e c) (walk-node e c)))", "(t (%memo (memo e 0) (walk-node e c)))"),
@@ -107,6 +128,8 @@ MUTANTS = [
      "(dolist (n (pending-item-names item))\n    (identity n))"),
     ("verdict-unsafe-dependency-not-rejected", "src/shell/verdict.lisp",
      "(remove-if-not (lambda (c) (eq (gethash c failed) :unsafe))", "(remove-if-not (lambda (c) (and c nil))"),
+    ("reader-drops-hints", "src/shell/export.lisp",
+     "(getf r :type) (getf r :value) :hint (getf r :hints))", "(getf r :type) (getf r :value))"),
     ("reader-allow-duplicate-index", "src/shell/export.lisp",
      "(when (nth-value 1 (gethash index table))", "(when nil"),
     ("reader-allow-extra-fields", "src/shell/export.lisp",
@@ -477,6 +500,12 @@ MUTANTS = [
 # equivalent and must move back to MUTANTS; a stale pattern fails the run.
 # (name, file, old text, new text, justification)
 EQUIVALENT = [
+    ("whnf-cache-ignores-level-params", "src/kernel/reduce.lisp",
+     "(if (and ,cache (eq (first ,cache) *level-params*))", "(if ,cache",
+     "a reduct does not depend on the universe parameters Δ: reduction never checks level scope; the owner test is defence in depth"),
+    ("infer-cache-not-reset-on-stage", "src/kernel/inductive.lisp",
+     "        *infer-cache* (and *infer-cache* (cons *level-params* (make-hash-table :test 'eq)))\n", "        *infer-cache* *infer-cache*\n",
+     "the infer cache stores only normal returns, and a type derived in E stays valid in every extension of E (ENV-2); the reset is defence in depth"),
     ("kc-ind-mutual-params-not-compared", "kernel/inductive.kc",
      "(if (defeq s d r)", "(if (True)",
      "the self-check of the generated recursor applies I_j to the parameters of the first type and rejects the same inputs"),

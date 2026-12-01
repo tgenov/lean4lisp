@@ -127,3 +127,43 @@
   (let ((d (lean4lisp.kernel::%make-declaration :theorem (nm "t") '() (ex "(P a0)")
                                                 (ex "(pa a0)") :abbrev)))
     (check (eq (verdict-category (check-one (fixture-env) d)) :malformed))))
+
+(deftest delta-order-follows-hints ()
+  ;; ADR-019: an abbreviation unfolds first, an opaque-class constant
+  ;; (theorem, hint opaque) last, else the larger height.  With *USE-HINTS*
+  ;; NIL, only the height counts.
+  (let ((env (fixture-env)))
+    (check-all (decls "(def ab () A (h a0 a0) (hint abbrev))
+                       (def r1 () A (h a0 a0))
+                       (def r2 () A (h r1 r1))
+                       (def op () A (h r2 r2) (hint opaque))") :env env)
+    (flet ((info (s) (env-lookup env (nm s))))
+      (check (eq :a (lean4lisp.kernel::delta-order (info "ab") (info "r2"))))
+      (check (eq :b (lean4lisp.kernel::delta-order (info "op") (info "r1"))))
+      (check (eq :b (lean4lisp.kernel::delta-order (info "r1") (info "r2"))))
+      (check (eq :both (lean4lisp.kernel::delta-order (info "r1") (info "r1"))))
+      (let ((*use-hints* nil))
+        (check (eq :b (lean4lisp.kernel::delta-order (info "ab") (info "r2"))))
+        (check (eq :a (lean4lisp.kernel::delta-order (info "op") (info "r1"))))))))
+
+(deftest hints-are-transparent ()
+  ;; The verdicts of a set of declarations with hints are the same with the
+  ;; hints used for the order and with the hints ignored.
+  (let ((src "(def ab () A (h a0 a0) (hint abbrev))
+              (def r1 () A (h ab a0))
+              (def op () A (h r1 ab) (hint opaque))
+              (def r2 () A (h op r1) (hint regular 3))
+              (theorem t1 () (P r2) (pa (h (h (h (h a0 a0) a0) (h a0 a0)) (h (h a0 a0) a0))))
+              (theorem t2 () (P op) (pa (h r1 ab)))
+              (theorem t3 () (P (h op ab)) (pa (h (h r1 (h a0 a0)) ab)))
+              (theorem bad1 () (P r2) (pa (h a0 a0)))
+              (theorem bad2 () (P op) (pa r1))"))
+    (flet ((run (hints)
+             (let ((*use-hints* hints))
+               (mapcar (lambda (v) (list (verdict-status v) (verdict-category v)))
+                       (check-all (decls src) :env (fixture-env))))))
+      (let ((on (run t)) (off (run nil)))
+        (check (equal on off) "hints changed a verdict: ~S vs ~S" on off)
+        (check (equal (mapcar #'first on)
+                      '(:accepted :accepted :accepted :accepted :accepted :accepted :accepted
+                        :rejected :rejected)))))))

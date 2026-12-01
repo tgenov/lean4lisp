@@ -263,3 +263,13 @@
     ;; Without --format, only the .ndjson extension selects the reader.
     (check (= 4 (code (export-path "poly-id.ndjson") :format "sexp")))
     (check (= 2 (code (export-path "poly-id.ndjson") :format "json")))))
+
+(deftest export-def-hints-reach-the-kernel ()
+  ;; ADR-019: the reader passes the hint of a def to the kernel (only the
+  ;; unfolding order reads it).  The fixture has abbrev and regular hints.
+  (let* ((items (read-export-file "arena/rec-type-proof-irrel.ndjson"))
+         (hints (loop for d in items
+                      when (and (decl-p d) (eq (decl-kind d) :definition))
+                        collect (decl-hint d))))
+    (check (member :abbrev hints))
+    (check (some (lambda (h) (and (consp h) (eq (first h) :regular))) hints))))

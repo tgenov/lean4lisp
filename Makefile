@@ -17,7 +17,8 @@ test:
 	$(SBCL) --script scripts/test.lisp
 
 exe:
-	$(SBCL) --script scripts/build-exe.lisp
+	# The saved image keeps this heap size (Init needs more than 4 GiB).
+	sbcl --dynamic-space-size 8192 --script scripts/build-exe.lisp
 
 rules: exe
 	./build/lean4lisp rules

@@ -10,10 +10,10 @@ Each milestone has deliverables, **exit criteria that are executable checks**, a
 |---|---|
 | M0 Specification and architecture | Done (2026-11-30). Documents are kept up to date as work proceeds. |
 | M1 Minimal dependent type theory | Done (2026-11-30). |
-| M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (recorded only), conversion cache, DAG-aware walkers, Nat and String literals with validated or reported acceleration (M2-LIT, `src/kernel/literal.lisp`). To do: mdata, dependent generator. |
+| M2 Lean-compatible logical core | Partial. Done 2026-12-01: proof irrelevance, opaque declarations, reducibility hints (they order lazy delta only, ADR-019), conversion cache, DAG-aware walkers, Nat and String literals with validated or reported acceleration (M2-LIT, `src/kernel/literal.lisp`). To do: mdata, dependent generator. |
 | M3 Inductive machinery | In progress. Stage 1 done 2026-12-01: inductive declarations (non-nested, mutual, reflexive), generated recursors, comparison with the export (`src/kernel/inductive.lisp`). Stage 2 done: iota, K-iota, theorem unfolding. Stage 3 done: projections and eta. Stage 4 done: quotients. Stage 5 done: nested inductives through the auxiliary mutual translation (`src/kernel/nested.lisp`, SPEC §7.7.1, [ASSUMPTION]). The arena `init-prelude` and the full `Init.Core` export are accepted. |
 | M4 Interoperability | Partial: NDJSON reader for format 3.1.0 (`src/shell/json.lisp`, `src/shell/export.lisp`) and CLI `--format ndjson`, stdin. No toolchain, arena runner or differential tests yet. |
-| M5 Hardening | Not started. |
+| M5 Hardening | Started 2026-12-01: performance stage for real modules (ADR-017 to ADR-021; ADR-022 rejected): conversion loops and the reference order with hints, inference and reduction caches, structural hash, resource limits sized to the machine, incremental output. `Init.Data.Nat.Gcd` is ACCEPTED. Results: doc/research/arena-corpus.md, "Performance stage". |
 | KC port (ADR-015) | M1+M2 fragment done (2026-12-01): `kernel/*.kc`, `--engine cl\|kc\|kc-ref`, `--certify`, differential tests. M3 done (2026-12-01): `kernel/inductive.kc`, `kernel/quot.kc`, iota, projections, eta, quotients; ADR-016 sharing strategies. To do: the export reader in KC, literals, nested inductives, proofs of the contracts. |
 
 ## KC port (ARCHITECTURE.md ADR-015)
@@ -209,6 +209,21 @@ Exit criteria:
 Risks:
 
 - Performance work that grows the TCB. Mitigation: every optimisation needs an equivalence argument and a test.
+
+## Performance stage for real modules (2026-12-01)
+
+Done (ARCHITECTURE.md ADR-017 to ADR-022; SOUNDNESS.md R-CACHE-2, R-CACHE-3):
+
+- A C-CONST branch in lazy delta (a loop on two occurrences of one constant with equivalent levels; the cause of the `Init.Data.Nat.Gcd` declines).
+- Iterative `whnf-core` and lazy delta; hints order unfolding; the same-head shortcut only for regular definitions. (No literal folding of open terms was tried and rejected, ADR-022.)
+- Inference cache, reduction cache, two-level conversion cache, structural hash, lazy memo tables, one constant scan.
+- Resource limits: depth from the stack size, a per-declaration heap budget, no dynamic binding per level; GC nursery tuning; incremental verdict output.
+
+Next:
+
+1. The remaining `Init` declines in mode `validated` come from `Nat.div`, `Nat.mod` and the bitwise operations, which NATOP-VALID does not validate, on 2^8 … 2^64. Validate `div`/`mod` (their defining equations are by well-founded recursion) or accept them only as reported extensions (`--nat-extension assume`, which agrees with the reference kernel).
+2. The arena perf tests that still decline (see arena-corpus.md) need a structural cache key (hash-consing; ADR-010) so that equal subterms built at different places share their reducts.
+3. Std, then a Mathlib module (needs a Lake project with Mathlib; plan in arena-corpus.md).
 
 ## Next three tasks
 
