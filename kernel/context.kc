@@ -85,3 +85,65 @@
   (match entry
     ((LocalDecl ty) ty)
     ((LocalDef ty v) ty)))
+
+; ------------------------------------------------------------------
+; Telescopes: opening and closing several binders
+
+;; CONTRACT  push-locals
+;;   pre:  s a scope of depth d; tys a list of types t_0 … t_{n-1}, where
+;;         t_i satisfies ENC-2 and uses free variables of level < d + i
+;;   post: the scope Γ, x_d : t_0, …, x_{d+n-1} : t_{n-1}
+;;   rule: SPEC §2.4 (Γ, x:A, repeated)
+;;   uses: scope-push
+(define (push-locals s tys)
+  (match tys
+    ((Nil) s)
+    ((Cons t rest) (push-locals (scope-push s (LocalDecl t)) rest))))
+
+;; CONTRACT  open-pis
+;;   pre:  s a scope of depth d; e satisfies ENC-2 and ENC-3 in s
+;;   post: (MkPair s' body), where e = Π (y_d : A_d) … (y_{d+n-1} : A_{d+n-1}), body
+;;         with manifest Π binders only (no reduction), body is not a Π,
+;;         s' = s, y_d : A_d, …, and the bound variables of e are replaced by
+;;         the free variables of levels d … d+n-1 (ENC-2 and ENC-3 in s')
+;;   rule: SPEC §2.4 (locally nameless opening of a telescope)
+;;   uses: scope-push, scope-depth, open-body
+(define (open-pis s e)
+  (match e
+    ((Pi d b) (open-pis (scope-push s (LocalDecl d)) (open-body b (scope-depth s))))
+    (_ (MkPair s e))))
+
+;; CONTRACT  close-pis
+;;   pre:  s a scope of depth d; 0 ≤ lo ≤ d; the locals of levels lo … d-1
+;;         are declarations x_k : A_k (no values); body satisfies ENC-2 and
+;;         ENC-3 in s
+;;   post: Π (x_lo : A_lo) … (x_{d-1} : A_{d-1}), body, with the free variables
+;;         of levels lo … d-1 abstracted.  The result uses only free
+;;         variables of level < lo (ENC-3 in the scope of depth lo).
+;;   rule: SPEC §2.4 (locally nameless closing, Π)
+;;   uses: close-binders, scope-depth
+(define (close-pis s lo body) (close-binders s lo (- (scope-depth s) 1) body (True)))
+
+;; CONTRACT  close-lams
+;;   pre:  as close-pis
+;;   post: λ (x_lo : A_lo) … (x_{d-1} : A_{d-1}), body, closed as in close-pis
+;;   rule: SPEC §2.4 (locally nameless closing, λ)
+;;   uses: close-binders, scope-depth
+(define (close-lams s lo body) (close-binders s lo (- (scope-depth s) 1) body (False)))
+
+;; CONTRACT  close-binders
+;;   pre:  as close-pis; k + 1 binders of levels > k are already closed in
+;;         body; pi a Bool
+;;   post: body with the locals of levels lo … k closed by Π binders (pi
+;;         true) or λ binders (pi false), innermost first
+;;   rule: SPEC §2.4 (abstract, O-SUB-2)
+;;   uses: scope-local, abstract
+;; A local with a value in the range is a kernel bug: internal abort.
+(define (close-binders s lo k body pi)
+  (if (< k lo)
+      body
+      (match (scope-local s k)
+        ((LocalDecl ty)
+         (close-binders s lo (- k 1)
+                        (if pi (Pi ty (abstract body k)) (Lam ty (abstract body k)))
+                        pi)))))

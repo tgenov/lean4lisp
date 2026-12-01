@@ -23,7 +23,11 @@
 ;   3. C-PROOF-IRREL;
 ;   4. lazy delta: same head constant first (C-APP + C-CONST), else unfold
 ;      the side with the greater height, or both on equal heights (C-RED);
-;   5. structural comparison of weak-head normal forms, then C-ETA.
+;   5. structural comparison of weak-head normal forms (C-SORT, binders,
+;      fvars, C-CONST, C-PROJ, C-APP), then C-ETA, then C-ETA-STRUCT in both
+;      directions, then C-UNIT.  Two different fvars or constants fall
+;      through to C-ETA-STRUCT and C-UNIT (two variables of a unit type are
+;      equal).
 ; The order affects only cost and completeness, never soundness.
 
 ;; CONTRACT  defeq
@@ -32,7 +36,7 @@
 ;;   rule: C-REFL, C-SORT, C-PI, C-LAM, C-RED (O-CONV-1)
 ;;   uses: level-equiv, binder-defeq, head-reducible?, whnf-core,
 ;;         proof-irrel?, lazy-delta
-(define (defeq s a b)
+(define-memo (defeq s a b)
   (cond
     ((equal a b) (True))                                       ; C-REFL
     (else
@@ -52,12 +56,19 @@
 ;;   pre:  as defeq; the quick checks did not decide
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-RED, C-PROOF-IRREL
-;;   uses: head-reducible?, whnf-core, defeq, proof-irrel?, lazy-delta
+;;   uses: reduce-core, defeq, proof-irrel?, lazy-delta
+;; whnf-core of each side is computed once: reduce-core returns (None) when
+;; no head step applies.
 (define (defeq-reduce s a b)
-  (if (or (head-reducible? s a) (head-reducible? s b))
-      (defeq s (whnf-core s a) (whnf-core s b))                ; C-RED
-      (or (proof-irrel? s a b)                                 ; C-PROOF-IRREL
-          (lazy-delta s a b))))
+  (let* ((ra (reduce-core s a)) (rb (reduce-core s b)))
+    (match ra
+      ((Some a1) (match rb
+                   ((Some b1) (defeq s a1 b1))                 ; C-RED
+                   ((None) (defeq s a1 b))))                   ; C-RED
+      ((None) (match rb
+                ((Some b1) (defeq s a b1))                     ; C-RED
+                ((None) (or (proof-irrel? s a b)               ; C-PROOF-IRREL
+                            (lazy-delta s a b))))))))
 
 ;; CONTRACT  binder-defeq
 ;;   pre:  (Lam da ba) and (Lam db bb) well typed in s, or the same with Pi
@@ -182,23 +193,34 @@
 ;; CONTRACT  structural
 ;;   pre:  a, b well typed in s and in weak-head normal form
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b.  Aborts (Unsupported) if a
-;;         literal or projection is reached (SPEC §6.1).
-;;   rule: C-SORT, C-PI, C-LAM, C-CONST, C-APP, C-ETA
-;;   uses: level-equiv, binder-defeq, levels-equiv?, app-congruence?, eta?,
-;;         literal-or-proj?
+;;         literal is reached (SPEC §6.1).
+;;   rule: C-SORT, C-PI, C-LAM, C-CONST, C-PROJ, C-APP
+;;   uses: level-equiv, binder-defeq, levels-equiv?, app-congruence?, defeq,
+;;         structural-rest
+;; Sorts and binders of the same kind give a final answer.  A failed fvar,
+;; constant, projection or application comparison falls through to
+;; structural-rest.
 (define (structural s a b)
   (match a
     ((Sort u) (match b ((Sort v) (level-equiv u v)) (_ (structural-rest s a b))))   ; C-SORT
     ((Lam da ba) (match b
                    ((Lam db bb) (binder-defeq s da ba db bb))   ; C-LAM
-                   (_ (eta? s ba da b))))                       ; C-ETA
+                   (_ (structural-rest s a b))))
     ((Pi da ba) (match b
                   ((Pi db bb) (binder-defeq s da ba db bb))     ; C-PI
                   (_ (structural-rest s a b))))
-    ((FVar j) (match b ((FVar k) (= j k)) (_ (structural-rest s a b))))
+    ((FVar j) (match b
+                ((FVar k) (or (= j k) (structural-rest s a b)))
+                (_ (structural-rest s a b))))
     ((Const n ls) (match b
-                    ((Const m ms) (and (equal n m) (levels-equiv? ls ms)))  ; C-CONST
+                    ((Const m ms) (or (and (equal n m) (levels-equiv? ls ms))  ; C-CONST
+                                      (structural-rest s a b)))
                     (_ (structural-rest s a b))))
+    ((Proj sa ia xa) (match b
+                       ((Proj sb ib xb) (or (and (equal sa sb)            ; C-PROJ
+                                                 (and (= ia ib) (defeq s xa xb)))
+                                            (structural-rest s a b)))
+                       (_ (structural-rest s a b))))
     ((App f x) (match b
                  ((App g y) (or (app-congruence? s a b)         ; C-APP
                                 (structural-rest s a b)))
@@ -208,16 +230,21 @@
 ;; CONTRACT  structural-rest
 ;;   pre:  as structural; the same-shape cases did not answer (True)
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
-;;   rule: C-ETA
-;;   uses: eta?, literal-or-proj?
+;;   rule: C-ETA, C-ETA-STRUCT, C-UNIT
+;;   uses: eta?, literal?, eta-struct?, unit-like?
 (define (structural-rest s a b)
-  (match b
-    ((Lam db bb) (match a
-                   ((Lam da ba) (False))
-                   (_ (eta? s bb db a))))                       ; C-ETA
-    (_ (if (or (literal-or-proj? a) (literal-or-proj? b))
-           (abort (Unsupported) "conversion on literals and projections is not implemented")
-           (False)))))
+  (match a
+    ((Lam da ba) (match b
+                   ((Lam db bb) (False))
+                   (_ (eta? s ba da b))))                       ; C-ETA
+    (_ (match b
+         ((Lam db bb) (eta? s bb db a))                         ; C-ETA
+         (_ (cond
+              ((or (literal? a) (literal? b))
+               (abort (Unsupported) "literal: conversion on literals is not implemented"))
+              (else (or (eta-struct? s a b)                     ; C-ETA-STRUCT
+                        (or (eta-struct? s b a)                 ; C-ETA-STRUCT
+                            (unit-like? s a b))))))))))         ; C-UNIT
 
 ;; CONTRACT  eta?
 ;;   pre:  (Lam dom body) and f well typed in s; f is not a lambda
@@ -232,3 +259,64 @@
   (match (whnf s (infer s f))
     ((Pi fdom fcod) (binder-defeq s dom body fdom (App f (BVar 0))))
     (_ (False))))
+
+;; CONTRACT  eta-struct?
+;;   pre:  x, t well typed in s and in whnf
+;;   post: (True) only if t = c.{ls} ps b_0 … b_{n-1} is a fully applied
+;;         constructor of a structure-like S, the type of t is not a
+;;         proposition (conservative test), infer x ≡ infer t, and
+;;         proj S i x ≡ b_i for every i.  Then x ≡ t.  A partial
+;;         constructor application is not expanded (arena
+;;         bugs/eta-ctor-alias).
+;;   rule: C-ETA-STRUCT [MATH; R-META] (not for propositions: R-PROP-1)
+;;   uses: app-head, app-args, lookup-kind, structure-like?, whnf, infer,
+;;         struct-prop?, defeq, projs-defeq?, drop, length
+(define (eta-struct? s x t)
+  (match (app-head t)
+    ((Const c ls)
+     (match (lookup-kind (scope-env s) c)
+       ((Some k)
+        (match k
+          ((CtorK sname cidx np nf)
+           (let args (app-args t)
+             (match (structure-like? (scope-env s) sname)
+               ((Some pair)
+                (and (= (length args) (+ np nf))
+                     (let ty (whnf s (infer s t))
+                       (and (not (struct-prop? s ty))
+                            (and (defeq s (infer s x) ty)
+                                 (projs-defeq? s sname 0 x (drop np args)))))))
+               ((None) (False)))))
+          (_ (False))))
+       ((None) (False))))
+    (_ (False))))
+
+;; CONTRACT  projs-defeq?
+;;   pre:  x well typed in s, of a structure-like type sname; bs well typed
+;;   post: (True) only if proj sname (i+j) x ≡ b_j for every element b_j
+;;         of bs
+;;   rule: C-ETA-STRUCT (premise proj S i s ≡ b_i)
+;;   uses: defeq
+(define (projs-defeq? s sname i x bs)
+  (match bs
+    ((Nil) (True))
+    ((Cons b rest) (and (defeq s (Proj sname i x) b) (projs-defeq? s sname (+ i 1) x rest)))))
+
+;; CONTRACT  unit-like?
+;;   pre:  a, b well typed in s
+;;   post: (True) only if whnf(infer a) = S.{ls} ps with S structure-like,
+;;         its constructor has zero fields, and infer a ≡ infer b.  Then
+;;         a ≡ b.
+;;   rule: C-UNIT [MATH]
+;;   uses: whnf, infer, app-head, structure-like?, ctor-num-fields, defeq
+(define (unit-like? s a b)
+  (let ta (whnf s (infer s a))
+    (match (app-head ta)
+      ((Const n ls)
+       (match (structure-like? (scope-env s) n)
+         ((Some pair)
+          (match pair
+            ((MkPair ind cinfo)
+             (and (= (ctor-num-fields cinfo) 0) (defeq s ta (infer s b))))))
+         ((None) (False))))
+      (_ (False)))))

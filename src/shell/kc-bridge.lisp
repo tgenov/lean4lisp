@@ -39,7 +39,8 @@
 (in-package #:lean4lisp)
 
 (defparameter *kc-kernel-files*
-  '("level" "name" "expr" "subst" "context" "env" "reduce" "defeq" "infer" "decl")
+  '("level" "name" "expr" "subst" "context" "env" "reduce" "defeq" "infer" "decl"
+    "inductive" "quot")
   "The KC kernel, kernel/<name>.kc.  This is the only list of kernel files.")
 
 (defparameter *kc-fuel-per-cl-tick* 100
@@ -136,6 +137,107 @@ control stack (cli.lisp)."
         (t (kc-value "HintInvalid"))))
 
 (defun kc-encode-decl (decl memo)
+  "The KC value of an input item: a DECL, an INDUCTIVE-DECL or a QUOT-DECL."
+  (etypecase decl
+    (decl (kc-encode-plain-decl decl memo))
+    (inductive-decl (kc-encode-inductive decl memo))
+    (quot-decl (kc-encode-quot decl memo))))
+
+;;; Claim fields (inductive claims) have no fixed CL type: the export reader
+;;; validates them, but a direct caller can pass anything.  Each encoder
+;;; maps a value of the expected type to its KC value and any other value to
+;;; the integer -1.  -1 is not a name, a Bool, a list, a natural number or an
+;;; expression, so the kernel never takes it for a valid claim.
+(defun kc-encode-names (xs)
+  (if (listp xs)
+      (lean4lisp.kc:kc-list (mapcar (lambda (u) (if (name-p u) (kc-encode-name u) -1)) xs))
+      -1))
+
+(defun kc-encode-claim-name (n) (if (name-p n) (kc-encode-name n) -1))
+(defun kc-encode-nat (n) (if (integerp n) n -1))
+(defun kc-encode-bool (b) (cond ((eq b t) (kc-value "True")) ((null b) (kc-value "False")) (t -1)))
+(defun kc-encode-claim-expr (e memo) (if (expr-p e) (kc-encode-expr e memo) -1))
+
+(defun kc-encode-inductive (d memo)
+  "(InductiveDecl uparams num-params types claims), kernel/encoding.md §6."
+  (flet ((enc (e) (kc-encode-expr e memo))
+         (k (&rest xs) (apply #'kc-value xs)))
+    (k "InductiveDecl"
+       (kc-encode-names (inductive-decl-level-params d))
+       (kc-encode-nat (inductive-decl-num-params d))
+       (lean4lisp.kc:kc-list
+        (mapcar (lambda (ty)
+                  (k "IndType" (kc-encode-name (lean4lisp.kernel::ind-type-spec-name ty))
+                     (enc (lean4lisp.kernel::ind-type-spec-type ty))
+                     (lean4lisp.kc:kc-list
+                      (mapcar (lambda (c)
+                                (k "IndCtor" (kc-encode-name (lean4lisp.kernel::ind-ctor-spec-name c))
+                                   (enc (lean4lisp.kernel::ind-ctor-spec-type c))))
+                              (lean4lisp.kernel::ind-type-spec-ctors ty)))))
+                (inductive-decl-types d)))
+       (let ((cl (inductive-decl-claims d)))
+         (if (null cl)
+             (k "NoClaims")
+             (kc-encode-claims cl memo))))))
+
+(defun kc-encode-claims (cl memo)
+  "(Claims types ctors recs): every redundant datum of the export record."
+  (flet ((cexpr (e) (kc-encode-claim-expr e memo))
+         (k (&rest xs) (apply #'kc-value xs))
+         (lst (f xs) (if (listp xs) (lean4lisp.kc:kc-list (mapcar f xs)) -1)))
+    (k "Claims"
+       (lst (lambda (tc)
+              (k "TypeClaim"
+                 (kc-encode-claim-name (lean4lisp.kernel::type-claim-name tc))
+                 (kc-encode-names (lean4lisp.kernel::type-claim-level-params tc))
+                 (cexpr (lean4lisp.kernel::type-claim-type tc))
+                 (kc-encode-nat (lean4lisp.kernel::type-claim-num-params tc))
+                 (kc-encode-nat (lean4lisp.kernel::type-claim-num-indices tc))
+                 (kc-encode-names (lean4lisp.kernel::type-claim-all tc))
+                 (kc-encode-names (lean4lisp.kernel::type-claim-ctors tc))
+                 (kc-encode-nat (lean4lisp.kernel::type-claim-num-nested tc))
+                 (kc-encode-bool (lean4lisp.kernel::type-claim-is-rec tc))
+                 (kc-encode-bool (lean4lisp.kernel::type-claim-is-reflexive tc))))
+            (lean4lisp.kernel::inductive-claims-types cl))
+       (lst (lambda (cc)
+              (k "CtorClaim"
+                 (kc-encode-claim-name (lean4lisp.kernel::ctor-claim-name cc))
+                 (kc-encode-names (lean4lisp.kernel::ctor-claim-level-params cc))
+                 (cexpr (lean4lisp.kernel::ctor-claim-type cc))
+                 (kc-encode-claim-name (lean4lisp.kernel::ctor-claim-induct cc))
+                 (kc-encode-nat (lean4lisp.kernel::ctor-claim-cidx cc))
+                 (kc-encode-nat (lean4lisp.kernel::ctor-claim-num-params cc))
+                 (kc-encode-nat (lean4lisp.kernel::ctor-claim-num-fields cc))))
+            (lean4lisp.kernel::inductive-claims-ctors cl))
+       (lst (lambda (rc)
+              (k "RecClaim"
+                 (kc-encode-claim-name (lean4lisp.kernel::rec-claim-name rc))
+                 (kc-encode-names (lean4lisp.kernel::rec-claim-level-params rc))
+                 (cexpr (lean4lisp.kernel::rec-claim-type rc))
+                 (kc-encode-names (lean4lisp.kernel::rec-claim-all rc))
+                 (kc-encode-nat (lean4lisp.kernel::rec-claim-num-params rc))
+                 (kc-encode-nat (lean4lisp.kernel::rec-claim-num-indices rc))
+                 (kc-encode-nat (lean4lisp.kernel::rec-claim-num-motives rc))
+                 (kc-encode-nat (lean4lisp.kernel::rec-claim-num-minors rc))
+                 (lst (lambda (r)
+                        (if (and (listp r) (= (length r) 3))
+                            (k "RuleClaim" (kc-encode-claim-name (first r)) (kc-encode-nat (second r))
+                               (cexpr (third r)))
+                            -1))
+                      (lean4lisp.kernel::rec-claim-rules rc))
+                 (kc-encode-bool (lean4lisp.kernel::rec-claim-k rc))))
+            (lean4lisp.kernel::inductive-claims-recs cl)))))
+
+(defun kc-encode-quot (d memo)
+  "(QuotDecl name uparams type quot-kind)."
+  (kc-value "QuotDecl"
+            (kc-encode-name (quot-decl-name d))
+            (kc-encode-names (lean4lisp.kernel::quot-decl-level-params d))
+            (kc-encode-expr (lean4lisp.kernel::quot-decl-type d) memo)
+            (kc-value (ecase (quot-decl-kind d)
+                        (:type "QType") (:ctor "QCtor") (:lift "QLift") (:ind "QInd")))))
+
+(defun kc-encode-plain-decl (decl memo)
   (kc-value "Declaration"
             (kc-value (ecase (decl-kind decl)
                         (:axiom "AxiomK") (:definition "DefK") (:theorem "ThmK") (:opaque "OpaqueK")))
@@ -194,7 +296,7 @@ anything else in the printed form of calculus.md §11, cut to 300 characters."
         (lean4lisp.kc:kc-run (kc-reference-program) "check-declaration" args :fuel fuel))))
 
 (defun kc-session-check (session decl fuel)
-  "Check DECL (a CL DECL) with the KC kernel.  FUEL is in CL units.
+  "Check DECL (an input item: DECL, INDUCTIVE-DECL or QUOT-DECL) with the KC kernel.  FUEL is in CL units.
 On (Ok env'): store env' in SESSION and return :OK and the axiom set of
 the new constant (a list of CL names).  On an abort: return :ABORT, the
 tag name (a string, for example \"Reject\") and a message.  The verdict
@@ -203,7 +305,7 @@ layer maps the tag (verdict.lisp)."
          (r (kc-run-check-declaration session (kc-encode-decl decl (kc-session-memo session)) kc-fuel)))
     (if (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Ok"))
         (let* ((env (svref (second r) 1))
-               (constant (kc-env-lookup session env (decl-name decl))))
+               (constant (kc-env-lookup session env (input-name decl))))
           (setf (kc-session-env session) env)
           (values :ok (mapcar #'kc-decode-name (kc-list-items (svref constant 8)))))
         (values :abort

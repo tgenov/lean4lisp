@@ -32,7 +32,10 @@ evaluate, or a value to return), an environment and a stack of frames.
          return v to MATCH   -> pop; first matching clause: eval its body with
                                 the bindings; none: abort (MatchFailure, v)
   An abort discards every frame (the implicit abort companion of each rule).
-Strategies: none (no hash-consing, no memoisation; clarification C-13).
+Strategies (section 7, ADR-016), part (h): S-1 hash-consing (equal values
+are usually the same object; equal and the closure scan use that) and S-2
+define-memo (a table from the complete argument tuple, compared with
+kc_equal, to the value, for one run).  Both are invisible.
 """
 import sys
 import threading
@@ -231,7 +234,7 @@ def declare_decl(prog, d):
             if len(set(c[1:])) != len(c) - 1: fail("field twice")
             declare(prog, c[0], ("ctor", len(c) - 1))
     elif (head_is(d, "define") or head_is(d, "define-memo")) and len(d) == 3 and isinstance(d[1], list) and d[1]:
-        declare(prog, d[1][0], ("global", d[1][1:], d[2]))
+        declare(prog, d[1][0], ("global", d[1][1:], d[2], head_is(d, "define-memo")))
     else: fail("bad declaration")
 
 def load_program(paths):
@@ -246,7 +249,7 @@ def load_program(paths):
     for g, info in list(prog.items()):              # pass 2: check bodies
         if info[0] == "global":
             xs = check_params(prog, info[1])
-            prog[g] = ("global", xs, check_expr(prog, desugar(info[2]), xs))
+            prog[g] = ("global", xs, check_expr(prog, desugar(info[2]), xs), info[3])
     return prog
 
 def parse_values(prog, text):
@@ -295,7 +298,7 @@ def machine(prog, ctl, env, fuel):
                 continue
             stack.pop()
             k = node[0]
-            if k == "con": val, mode = (node[1],) + vals, "ret"
+            if k == "con": val, mode = hc((node[1],) + vals), "ret"
             elif k == "prim":
                 r = apply_prim(node[1], list(vals))
                 if r[0] == "abort": return r
@@ -304,6 +307,11 @@ def machine(prog, ctl, env, fuel):
             elif k == "global":
                 if fuel <= 0: return OUT_OF_FUEL
                 fuel, d = fuel - 1, prog[node[1]]
+                hit, h = memo_find(node[1], vals) if d[3] else (None, None)
+                if hit is not None:                         # S-2 hit
+                    val, mode = hit[2], "ret"
+                    continue
+                if h is not None: stack.append(("memo", node[1], vals, h))
                 ctl, env, mode = d[2], bind(d[1], vals, None), "eval"
             else:                                           # call
                 f, xs = vals[0], vals[1:]
@@ -318,7 +326,8 @@ def machine(prog, ctl, env, fuel):
                 stack[-1], mode = ("args", fr[1], fr[2] + (val,), fr[3], fr[4]), "next"
                 continue
             stack.pop()
-            if fr[0] == "let": ctl, env, mode = fr[2], (fr[1], val, fr[3]), "eval"
+            if fr[0] == "memo": memo_store(fr[1], fr[2], fr[3], val)
+            elif fr[0] == "let": ctl, env, mode = fr[2], (fr[1], val, fr[3]), "eval"
             else:
                 for c in fr[1]:
                     if c[0] is None or (isinstance(val, tuple) and val[0] == c[0]): break
@@ -330,29 +339,32 @@ def run(prog, name, args, fuel=DEFAULT_FUEL):
     """Call global function name on args.  The entry call is a GLOBAL step (C-9)."""
     d = prog.get(Sym(name))
     if not (d and d[0] == "global" and len(d[1]) == len(args)): fail("bad entry call %s/%d" % (name, len(args)))
+    memo_clear()
     if fuel <= 0: return OUT_OF_FUEL
-    return machine(prog, d[2], bind(d[1], args, None), fuel - 1)
+    return machine(prog, d[2], bind(d[1], [hc_value(a) for a in args], None), fuel - 1)
 
 # (e) Primitives (section 3, C-7, C-8).  Work lists, no recursion (C-12).
 def is_int(v):
     return type(v) is int
 
 def has_closure(v):
-    todo = [v]
-    while todo:
-        x = todo.pop()
-        if isinstance(x, Closure): return True
-        if isinstance(x, tuple): todo.extend(x[1:])
-    return False
+    return type(v) is not int and info(v)[1]
 
 def kc_equal(a, b):
-    todo = [(a, b)]
+    """S-1: an identical pair is equal (no closure inside: scanned first,
+    C-8); a pair with different structural hashes is not; a pair already
+    compared in this call is not compared again."""
+    todo, seen = [(a, b)], set()
     while todo:
         x, y = todo.pop()
+        if x is y: continue
         if is_int(x):
             if not (is_int(y) and x == y): return False
-        elif not (isinstance(y, tuple) and len(x) == len(y) and x[0] == y[0]): return False
-        else: todo.extend(zip(x[1:], y[1:]))
+        elif not (isinstance(y, tuple) and len(x) == len(y) and x[0] == y[0]
+                  and info(x)[0] == info(y)[0]): return False
+        elif (id(x), id(y)) not in seen:
+            seen.add((id(x), id(y)))
+            todo.extend(zip(x[1:], y[1:]))
     return True
 
 ARITH = {"+": lambda a, b: a + b, "-": lambda a, b: a - b, "*": lambda a, b: a * b,
@@ -386,6 +398,92 @@ def show_result(r):
     out = ["(" + r[0]]
     for v in r[1:]: out.append(" "); show_value(v, out)
     return "".join(out) + ")"
+
+# (h) Strategies (section 7, ADR-016; this part is the whole of them).
+# S-1 Hash-consing.  info(x) = (hash, closure-p, x) for a node or closure: a
+#     structural hash and whether a closure occurs in it, computed once,
+#     bottom up, with a work list (C-12); x is kept so that its id stays
+#     unique.  hc returns the node in HC with the same hash, constructor and
+#     fields (ints by value, other values by identity), else it enters the
+#     new node; one node per hash, so a collision only leaves a copy.  INFO
+#     and HC are emptied when INFO reaches INFO_LIMIT entries (memory
+#     bound); the hash is structural, so MEMO stays valid.
+#     hc_value gives an argument value canonical nodes.
+# S-2 define-memo.  For a call of a memo function whose arguments contain no
+#     closure, MEMO maps the complete argument tuple (compared with
+#     kc_equal: a structural key) to the value.  A hit costs the GLOBAL fuel
+#     unit and skips the body; a miss stores the value when the body
+#     returns.  An abort is never stored.  MEMO lives for one run, and it is
+#     emptied when it holds MEMO_LIMIT entries (memory bound).
+INFO, HC, MEMO, MASK, MEMO_LIMIT = {}, {}, {}, (1 << 61) - 1, 500000
+MEMO_COUNT, INFO_LIMIT = [0], 2000000
+
+def memo_clear():
+    MEMO.clear()
+    MEMO_COUNT[0] = 0
+
+def memo_store(g, vals, h, val):
+    if MEMO_COUNT[0] >= MEMO_LIMIT: memo_clear()
+    MEMO_COUNT[0] += 1
+    MEMO.setdefault(h, []).append((g, vals, val))
+
+def mix(h, x):
+    return hash((h, x)) & MASK
+
+def info(x):
+    if id(x) in INFO: return INFO[id(x)]
+    if len(INFO) >= INFO_LIMIT:
+        INFO.clear()
+        HC.clear()
+    todo = [x]
+    while todo:
+        y = todo[-1]
+        new = [f for f in y[1:] if not is_int(f) and id(f) not in INFO] if isinstance(y, tuple) else []
+        if new:
+            todo.extend(new)
+            continue
+        todo.pop()
+        h, c = (7, True) if isinstance(y, Closure) else (hash(y[0]), False)
+        for f in (y[1:] if isinstance(y, tuple) else ()):
+            fh, fc = (hash(f), False) if is_int(f) else INFO[id(f)][:2]
+            h, c = mix(h, fh), c or fc
+        INFO[id(y)] = (h, c, y)
+    return INFO[id(x)]
+
+def same_fields(a, b):
+    return len(a) == len(b) and a[0] == b[0] and all(
+        (x == y if is_int(x) and is_int(y) else x is y) for x, y in zip(a[1:], b[1:]))
+
+def hc(v):
+    h = info(v)[0]
+    old = HC.get(h)
+    if old is not None and same_fields(old, v): return old
+    HC[h] = v
+    return v
+
+def hc_value(v):
+    done, todo = {}, [v]
+    while todo:
+        y = todo[-1]
+        if not isinstance(y, tuple) or id(y) in done: todo.pop(); continue
+        if HC.get(info(y)[0]) is y:
+            done[id(y)] = y; todo.pop(); continue
+        new = [f for f in y[1:] if isinstance(f, tuple) and id(f) not in done]
+        if new:
+            todo.extend(new)
+            continue
+        todo.pop()
+        done[id(y)] = hc((y[0],) + tuple(done[id(f)] if isinstance(f, tuple) else f for f in y[1:]))
+    return done[id(v)] if isinstance(v, tuple) else v
+
+def memo_find(g, vals):
+    """The entry (g, vals, value) of a memo call, or None; and its hash (None: no memo)."""
+    if any(has_closure(v) for v in vals): return None, None
+    h = hash(g)
+    for v in vals: h = mix(h, hash(v) if is_int(v) else info(v)[0])
+    for e in MEMO.get(h, ()):
+        if e[0] == g and all(a is b or kc_equal(a, b) for a, b in zip(e[1], vals)): return e, h
+    return None, h
 
 # (g) Command line:
 #   interp.py PROGRAM.kc... --call FN [--args TEXT | --args-file PATH] [--fuel N] [--time]

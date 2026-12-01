@@ -11,8 +11,8 @@
 ;;;;
 ;;;;   [[n]]                    = n
 ;;;;   [[x]]                    = x                (a CL lexical variable)
-;;;;   [[(C e1..ek)]]           = (vector 'C [[e1]] .. [[ek]]), or the quoted value
-;;;;                              if every ei is constant (long string literals)
+;;;;   [[(C e1..ek)]]           = (hc (vector 'C [[e1]] .. [[ek]])), or the quoted
+;;;;                              canonical value if every ei is constant
 ;;;;   [[(g e1..ek)]]           = (G [[e1]] .. [[ek]])   G = the LABELS function of g;
 ;;;;                              G starts with (TICK): the GLOBAL fuel step
 ;;;;   [[(p e1..ek)]]           = (P [[e1]] .. [[ek]])   P = native primitive with the
@@ -34,7 +34,9 @@
 ;;;; as the reference interpreter.  Fuel: TICK counts GLOBAL and CALL steps
 ;;;; exactly as C-9 says, so OutOfFuel results are comparable.
 ;;;; Compilation policy: (safety 1) at least, never (safety 0).
-;;;; No memoisation and no hash-consing (C-13).
+;;;; Strategies (ADR-016): the same as kc/ref/interp.lisp part (g), with its
+;;;; functions HC, HC-VALUE and MEMO-FIND.  A define-memo function g becomes
+;;;;   (G xs) = (TICK), then on a hit the stored value, else [[body]], stored.
 
 (in-package #:lean4lisp.kc)
 
@@ -44,8 +46,8 @@
 (defstruct (cprog (:constructor make-cprog (table fns))) table fns)
 
 (defvar *fuel* 0)
-(defvar +true+ (tag "True"))
-(defvar +false+ (tag "False"))
+(defvar +true+ (hc (tag "True")))
+(defvar +false+ (hc (tag "False")))
 
 (defun kc-abort (tg payload) (throw 'kc-abort (list :abort tg payload)))
 (defun tick () (if (<= *fuel* 0) (throw 'kc-abort (out-of-fuel)) (decf *fuel*)))
@@ -86,8 +88,8 @@
         (:int (second node))
         (:var (second node))
         (:con (if (constant-node-p node)       ; a constant value: KC values have no identity
-                  `',(constant-node-value node)
-                  `(vector ',(second node) ,@(mapcar #'tr args))))
+                  `',(hc-value (constant-node-value node))
+                  `(hc (vector ',(second node) ,@(mapcar #'tr args)))))
         (:global `(,(cdr (assoc (second node) fnames)) ,@(mapcar #'tr args)))
         (:prim `(,(cdr (assoc (symbol-name (second node)) *native-prims* :test #'string=))
                  ,@(mapcar #'tr args)))
@@ -118,9 +120,17 @@ global function.  Return a compiled program."
   (let* ((table (kc-load-program pathnames)) (globals '()) (fnames '()))
     (maphash (lambda (g info) (when (eq (car info) :global) (push (cons g info) globals))) table)
     (dolist (g globals) (push (cons (car g) (gensym (symbol-name (car g)))) fnames))
-    (let* ((defs (loop for (g nil params body) in globals
+    (let* ((defs (loop for (g nil params body memo) in globals
                        collect `(,(cdr (assoc g fnames)) ,params (declare (ignorable ,@params))
-                                 (tick) ,(translate body fnames))))
+                                 (tick)
+                                 ,(if memo
+                                      `(multiple-value-bind (hit h) (memo-find ',g (list ,@params))
+                                         (if hit
+                                             (cddr hit)
+                                             (let ((v ,(translate body fnames)))
+                                               (when h (memo-store ',g (list ,@params) h v))
+                                               v)))
+                                      (translate body fnames)))))
            (form `(lambda ()
                     (declare (optimize (safety 1) (speed 1) (debug 0))
                              (sb-ext:muffle-conditions sb-ext:compiler-note))
@@ -138,7 +148,8 @@ global function.  Return a compiled program."
   (let ((def (entry (cprog-table cprog) (find-symbol name *src*))))
     (unless (and (eq (car def) :global) (= (length (second def)) (length args)))
       (fail "bad entry call ~A/~D" name (length args)))
-    (let ((*fuel* fuel))
+    (memo-clear)
+    (let ((*fuel* fuel) (args (mapcar #'hc-value args)))
       (catch 'kc-abort (list :value (apply (gethash name (cprog-fns cprog)) args))))))
 
 (defun kc-compiled-run-text (pathnames name args-text &key (fuel *default-fuel*))

@@ -94,10 +94,6 @@ or to the KC session ENGINE, and return the axiom set of the new constant.
 On failure, signal the condition of the CL kernel or of *KC-ABORT-CONDITIONS*."
   (cond ((not (kc-session-p engine))
          (constant-axioms (add-input env decl :fuel fuel)))
-        ((not (decl-p decl))
-         ;; The KC kernel has no inductive types yet (ROADMAP: KC port of M3).
-         (error 'unsupported-construct
-                :message "the KC kernel does not support inductive declarations yet"))
         (t (multiple-value-bind (status axioms-or-tag message) (kc-session-check engine decl fuel)
              (if (eq status :ok) axioms-or-tag (%signal-kc-abort axioms-or-tag message))))))
 
