@@ -450,16 +450,37 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
 ;;; probe theorems that compute with div, mod and shiftRight appended.  The
 ;;; verdicts (and in the mode assume the extension IDs, which name exactly
 ;;; the operations that are not validated) and the validated flags of the
-;;; operations must agree.
+;;; operations must agree.  What runs where, and why, is chosen from
+;;; measurements: see kc-kernel-natop-corpus-agrees.
 
 (defparameter *natop-probes*
   '(("(Nat.div 7 2)" "3") ("(Nat.mod 7 3)" "1") ("(Nat.shiftRight 12 2)" "3")
     ("(Nat.div 7 0)" "0") ("(Nat.mod 7 0)" "7") ("(Nat.div 7 2)" "2"))
-  "Probe theorems (the last is false).  In the mode assume they are appended
-to every recorded natop input: the extension IDs of a probe name exactly the
-operations that are not validated.  In the modes validated and off, only to
-the first input (the real prelude): on a forged prelude, unfolding can be
-very slow in the CL kernel.")
+  "Probe theorems (the last is false), appended to the real prelude (the
+first input) in every mode and to every forged input in the mode assume.
+In the mode assume the extension IDs of a probe name exactly the operations
+that are not validated.  On the real prelude they compute in every mode.")
+
+(defparameter *natop-forged-probes* '(("(Nat.div 7 2)" "3"))
+  "The probe appended to a forged input (every input but the first) in the
+modes validated and off.  There an operation that is not validated unfolds
+the forged definitions: more probes test only unfolding (measured: 0.2 to
+0.5 s of KC time per input and mode, mostly (Nat.shiftRight 12 2), which
+the forged dite makes run out of fuel), and the validated flags are compared
+without probes.  One probe still separates a KC kernel that computes an
+operation that is not validated (on 4 of the forged inputs the forged div
+gives another value, so the CL kernel rejects it).")
+
+(defparameter *natop-forged-fuel* 2000
+  "CL fuel of a probe on a forged input in the modes validated and off, and
+of a recorded theorem in the mode off or on a forged input in the mode
+validated.  There an operation that is not validated unfolds, and the KC
+kernel is much slower than the CL kernel on large stuck terms: with the
+normal fuel the recorded theorem (Nat.div 4 5) = 0 on the forged dite
+(dite always takes the then branch) took 44 s in the KC kernel (it rejects,
+as the CL kernel does in 0.04 s); with *literal-other-mode-fuel* the
+recorded theorems of the real prelude in the mode off took 6 s and all ran
+out of fuel on both engines.")
 
 (defun record-natop-corpus ()
   "Run the natop tests once with the recording wrappers.  Return the
@@ -515,67 +536,144 @@ or :ABSENT."
   "ITEMS are theorems: a recorded probe of a natop test."
   (every (lambda (d) (and (decl-p d) (eq (lean4lisp.kernel::decl-kind d) :theorem))) items))
 
-(defun natop-replay (segments mode engine)
+(defun natop-fingerprint (v memo)
+  "A hash of the KC value V (integers and constructed values), linear in the
+size of its DAG (MEMO: an EQ table)."
+  (if (simple-vector-p v)
+      (or (gethash v memo)
+          (setf (gethash v memo)
+                (let ((h (sxhash (svref v 0))))
+                  (loop for i from 1 below (length v)
+                        do (setf h (logand most-positive-fixnum (+ (* 31 h) (natop-fingerprint (svref v i) memo)))))
+                  h)))
+      (sxhash v)))
+
+(defun natop-failed-copy (failed)
+  (let ((copy (make-hash-table :test 'eq)))
+    (maphash (lambda (k v) (setf (gethash k copy) v)) failed)
+    copy))
+
+(defun natop-replay (segments mode engine &key (theorem-fuel +default-fuel+) (probe-fuel +default-fuel+) runs)
   "Check SEGMENTS (items mode) in one environment on ENGINE (:CL, :KC or
 :KC-REF).  A segment recorded in the mode off stays off; the others run in
-MODE.  In the mode off, recorded theorems get little fuel
-(*literal-other-mode-fuel*): every operation unfolds; the segment of
-*natop-probes* (recorded mode :probe) keeps the normal fuel.  Return the verdicts
-and a function of a name to its validated flag."
-  (let ((env (make-empty-environment)) (failed (make-hash-table :test 'eq))
-        (session (if (eq engine :cl) :cl (lean4lisp::make-kc-session engine))))
-    (values
-     (loop for (items seg-mode) in segments
-           append (let ((*nat-extension* (if (eq seg-mode :off) :off mode))
-                        (fuel (if (and (eq mode :off) (not (eq seg-mode :probe)) (natop-theorems-p items))
-                                  *literal-other-mode-fuel*
-                                  +default-fuel+)))
-                    (mapcar (lambda (d) (check-one env d :failed failed :fuel fuel :engine session))
-                            items)))
-     (lambda (name) (if (eq engine :cl)
-                        (cl-validated-flag env name)
-                        (let ((*nat-extension* :off)) (kc-validated-flag session name)))))))
+MODE.  A segment of recorded theorems gets THEOREM-FUEL, the segment of
+probes (recorded mode :probe) PROBE-FUEL, the others the normal fuel.
 
-(defun natop-input-segments (segments i mode)
-  "The segments of the recorded input number I replayed in MODE: see
-*natop-probes*.  In the mode off the recorded probes of a forged prelude are
-left out (slow unfolding)."
-  (let ((probes (list (loop for (lhs rhs) in *natop-probes*
-                            append (decls (eq-thm "probe" lhs rhs lhs)))
-                      :probe)))
-    (append (if (and (eq mode :off) (plusp i))
-                (remove-if (lambda (sg) (natop-theorems-p (first sg))) segments)
-                segments)
-            (and (or (eq mode :assume) (zerop i)) (list probes)))))
+RUNS (KC engines only): a cons whose car lists the earlier replays on
+ENGINE in MODE.  The KC kernel is a function of the environment, the item,
+the trust mode and the fuel, so the replay starts after the longest prefix
+of steps (item as KC value, trust mode, fuel) that it shares with an earlier
+replay, from the KC environment and the failed names after that prefix (the
+inputs share 27 to 164 of their 140 to 164 items).  A fingerprint selects
+the earlier replay; KC-EQUAL confirms the prefix.  Return the verdicts of
+the steps after that prefix (all of them on the CL kernel) and a function of
+a name to its validated flag at the end of the input, and the fuel of each
+returned verdict."
+  (let* ((kc (not (eq engine :cl)))
+         (session (if kc (lean4lisp::make-kc-session engine) :cl))
+         (env (make-empty-environment))
+         (failed (make-hash-table :test 'eq))
+         (fp-memo (make-hash-table :test 'eq))
+         (steps (loop for (items seg-mode) in segments
+                      append (let ((ext (if (eq seg-mode :off) :off mode))
+                                   (fuel (cond ((eq seg-mode :probe) probe-fuel)
+                                               ((natop-theorems-p items) theorem-fuel)
+                                               (t +default-fuel+))))
+                               (mapcar (lambda (d)
+                                         (let ((enc (and kc (lean4lisp::kc-encode-decl d (lean4lisp::kc-session-memo session)))))
+                                           (list d ext fuel enc (and kc (natop-fingerprint enc fp-memo)))))
+                                       items))))
+         (start 0) (from '()))
+    (when kc
+      (dolist (run (car runs))
+        (let ((n (or (mismatch steps run :test (lambda (s r)
+                                                 (and (eq (second s) (second r)) (eql (third s) (third r))
+                                                      (eql (fifth s) (fifth r)))))
+                     (length steps))))
+          (when (> n start) (setf start n from run))))
+      (setf start (or (mismatch steps from :end1 start :end2 start
+                                           :test (lambda (s r)
+                                                   (lean4lisp.kc::kc-equal (fourth s) (fourth r))))
+                      start))
+      (when (plusp start)
+        (destructuring-bind (tree failed-after) (nthcdr 5 (nth (1- start) from))
+          (setf (lean4lisp::kc-session-tree session) tree
+                failed (natop-failed-copy failed-after)))))
+    (let* ((new '())
+           (verdicts (loop for step in (nthcdr start steps)
+                           collect (destructuring-bind (d ext fuel &rest enc) step
+                                     (declare (ignore enc))
+                                     (prog1 (let ((*nat-extension* ext))
+                                              (check-one env d :failed failed :fuel fuel :engine session))
+                                       (when kc
+                                         (push (append step (list (lean4lisp::kc-session-tree session)
+                                                                  (natop-failed-copy failed)))
+                                               new)))))))
+      (when kc (push (append (subseq from 0 start) (nreverse new)) (car runs)))
+      (values verdicts
+              (lambda (name) (if kc
+                                 (let ((*nat-extension* :off)) (kc-validated-flag session name))
+                                 (cl-validated-flag env name)))
+              (mapcar #'third (nthcdr start steps))))))
+
+(defun natop-probe-segment (probes)
+  (list (loop for (lhs rhs) in probes append (decls (eq-thm "probe" lhs rhs lhs))) :probe))
 
 (deftest kc-kernel-natop-corpus-agrees ()
-  (let ((stats (make-diff-stats)) (inputs (natop-corpus)) (i 0) (excluded 0))
+  ;; Every input in every mode: the verdicts (axioms, extension IDs) of all
+  ;; its declarations and recorded theorems, and the validated flags of
+  ;; *natop-names*.  Probes: *natop-probes* on the real prelude in every
+  ;; mode and on the forged inputs in the mode assume; *natop-forged-probes*
+  ;; on the forged inputs in the modes validated and off.  Little fuel
+  ;; (*natop-forged-fuel*) where an operation that is not validated unfolds.
+  ;; KC reference kernel: the mode validated on inputs 0 (the real
+  ;; prelude), 8 (Nat.div in a later segment) and 24 (Nat.sub declared in
+  ;; the mode off).
+  ;; Measured (compiled KC kernel; the CL kernel takes about 0.01 s per
+  ;; replay): the test took 111 s.  The KC prelude alone costs 0.3 to 0.8 s
+  ;; per input and mode (75 replays, 35 s), KC-ref 2 s per input: hence
+  ;; the shared prefixes (natop-replay; 19 s of KC time remain, 4 s KC-ref).
+  ;; Input 15 (forged dite) in the mode validated took 44 s (one recorded
+  ;; theorem, see *natop-forged-fuel*), the six probes on it 1.2 s and 1.7 s
+  ;; (validated, off) with every verdict a resource verdict on both
+  ;; engines; the recorded theorems of input 0 in the mode off 6 s, all
+  ;; resource verdicts.  Now the test takes about 25 s.
+  (let ((stats (make-diff-stats)) (inputs (natop-corpus)) (excluded 0)
+        (runs (make-hash-table :test 'equal)))
     (check (>= (length inputs) 12) "only ~D natop inputs recorded" (length inputs))
-    (dolist (recorded inputs)
-      (dolist (mode '(:validated :assume :off))
-        (let ((segments (natop-input-segments recorded i mode)))
-          (let ((label (format nil "natop input ~D (~(~A~))" i mode))
-                (before (ds-excluded stats)))
-            (multiple-value-bind (cl cl-flag) (natop-replay segments mode :cl)
-              (dolist (e (if (and (eq mode :validated) (zerop (mod i 8))) '(:kc :kc-ref) '(:kc)))
-                (multiple-value-bind (kc kc-flag) (natop-replay segments mode e)
-                  (compare-verdict-lists label cl kc stats e)
-                  ;; The probes of the real prelude compute in every mode.
-                  (when (zerop i)
-                    (dolist (v (append (last cl (length *natop-probes*)) (last kc (length *natop-probes*))))
-                      (check (not (resource-verdict-p v)) "~A: a probe ran out of resources: ~A" label
-                             (verdict-message v))))
-                  (dolist (n *natop-names*)
-                    (check (eq (funcall cl-flag n) (funcall kc-flag n))
-                           "~A: ~A validated: CL ~S, ~A ~S" label n (funcall cl-flag n) e
-                           (funcall kc-flag n))))))
-            ;; Only unfolding in the mode off may exhaust the fuel.
-            (unless (eq mode :off)
-              (check (= before (ds-excluded stats)) "~A: resource verdicts" label))
-            (when (eq mode :off) (incf excluded (- (ds-excluded stats) before))))))
-      (incf i))
+    (loop
+      for recorded in inputs for i from 0
+      do (dolist (mode '(:validated :assume :off))
+           (let* ((forged (plusp i))
+                  (little-probes (and forged (not (eq mode :assume))))
+                  (little-theorems (or (eq mode :off) (and forged (eq mode :validated))))
+                  (probes (if little-probes *natop-forged-probes* *natop-probes*))
+                  (segments (append recorded (list (natop-probe-segment probes))))
+                  (fuels (list :theorem-fuel (if little-theorems *natop-forged-fuel* +default-fuel+)
+                               :probe-fuel (if little-probes *natop-forged-fuel* +default-fuel+)))
+                  (label (format nil "natop input ~D (~(~A~))" i mode))
+                  (before (ds-excluded stats)))
+             (multiple-value-bind (cl cl-flag cl-fuels) (apply #'natop-replay segments mode :cl fuels)
+               (dolist (e (if (and (eq mode :validated) (member i '(0 8 24))) '(:kc :kc-ref) '(:kc)))
+                 (multiple-value-bind (kc kc-flag kc-fuels)
+                     (apply #'natop-replay segments mode e
+                            :runs (or (gethash (list e mode) runs) (setf (gethash (list e mode) runs) (list '())))
+                            fuels)
+                   (compare-verdict-lists label (last cl (length kc)) kc stats e)
+                   ;; Only a step with little fuel may exhaust it: the
+                   ;; probes of the real prelude compute in every mode.
+                   (loop for v in (append cl kc) for fuel in (append cl-fuels kc-fuels)
+                         do (check (not (and (resource-verdict-p v) (= fuel +default-fuel+)))
+                                   "~A: ~A ran out of resources: ~A" label
+                                   (and (verdict-name v) (name-to-string (verdict-name v)))
+                                   (verdict-message v)))
+                   (dolist (n *natop-names*)
+                     (check (eq (funcall cl-flag n) (funcall kc-flag n))
+                            "~A: ~A validated: CL ~S, ~A ~S" label n (funcall cl-flag n) e
+                            (funcall kc-flag n))))))
+             (incf excluded (- (ds-excluded stats) before)))))
     (check (> (ds-compared stats) 3000))
-    (format t "~&  kc-kernel-natop-corpus: ~D inputs, ~D verdicts compared, ~D resource excluded (mode off)~%"
+    (format t "~&  kc-kernel-natop-corpus: ~D inputs, ~D verdicts compared, ~D resource excluded~%"
             (length inputs) (ds-compared stats) excluded)))
 
 ;;; NATOP-TERM on the KC kernel: each premise of the checked-term builder
