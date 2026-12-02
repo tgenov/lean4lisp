@@ -441,13 +441,15 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
     (check (plusp (ds-compared stats)))))
 
 ;;; ------------------------------------------------------------------
-;;; NATOP-DIV, NATOP-MOD, NATOP-SHR (ADR-025): div, mod and shiftRight.
+;;; NATOP-DIV, NATOP-MOD, NATOP-SHR (ADR-025): div, mod and shiftRight;
+;;; NATOP-GCD, NATOP-BW (ADR-027): gcd, land, lor and xor.
 ;;; The inputs of the natop tests of test-literal.lisp (the prelude
-;;; fixture, its forgeries, the dependency splits and the ill-typed lemma),
+;;; fixtures, their forgeries, the dependency splits, the ill-typed lemma,
+;;; the helpers as axioms or checked with an extension),
 ;;; recorded by wrappers around NATOP-PRELUDE-ENV (a new environment) and
 ;;; CHECK-ALL with :ENV (later items and theorems in that environment, with
 ;;; their mode).  Each input is replayed in the three trust modes, with
-;;; probe theorems that compute with div, mod and shiftRight appended.  The
+;;; probe theorems that compute with the operations appended.  The
 ;;; verdicts (and in the mode assume the extension IDs, which name exactly
 ;;; the operations that are not validated) and the validated flags of the
 ;;; operations must agree.  What runs where, and why, is chosen from
@@ -459,7 +461,25 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
   "Probe theorems (the last is false), appended to the real prelude (the
 first input) in every mode and to every forged input in the mode assume.
 In the mode assume the extension IDs of a probe name exactly the operations
-that are not validated.  On the real prelude they compute in every mode.")
+that are not validated.  On the real prelude they compute in every mode.
+The inputs of the gcd and bitwise tests use *gcd-bw-probes* instead.")
+
+(defparameter *gcd-bw-probes*
+  '(("(Nat.gcd 12 18)" "6") ("(Nat.land 12 10)" "8") ("(Nat.lor 12 10)" "14")
+    ("(Nat.xor 12 10)" "6") ("(Nat.gcd 7 0)" "7") ("(Nat.xor 12 10)" "7"))
+  "As *natop-probes*, for the inputs of the prelude prelude-gcd-bitwise.")
+
+(defparameter *gcd-bw-theorem-fuel* 200000
+  "Fuel of a recorded theorem of the real prelude-gcd-bitwise (among them a
+gcd and an xor of 30000-bit literals).  Validated acceleration decides each
+one with far less on both kernels; a KC kernel that does not validate an
+operation (a bug, or a mutant such as kc-natop-bw-rows-ignore-op) unfolds
+it and must run out of fuel quickly, not after an hour (unfolding the xor
+of 4000-bit literals took 583 s on KC, ADR-027).")
+
+(defparameter *gcd-bw-forged-probes* '(("(Nat.gcd 12 18)" "6") ("(Nat.lor 12 10)" "14"))
+  "As *natop-forged-probes*, for the forged inputs of prelude-gcd-bitwise:
+gcd and a bitwise operation (forged lor is bitwise and: 8, not 14).")
 
 (defparameter *natop-forged-probes* '(("(Nat.div 7 2)" "3"))
   "The probe appended to a forged input (every input but the first) in the
@@ -503,10 +523,11 @@ inputs, each a list of segments (items mode), in order."
     (unwind-protect
          (let ((*standard-output* (make-broadcast-stream))
                (*failures* 0) (*checks* 0) (*image-tainted* nil)
-               (*natop-prelude-env* nil))
+               (*natop-prelude-env* nil) (*gcd-bw-env* nil))
            (dolist (entry (reverse *tests*))
              (let ((name (symbol-name (car entry))))
-               (when (some (lambda (p) (eql 0 (search p name))) '("LITERAL-NATOP-" "R-LIT-7-"))
+               (when (some (lambda (p) (eql 0 (search p name)))
+                           '("LITERAL-NATOP-" "R-LIT-7-" "LITERAL-GCD-BITWISE-" "R-LIT-8-"))
                  (handler-case (funcall (cdr entry)) (serious-condition () nil))))))
       (sb-int:unencapsulate 'natop-prelude-env 'record-natop)
       (sb-int:unencapsulate 'check-all 'record-natop))
@@ -515,7 +536,14 @@ inputs, each a list of segments (items mode), in order."
 (defvar *natop-corpus* nil)
 (defun natop-corpus () (or *natop-corpus* (setf *natop-corpus* (record-natop-corpus))))
 
-(defparameter *natop-names* '("Nat.ble" "Nat.sub" "Nat.div" "Nat.mod" "Nat.shiftRight"))
+(defparameter *natop-names* '("Nat.ble" "Nat.sub" "Nat.div" "Nat.mod" "Nat.shiftRight"
+                               "Nat.beq" "Nat.add" "Nat.gcd" "Nat.land" "Nat.lor" "Nat.xor"))
+
+(defun gcd-bw-input-p (recorded)
+  "RECORDED (a natop input) is built on prelude-gcd-bitwise: its first
+segment declares Nat.gcd."
+  (some (lambda (d) (and (decl-p d) (string= "Nat.gcd" (name-to-string (decl-name d)))))
+        (first (first recorded))))
 
 (defun kc-validated-flag (session name)
   "The NATOP-VALID flag of NAME in the KC environment of SESSION: T, NIL,
@@ -567,8 +595,8 @@ replay, from the KC environment and the failed names after that prefix (the
 inputs share 27 to 164 of their 140 to 164 items).  A fingerprint selects
 the earlier replay; KC-EQUAL confirms the prefix.  Return the verdicts of
 the steps after that prefix (all of them on the CL kernel) and a function of
-a name to its validated flag at the end of the input, and the fuel of each
-returned verdict."
+a name to its validated flag at the end of the input, the fuel of each
+returned verdict, and the session (:CL on the CL kernel)."
   (let* ((kc (not (eq engine :cl)))
          (session (if kc (lean4lisp::make-kc-session engine) :cl))
          (env (make-empty-environment))
@@ -577,6 +605,11 @@ returned verdict."
          (steps (loop for (items seg-mode) in segments
                       append (let ((ext (if (eq seg-mode :off) :off mode))
                                    (fuel (cond ((eq seg-mode :probe) probe-fuel)
+                                               ;; Recorded in the mode off: nothing
+                                               ;; accelerates (literal-gcd-bitwise-validated
+                                               ;; checks that a 30000-bit gcd does not compute).
+                                               ((and (eq seg-mode :off) (natop-theorems-p items))
+                                                *natop-forged-fuel*)
                                                ((natop-theorems-p items) theorem-fuel)
                                                (t +default-fuel+))))
                                (mapcar (lambda (d)
@@ -614,7 +647,13 @@ returned verdict."
               (lambda (name) (if kc
                                  (let ((*nat-extension* :off)) (kc-validated-flag session name))
                                  (cl-validated-flag env name)))
-              (mapcar #'third (nthcdr start steps))))))
+              (mapcar #'third (nthcdr start steps))
+              session))))
+
+(defvar *natop-runs* nil
+  "The KC replays of kc-kernel-natop-corpus-agrees, by (engine mode), until
+kc-kernel-natop-fix-parts-and-equations reuses the replay of the prelude
+prelude-gcd-bitwise (4 s) and drops them.")
 
 (defun natop-probe-segment (probes)
   (list (loop for (lhs rhs) in probes append (decls (eq-thm "probe" lhs rhs lhs))) :probe))
@@ -637,19 +676,46 @@ returned verdict."
   ;; theorem, see *natop-forged-fuel*), the six probes on it 1.2 s and 1.7 s
   ;; (validated, off) with every verdict a resource verdict on both
   ;; engines; the recorded theorems of input 0 in the mode off 6 s, all
-  ;; resource verdicts.  Now the test takes about 25 s.
-  (let ((stats (make-diff-stats)) (inputs (natop-corpus)) (excluded 0)
-        (runs (make-hash-table :test 'equal)))
+  ;; resource verdicts.  Then the test took about 25 s; with the gcd and
+  ;; bitwise inputs below about 50 s.
+  ;; The inputs on prelude-gcd-bitwise (ADR-027) follow, recorded from
+  ;; literal-gcd-bitwise-* and r-lit-8-*: the first is the real prelude
+  ;; (with the theorems of literal-gcd-bitwise-validated, among them a gcd
+  ;; and an xor of 30000-bit literals), the others are forged (forgeries,
+  ;; dependency splits, lemmas as axioms, the helper variants).  They use
+  ;; *gcd-bw-probes*.  Their modes are chosen from measurements (compiled
+  ;; KC kernel): the prelude costs 2.4 s per mode, a forged input 0.2 to
+  ;; 2 s per mode after the shared prefix.  None runs in the mode off: there
+  ;; NATOP-VALID never runs (make-constant) and the probes only unfold
+  ;; (1.2 s each for land, lor and xor on the real prelude); the segments
+  ;; recorded in the mode off (the 30000-bit gcd and xor that must not
+  ;; compute) stay off in every replay.  A forged input runs in the mode
+  ;; validated (validated flags, probes), and in the mode assume only if it
+  ;; was recorded in that mode (the helper checked with an extension, where
+  ;; checked-value decides); the real prelude runs in both.
+  (let* ((stats (make-diff-stats)) (inputs (natop-corpus)) (excluded 0)
+         (runs (setf *natop-runs* (make-hash-table :test 'equal)))
+         (gcd-start (position-if #'gcd-bw-input-p inputs)))
     (check (>= (length inputs) 12) "only ~D natop inputs recorded" (length inputs))
+    (check (and gcd-start (>= (- (length inputs) gcd-start) 12)) "only ~D gcd/bitwise inputs recorded"
+           (and gcd-start (- (length inputs) gcd-start)))
     (loop
       for recorded in inputs for i from 0
-      do (dolist (mode '(:validated :assume :off))
-           (let* ((forged (plusp i))
-                  (little-probes (and forged (not (eq mode :assume))))
+      for gcd-bw = (and gcd-start (>= i gcd-start))
+      for forged = (not (eql i (if gcd-bw gcd-start 0)))
+      do (dolist (mode (cond ((not gcd-bw) '(:validated :assume :off))
+                             ((or (not forged) (find :assume recorded :key #'second)) '(:validated :assume))
+                             (t '(:validated))))
+           (let* ((little-probes (and forged (not (eq mode :assume))))
                   (little-theorems (or (eq mode :off) (and forged (eq mode :validated))))
-                  (probes (if little-probes *natop-forged-probes* *natop-probes*))
+                  (probes (cond ((and gcd-bw little-probes) *gcd-bw-forged-probes*)
+                                (gcd-bw *gcd-bw-probes*)
+                                (little-probes *natop-forged-probes*)
+                                (t *natop-probes*)))
                   (segments (append recorded (list (natop-probe-segment probes))))
-                  (fuels (list :theorem-fuel (if little-theorems *natop-forged-fuel* +default-fuel+)
+                  (fuels (list :theorem-fuel (cond (little-theorems *natop-forged-fuel*)
+                                                   (gcd-bw *gcd-bw-theorem-fuel*)
+                                                   (t +default-fuel+))
                                :probe-fuel (if little-probes *natop-forged-fuel* +default-fuel+)))
                   (label (format nil "natop input ~D (~(~A~))" i mode))
                   (before (ds-excluded stats)))
@@ -661,9 +727,10 @@ returned verdict."
                             fuels)
                    (compare-verdict-lists label (last cl (length kc)) kc stats e)
                    ;; Only a step with little fuel may exhaust it: the
-                   ;; probes of the real prelude compute in every mode.
+                   ;; probes of the real prelude compute in every mode, and
+                   ;; so do the recorded theorems of the real gcd prelude.
                    (loop for v in (append cl kc) for fuel in (append cl-fuels kc-fuels)
-                         do (check (not (and (resource-verdict-p v) (= fuel +default-fuel+)))
+                         do (check (not (and (resource-verdict-p v) (>= fuel *gcd-bw-theorem-fuel*)))
                                    "~A: ~A ran out of resources: ~A" label
                                    (and (verdict-name v) (name-to-string (verdict-name v)))
                                    (verdict-message v)))
@@ -781,6 +848,118 @@ returned verdict."
 
 (defun name* (n) (lean4lisp::kc-encode-name (nm n)))
 
+;;; NATOP-GCD, NATOP-BW on the KC kernel: the extraction of the parts of
+;;; WellFounded.Nat.fix (T-APP inversion, checked-value) and the equations
+;;; (as r-lit-8-fix-parts-by-inversion and
+;;; literal-gcd-bitwise-equations-are-well-typed for the CL kernel).  The
+;;; compiled engine only: the prelude costs 10 s on the reference
+;;; interpreter, which kc-kernel-export-fixtures-agree runs on the same
+;;; prelude (prelude-gcd-bitwise-thms).  The environment is the replay of
+;;; the prelude by kc-kernel-natop-corpus-agrees when that test ran before
+;;; (*natop-runs*), else a new replay.
+
+(defun gcd-bw-kc-scope ()
+  "The KC scope (Scope env () ·) after prelude-gcd-bitwise, in the mode off;
+the four operations must be validated."
+  (multiple-value-bind (verdicts flag fuels session)
+      (natop-replay (list (list (gcd-bw-items) :validated)) :validated :kc
+                    :runs (or (and *natop-runs* (gethash (list :kc :validated) *natop-runs*)) (list '())))
+    (declare (ignore fuels))
+    (setf *natop-runs* nil)
+    (dolist (v verdicts)
+      (check (eq :accepted (verdict-status v))))
+    (dolist (n '("Nat.gcd" "Nat.land" "Nat.lor" "Nat.xor"))
+      (check (eq t (funcall flag n)) "~A is not validated" n))
+    (let ((*nat-extension* :off))
+      (lean4lisp::kc-value "Scope" (lean4lisp::kc-session-env session) (lean4lisp.kc:kc-list '())
+                           (lean4lisp::kc-value "Ctx" 0 (lean4lisp.kc:kc-list '()))))))
+
+(deftest kc-kernel-natop-fix-parts-and-equations ()
+  (let* ((e :kc)
+         (s (gcd-bw-kc-scope))
+         (nil-l (lean4lisp.kc:kc-list '()))
+         (none (lean4lisp::kc-value "None"))
+         (env (svref s 1)))
+    (labels ((kv (&rest args) (apply #'lean4lisp::kc-value args))
+             (const (n) (kv "Const" (name* n) nil-l))
+             (some-of (v) (kv "Some" v))
+             (typed (term ty) (some-of (kv "MkPair" term ty)))
+             (value-of (n)              ; the value of a constant of env
+               (let ((c (kc-fn e "env-lookup" env (name* n))))
+                 (svref (svref c 1) 5)))
+             (parts (helper fn) (kc-fn e "fix-parts" s (name* helper) fn))
+             (inversion (v head n) (kc-fn e "t-app-inversion" s v (name* head) n))
+             (items-of (r) (lean4lisp::kc-list-items (svref (svref r 1) 1))))
+      (let* ((bool (const "Bool"))
+             (and-fn (typed (const "Bool.and") (kv "Pi" bool (kv "Pi" bool bool))))
+             (gcd-parts (parts "Nat.gcd._unary" none)))
+        ;; The four parts of fix, typed by the domains of its type; levels 1 1.
+        (check (kc-some-p gcd-parts))
+        (when (kc-some-p gcd-parts)
+          (check (= 4 (length (items-of gcd-parts))))
+          (check (lean4lisp.kc::kc-equal (svref (svref gcd-parts 1) 2)
+                                         (lean4lisp.kc:kc-list (list (kv "Succ" (kv "Zero")) (kv "Succ" (kv "Zero"))))))
+          (dolist (p (items-of gcd-parts))
+            (check (kc-true-p (kc-fn e "defeq" s (kc-fn e "infer" s (svref (svref p 1) 1)) (svref (svref p 1) 2))))))
+        (check (= 4 (length (items-of (parts "Nat.bitwise._unary" and-fn)))))
+        ;; The bitwise helper is a λ: without fn, or with fn of another type.
+        (check (not (kc-some-p (parts "Nat.bitwise._unary" none))))
+        (check (not (kc-some-p (parts "Nat.bitwise._unary" (typed (const "Nat.zero") (const "Nat"))))))
+        ;; The gcd helper is not a λ; Nat.land is not fix applied; Nat has
+        ;; no value; No.such is not declared.
+        (check (not (kc-some-p (parts "Nat.gcd._unary" and-fn))))
+        (check (not (kc-some-p (parts "Nat.land" none))))
+        (check (not (kc-some-p (parts "Nat" none))))
+        (check (not (kc-some-p (parts "No.such" none))))
+        ;; T-APP inversion: the head, the number of arguments, a Π type.
+        (let ((land-v (value-of "Nat.land")) (gcd-v (value-of "Nat.gcd._unary")))
+          (check (= 1 (length (items-of (inversion land-v "Nat.bitwise" 1)))))
+          (check (not (kc-some-p (inversion land-v "Nat.gcd" 1))))
+          (check (not (kc-some-p (inversion gcd-v "WellFounded.Nat.fix" 3))))
+          (check (not (kc-some-p (inversion (some-of (kv "App" (svref gcd-v 1) (kv "NatLit" 0))) "WellFounded.Nat.fix" 4))))
+          (check (not (kc-some-p (inversion (some-of (kv "App" (const "Nat.zero") (kv "NatLit" 0))) "Nat.zero" 1))))
+          (check (not (kc-some-p (inversion none "Nat.zero" 0)))))
+        ;; checked-value: a helper whose assumption set has an extension ID
+        ;; gives no parts; the same constant with only an axiom gives them.
+        (flet ((helper-with (ax)
+                 (let* ((c (svref (kc-fn e "env-lookup" env (name* "Nat.gcd._unary")) 1))
+                        (copy (copy-seq c)))
+                   (setf (svref copy 1) (name* "Test.helper") (svref copy 8) (lean4lisp.kc:kc-list ax))
+                   (kv "Scope" (kc-fn e "env-insert" env (name* "Test.helper") copy) nil-l (svref s 3)))))
+          (check (not (kc-some-p (kc-fn e "fix-parts" (helper-with (list (kv "Ext" (name* "Nat.pow"))))
+                                        (name* "Test.helper") none))))
+          (check (kc-some-p (kc-fn e "fix-parts" (helper-with (list (name* "propext")))
+                                   (name* "Test.helper") none)))))
+      ;; The equations of NATOP-GCD and NATOP-BW, all of them, and each one
+      ;; holds for the real operations.
+      (let ((sxy (kc-fn e "push-locals" s (lean4lisp.kc:kc-list (list (const "Nat") (const "Nat")))))
+            (fix '("EqBEqN" "EqBEqB" "EqDT" "EqDF" "EqIT" "EqEDef" "EqWFix" "EqGFix")))
+        (dolist (c '(("OpGcd" "Nat.gcd") ("OpLand" "Nat.land") ("OpLor" "Nat.lor") ("OpXor" "Nat.xor")))
+          (let ((tags (lean4lisp::kc-list-items (svref (kc-fn e "natop-fuel-equations" (kv (first c))) 1)))
+                (want (if (string= (second c) "Nat.gcd") fix (append fix '("EqRow" "EqRow" "EqRow" "EqRow")))))
+            (check (equal (mapcar #'lean4lisp::kc-ctor-name tags) want) "the equations of ~A" (second c))
+            (dolist (tag tags)
+              (check (kc-true-p (kc-fn e "fuel-equation-holds?" sxy (name* (second c)) tag))
+                     "~A ~A does not hold" (second c) (lean4lisp::kc-ctor-name tag)))))))
+    ;; A fix with no universe level: the inversion reads the parts (levels
+    ;; ()), fix-parts refuses them (exactly two levels), and W-FIX and the
+    ;; step give (False), never a term at a missing level.
+    (let* ((s0 (kc-natop-scope (append (decls *lit-nat-bool-eq*)
+                                       (decls "(axiom WellFounded.Nat.fix () (-> Nat Nat Nat Nat Nat))
+                                               (def Nat.gcd._unary () Nat
+                                                 (WellFounded.Nat.fix Nat.zero Nat.zero Nat.zero Nat.zero))"))
+                               e))
+           (parts (kc-fn e "fix-inversion" s0 (name* "Nat.gcd._unary") (lean4lisp::kc-value "None")))
+           (nat (lean4lisp::kc-value "Const" (name* "Nat") (lean4lisp.kc:kc-list '())))
+           (sxy (kc-fn e "push-locals" s0 (lean4lisp.kc:kc-list (list nat nat)))))
+      (check (and (kc-some-p parts)
+                  (= 4 (length (lean4lisp::kc-list-items (svref (svref parts 1) 1))))
+                  (null (lean4lisp::kc-list-items (svref (svref parts 1) 2)))))
+      (check (not (kc-some-p (kc-fn e "fix-parts" s0 (name* "Nat.gcd._unary") (lean4lisp::kc-value "None")))))
+      (dolist (tag '("EqWFix" "EqGFix"))
+        (check (not (kc-true-p (kc-fn e "fuel-equation-holds?" sxy (name* "Nat.gcd") (lean4lisp::kc-value tag))))
+               "~A holds for a fix with no level" tag)))))
+
 ;;; ------------------------------------------------------------------
 ;;; 2. Declarations built directly (input values the surface syntax cannot
 ;;; write)
@@ -836,9 +1015,16 @@ returned verdict."
 ;;; 4. NDJSON fixtures
 
 (defun export-fixture-paths ()
-  (directory (merge-pathnames (make-pathname :directory '(:relative :wild-inferiors)
-                                             :name :wild :type "ndjson")
-                              (asdf:system-relative-pathname "lean4lisp" "test/data/export/"))))
+  "Every fixture, except X.ndjson when X-thms.ndjson exists: the natop
+preludes, whose -thms variant is the same export with theorems appended
+(the same verdicts, and more).  Each costs 4 to 15 s on the KC engines."
+  (let ((all (directory (merge-pathnames (make-pathname :directory '(:relative :wild-inferiors)
+                                                        :name :wild :type "ndjson")
+                                         (asdf:system-relative-pathname "lean4lisp" "test/data/export/")))))
+    (remove-if (lambda (p)
+                 (find (concatenate 'string (pathname-name p) "-thms") all
+                       :key #'pathname-name :test #'string=))
+               all)))
 
 (defun export-verdicts (path engine &optional (mode :validated))
   (with-open-file (in path :external-format :utf-8)
@@ -846,11 +1032,23 @@ returned verdict."
 
 (deftest kc-kernel-export-fixtures-agree ()
   ;; Every fixture on both KC engines in the mode validated, and on the
-  ;; compiled engine in the mode assume.  Any difference fails.
+  ;; compiled engine in the mode assume.  Any difference fails.  The natop
+  ;; preludes (natop/*-thms) run on the reference interpreter only:
+  ;; kc-kernel-natop-corpus-agrees replays the same preludes on the
+  ;; compiled engine in these modes, with theorems that compute with the
+  ;; operations (5 s saved).
   (let ((stats (make-diff-stats)) (paths (export-fixture-paths)))
     (check (> (length paths) 10))
+    ;; A fixture left out (export-fixture-paths) is a prefix of its -thms
+    ;; variant, byte for byte.
+    (dolist (p (set-difference (all-fixtures) paths :test #'equal))
+      (let ((a (lean4lisp.kc:kc-read-octets p))
+            (b (lean4lisp.kc:kc-read-octets (make-pathname :name (concatenate 'string (pathname-name p) "-thms")
+                                                           :defaults p))))
+        (check (and (< (length a) (length b)) (null (mismatch a b :end2 (length a))))
+               "~A is not a prefix of its -thms variant" (file-namestring p))))
     (dolist (p paths)
-      (dolist (run '((:validated :kc :kc-ref) (:assume :kc)))
+      (dolist (run (if (search "/natop/" (namestring p)) '((:validated :kc-ref)) '((:validated :kc :kc-ref) (:assume :kc))))
         (let ((cl (handler-case (export-verdicts p :cl (first run)) (serious-condition () :error))))
           (unless (eq cl :error)            ; unreadable fixtures are reader tests
             (dolist (e (rest run))

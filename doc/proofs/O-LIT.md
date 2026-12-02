@@ -1,6 +1,6 @@
 # O-LIT: soundness of the literal rules
 
-Status: sketched (written argument, not mechanised), 2026-12-01; `div`, `mod` and `shiftRight` added 2026-12-02 (ADR-025). Obligations O-LIT-1 and O-LIT-2 of CORRECTNESS.md. Rules: SPECIFICATION.md §4.8 (T-NATLIT, T-STRLIT, NAT-SHAPE, BOOL-SHAPE, STR-SHAPE), §5.3 (R-NATOP), §6.1 (C-NATLIT, C-STRLIT), §7.3 (NATOP-VALID), §9.5 (extensions). Code: `kernel/literal.kc` (KC kernel) and `src/kernel/literal.lisp` (CL prototype). In the KC kernel the validation flag is the `validated` field of the constant, the Lisp functions of F6 are the KC functions `natop-compute`, `nat-pow`, `nat-gcd` and `bitwise` (from the primitives of calculus.md §3), and the recording of an assumed use is the `allowed` list of the mode (NatAssume allowed), which every constant checked in that mode records (kernel/encoding.md §5).
+Status: sketched (written argument, not mechanised), 2026-12-01; `div`, `mod` and `shiftRight` added 2026-12-02 (ADR-025); `gcd`, `land`, `lor` and `xor` added 2026-12-02 (ADR-027). Obligations O-LIT-1 and O-LIT-2 of CORRECTNESS.md. Rules: SPECIFICATION.md §4.8 (T-NATLIT, T-STRLIT, NAT-SHAPE, BOOL-SHAPE, STR-SHAPE), §5.3 (R-NATOP), §6.1 (C-NATLIT, C-STRLIT), §7.3 (NATOP-VALID), §9.5 (extensions). Code: `kernel/literal.kc` (KC kernel) and `src/kernel/literal.lisp` (CL prototype). In the KC kernel the validation flag is the `validated` field of the constant, the Lisp functions of F6 are the KC functions `natop-compute`, `nat-pow`, `nat-gcd` and `bitwise` (from the primitives of calculus.md §3), and the recording of an assumed use is the `allowed` list of the mode (NatAssume allowed), which every constant checked in that mode records (kernel/encoding.md §5).
 
 ## 1. Setting
 
@@ -48,7 +48,7 @@ Let ⊢ be the judgments of the core theory: SPECIFICATION.md §4 to §7 without
 - (F4) E is monotone and a name is declared once (ENV-2, D-FRESH). So the constant that R-NATOP finds by name later is the constant that was validated, with the same value. The flag is kernel data (the `extra` slot), never input.
 - (F5) NAT-SHAPE and the exact type `Nat → Nat → Nat` (or `→ Bool` with BOOL-SHAPE) were checked at validation time and are checked again at each use.
 - (F6) The Lisp function `f` computes the mathematical function of the equations: `+`; `max 0 (a-b)`; `*`; `expt`; `ash a b` (0 for a = 0); `=`; `<=`; `floor a b` (0 for b = 0); `mod a b` (a for b = 0); `ash a (-b)` (0 for b ≥ len(a)). This is a trusted fact about SBCL integers (SOUNDNESS.md §2.3, assumption A-HOST).
-- (F7) For `div`, `mod` and `shiftRight` the terms of the equations are built by NATOP-TERM (SPECIFICATION.md §7.3): each premise of T-CONST, T-APP, T-LAM, T-VAR, T-NATLIT and T-PROJ was checked, the T-APP premises by conversion. So each equation of F3 is a judgment between two well-typed terms of convertible types, in the context of its fresh variables; F1 applies to it.
+- (F7) For `div`, `mod`, `shiftRight`, `gcd`, `land`, `lor` and `xor` the terms of the equations are built by NATOP-TERM (SPECIFICATION.md §7.3): each premise of T-CONST, T-APP, T-LAM, T-VAR, T-NATLIT and T-PROJ was checked, the T-APP premises by conversion. So each equation of F3 is a judgment between two well-typed terms of convertible types, in the context of its fresh variables; F1 applies to it.
 
 **Proof for `add`.** Write N(k) for ⟦natLit k⟧ = Nat.succᵏ Nat.zero. Induction on n.
 
@@ -87,7 +87,55 @@ For `modCore.go` the same with G-MOD: the then branch gives `(m − d) mod d = m
 
 **Declaration order.** The constants of the equations are in the dependency cone of the operation, so they are declared before it (SPECIFICATION.md §7.3). The argument uses E at the time of the check only; E grows monotonically (F4), so every equation still holds later.
 
-**Not validated.** `gcd`, `land`, `lor` and `xor` use well-founded recursion compiled by `WellFounded.Nat.fix` (through `Nat.gcd._unary` and `Nat.bitwise._unary`), which recurses by `Nat.rec` on a fuel (`WellFounded.Nat.fix.go`). Their equations would need facts about `PSigma` and the fuel bound. These operations accelerate only in mode `assume`, and each use is reported (A-EXT).
+**`gcd`, `land`, `lor`, `xor`** (equations NATOP-GCD and NATOP-BW of SPECIFICATION.md §7.3; gcd needs `beq` and `mod` validated, the bitwise operations `beq`, `mod`, `div` and `add`, so the lemmas for these hold). Notation of §7.3 (NATOP-GCD, NATOP-BW): `go` = `WellFounded.Nat.fix.go.{u,v} α C h F` with the parts read by FIX-PARTS, `⟨a, b⟩`, Q (the proof of a recursive call), S and bit. Write pr(a, b) for ⟨N(a), N(b)⟩.
+
+*What the parts are.* FIX-PARTS reads α, C, h, F (and `fn`) from the value of a checked declaration and gives each the domain of the type of `fix` (of `Nat.bitwise`) at its position. The value was checked with no assumed extension (FIX-PARTS requires the extension IDs of the declaration to be empty; in mode `assume` a check may use R-NATOP on an operation that is not validated, and then its typing premises hold only modulo that extension), so T-APP derived in ⊢ₗ without extensions, hence in ⊢ (O-LIT-1, F3), that the type of each argument is convertible to that domain (for bitwise, also T-LAM: the body is well typed for `f` of the binder type, and FIX-PARTS checked that `fn` has a convertible type, so body[fn/f] is well typed by substitution). So the parts are well-typed closed terms of the types that NATOP-TERM uses (F7), and F1 applies to the equations. Nothing below uses what the parts compute: `go` occurs only through W-FIX and the step equation, which were checked by conversion. In particular the argument never uses h, the type `h a < k` of the proofs, `Nat.lt` or the values of the lemmas.
+
+*(a) The fuel.* Lemma E: `eager N(n) ≡ N(n)` for every n. E-DEF with x := N(n) gives `ite Nat c s N(n) N(n)` with s = `Bool.decEq (Nat.beq N(n) N(n)) true`. B-EQB with b := `Nat.beq N(n) N(n)` gives `proj 0 s ≡ Nat.beq N(n) N(n) ≡ true` (lemma for `beq`). Lemma D (the `ite` case, I-T) gives `N(n)`. So W-FIX with x := N(a), y := N(b) gives
+
+    op N(a) N(b) ≡ go (eager (succ N(a))) pr(a, b) W ≡ go N(a+1) pr(a, b) W
+
+with W = `fix._proof_2.{u} α h pr(a, b)`, a closed proof term (C-NATLIT: `succ N(a) = N(a+1)`; congruence; the type of W changes only up to conversion). The initial fuel a + 1 is larger than the first component a.
+
+*Lemma F (gcd).* For every k, every a < k, every b and every closed proof term P of the type that `go N(k) pr(a, b)` expects (up to conversion): `go N(k) pr(a, b) P ≡ N(gcd(a, b))`.
+Proof by induction on k. k = 0: there is no a < 0. Step k = k′ + 1, so `N(k) = succ N(k′)` (C-NATLIT), and G-GCD applies with x, y, f, p := N(a), N(b), N(k′), P (F1):
+
+    go N(k) pr(a, b) P ≡ dite (N(a) = 0) (Nat.decEq N(a) 0) (λ _. N(b)) (λ hn. go N(k′) ⟨Nat.mod N(b) N(a), N(a)⟩ Q′(hn))
+
+where Q′(hn) is Q with x, y, f, p := N(a), N(b), N(k′), P: a closed term for a closed hn (F1 on the NATOP-TERM derivation of Q in the context x, y, f, p, hn). The decision: B-EQN gives `proj 0 (Nat.decEq N(a) 0) ≡ Nat.beq N(a) N(0)`, which is `true` iff a = 0 (lemma for `beq`).
+- a = 0: Lemma D gives `N(b) = N(gcd(0, b))`.
+- a ≥ 1: Lemma D gives the else branch at some closed proof term q of `¬(N(a) = 0)`: `go N(k′) ⟨Nat.mod N(b) N(a), N(a)⟩ Q′(q)`. The lemma for `mod` gives `Nat.mod N(b) N(a) ≡ N(b mod a)`; by congruence the term is `go N(k′) pr(b mod a, a) Q′(q)`, and Q′(q) has the type that this `go` expects, up to conversion. The fuel invariant: b mod a < a ≤ k − 1 = k′, because a < k. The induction hypothesis at k′, for the proof term Q′(q), gives `N(gcd(b mod a, a)) = N(gcd(a, b))`. ∎
+
+So `gcd N(a) N(b) ≡ go N(a+1) pr(a, b) W ≡ N(gcd(a, b))` by Lemma F with k = a + 1.
+
+*Lemma B (bitwise).* Let op be land, lor or xor, `fn` the Boolean function of its value, and g the Lisp function (`logand`, `logior`, `logxor`). For every k, every a < k, every b and every closed proof term P: `go N(k) pr(a, b) P ≡ N(g(a, b))`.
+Proof by induction on k, as Lemma F, with G-BW. The decisions: `Nat.decEq` as above; `Bool.decEq e true` by B-EQB, `proj 0 ≡ e`; R-BW gives `fn i j ≡ g(i, j)` as a Boolean for the four constant pairs; bit(v) at v := N(a) is `Nat.beq (Nat.mod N(a) N(2)) N(1) ≡ Nat.beq N(a mod 2) N(1)` (lemma for `mod`), which is `true` iff a is odd (lemma for `beq`).
+- a = 0: the result is `N(b)` if `fn false true ≡ true`, else `N(0)`. R-BW: g(0, 1) = 0 for `logand` and 1 for `logior`, `logxor`; and g(0, b) = 0 or b accordingly.
+- a ≥ 1, b = 0: the result is `N(a)` if `fn true false ≡ true`, else `N(0)`; g(a, 0) = 0 for `logand`, a otherwise.
+- a ≥ 1, b ≥ 1: let r be the recursive call `go N(k′) ⟨Nat.div N(a) N(2), Nat.div N(b) N(2)⟩ Q′(q)`, by the lemma for `div` `≡ go N(k′) pr(⌊a/2⌋, ⌊b/2⌋) Q′(q)`. The fuel invariant: ⌊a/2⌋ < a ≤ k′ because a ≥ 1. The induction hypothesis gives r ≡ N(g(⌊a/2⌋, ⌊b/2⌋)). The result is `succ (Nat.add r r)` if `fn (a odd) (b odd) ≡ true`, else `Nat.add r r`; by the lemma for `add` it is N(2·g(⌊a/2⌋, ⌊b/2⌋) + g(a mod 2, b mod 2)). ∎
+
+The mathematics (c): for the three functions on natural numbers, g(a, b) = 2·g(⌊a/2⌋, ⌊b/2⌋) + g(a mod 2, b mod 2) (bit by bit), and g(0, b) = b·g(0, 1), g(a, 0) = a·g(1, 0), because g(0, 0) = 0. Euclid: gcd(0, b) = b and gcd(a, b) = gcd(b mod a, a) for a ≥ 1, and the Lisp `gcd` gives these values on natural numbers (including gcd(0, 0) = 0). So `op N(a) N(b) ≡ N(g(a, b))` by W-FIX, Lemma E and Lemma B with k = a + 1.
+
+*(b) Proof terms.* The equations contain three kinds of proofs. (1) p, the proof that the step receives: a fresh hypothesis of G-GCD and G-BW, so the step holds for every proof term that the caller passes, and Lemmas F and B quantify over all of them. (2) W in W-FIX and Q in the recursive calls: terms, built by NATOP-TERM in the context of the equation (x, y, f, p, hn). Their instances are closed terms whenever x, y, f, p, hn are instantiated by closed terms, so no hypothesis of an equation needs an inhabitant that the kernel did not build. (3) The decisions' proofs q, from Lemma D (`proj 1 s`), closed. The value of a lemma is never used: Q and W occur only as arguments of `go`, and the argument above only needs them to be closed and of the expected type. With the lemmas as axioms of the same types the operations are still validated (test `r-lit-8-proof-lemmas-as-axioms-validate`); conversion does not depend on axioms (§9.5), and the axioms of the lemmas are in the cone of the operation anyway.
+
+*Fuel 0 is unreachable.* The step equations are only used at a fuel k ≥ 1 (k > a ≥ 0), and a recursive call keeps "fuel > first component". So `go` at the fuel 0 (`False.elim`) never occurs in the argument, and nothing is assumed about it.
+
+*(d) Pinned constants.* Every constant that the argument uses is pinned by an equation, a dependency or a type check. A forged constant can only make an equation fail (not validated).
+
+| Constant or part | Pinned by | Forgery that it stops (test) |
+|---|---|---|
+| the operation (`Nat.gcd`, `Nat.land`, …) | W-FIX | `gcd x y = succ (_unary ⟨x, y⟩)` (`r-lit-8-forgeries-each-equation-detects`) |
+| `WellFounded.Nat.fix.go`, F | G-GCD, G-BW | `go` that does not recurse (same) |
+| `WellFounded.Nat.eager` | E-DEF | eager gives the fuel 0 (same) |
+| `Nat.decEq` (`instDecidableEqNat`) | B-EQN | decides always false (same) |
+| `Bool.decEq` (`instDecidableEqBool`) | B-EQB | decides always false (same) |
+| `fn` (`Bool.and`, `Bool.or`, `bne`) | R-BW, from the Lisp function | `lor = bitwise Bool.and` (same) |
+| `dite`, `ite`, `Decidable` | D-T, D-F, I-T (also NATOP-MOD) | ADR-025 forgeries of `dite` and `ite` |
+| `Nat.beq`, `Nat.mod`, `Nat.div`, `Nat.add` | validated first | `r-lit-8-gcd-bitwise-need-validated-dependencies` |
+| `instOfNatNat` (0, 1, 2) | literals in the equations; 0 also by B-LT | `r-lit-8-ofnat-forgery-is-not-validated` |
+| α, C, h, F, `fn`, levels | FIX-PARTS: T-APP inversion on a checked value; shape checks | `r-lit-8-fix-parts-by-inversion`, `r-lit-8-forged-helper-is-not-validated` |
+| `fix._proof_1`, `fix._proof_2`, `Nat.mod_lt`, `Nat.zero_lt_of_ne_zero`, `Nat.bitwise_rec_lemma`, `PSigma.mk` | their types (NATOP-TERM T-APP) | only types matter (`r-lit-8-proof-lemmas-as-axioms-validate`) |
+| h, `Nat.lt`, `InvImage` | not used by the argument (they occur in the types that the T-APP premises of NATOP-TERM convert) | — |
 
 ## 4. Size guard and resource limits
 
@@ -96,6 +144,6 @@ The guard (SPECIFICATION.md §5.3) only decides whether to compute. A failed gua
 ## 5. What remains trusted
 
 - (F6): 14 one-line Lisp forms and SBCL's integer arithmetic.
-- (F7): the checked-term builder of NATOP-TERM (`%t-*` in `literal.lisp`) applies the typing rules faithfully.
+- (F7): the checked-term builder of NATOP-TERM (`%t-*` in `literal.lisp`) applies the typing rules faithfully, and `%t-app-inversion`/`%fix-parts` type the parts of `WellFounded.Nat.fix` by the domains of its declared type (T-APP inversion on a checked value).
 - The list of 14 operation names. It affects only which operations can accelerate. It cannot cause a false ACCEPTED in mode `validated`, because acceleration there needs the validation flag. In mode `assume` it decides which uses are reported; a name that is not in the list (for example `Nat.log2`) never accelerates.
 - O-CONV-1, the soundness of the core conversion, which F3 uses.
