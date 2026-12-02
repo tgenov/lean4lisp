@@ -90,9 +90,9 @@ From `leanexport Init -- Nat.add …`. This decides which operations NATOP-VALID
 |---|---|---|
 | add, sub, mul, pow, beq, ble | structural recursion: `Nat.brecOn` on the second argument (beq, ble: on the first), matchers `Nat.*.match_1`. `mul x (succ y) = add (mul x y) x`; `pow x (succ y) = mul (pow x y) x`; `sub x (succ y) = pred (sub x y)`. | by the defining equations |
 | shiftLeft | structural: `shiftLeft x (succ y) = shiftLeft (2 * x) y` (`HMul.hMul … (OfNat.ofNat 2) x`) | by the equations, with the lemma for mul |
-| shiftRight | structural: `shiftRight x (succ y) = shiftRight x y / 2` | not validated: steps through `div` |
-| div, mod | `Nat.div.go` and `Nat.modCore.go`: structural recursion on a fuel argument, behind `dite (0 < y)` | not validated |
-| gcd, land, lor, xor | well-founded recursion (`Nat.gcd._unary`, `Nat.bitwise._unary`) | not validated |
+| shiftRight | structural: `shiftRight x (succ y) = shiftRight x y / 2` | by the equations, with the lemma for div (ADR-025) |
+| div, mod | `Nat.div.go` and `Nat.modCore.go`: structural recursion on a fuel argument, behind `dite (0 < y)` | by the step equations and a decision bridge (ADR-025) |
+| gcd, land, lor, xor | well-founded recursion (`Nat.gcd._unary`, `Nat.bitwise._unary`) compiled by `WellFounded.Nat.fix`, which recurses by `Nat.rec` on a fuel (`WellFounded.Nat.fix.go`), not by `WellFounded.fix` (decoded 2026-12-02 from arena `perf/loop-unfolded-once`) | not validated |
 | log2 | `Nat.rec` with `Nat.div` inside | not accelerated |
 
 ## 4. Our checker on the probes
