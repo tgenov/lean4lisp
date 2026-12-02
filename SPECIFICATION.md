@@ -418,17 +418,22 @@ The other validated operations are the same:
 - `mul`: induction on n, with the lemma for `add` (so `add` must be validated first);
 - `pow`: induction on n, with the lemma for `mul`;
 - `shiftLeft`: induction on n for all m, with the lemma for `mul` (`shiftLeft x (succ y) ≡ shiftLeft (mul 2 x) y`);
-- `beq`, `ble`: induction on m for all n, with a case split on n (four constructor cases).
+- `beq`, `ble`: induction on m for all n, with a case split on n (four constructor cases);
+- `div`, `mod`: from the equations NATOP-DIV and NATOP-MOD (§7.3), with the lemmas for `ble` and `sub`. First, BRIDGE and structure eta (C-ETA-STRUCT) evaluate a decision: for closed s = `Nat.decLe N(a) N(b)`, `s ≡ intro c (proj 0 s) (proj 1 s) ≡ intro c b' (proj 1 s)` with b' = `ble N(a) N(b)` evaluated to `true` or `false`, so D-T or D-F takes the branch of `a ≤ b`, applied to the closed proof `proj 1 s`. Then, by induction on the fuel k: for every d ≥ 1, every m < k and **every** proof terms hy and h, `go N(d) hy N(k) N(m) h ≡ N(m / d)` (`m % d` for `modCore.go`). Step: if d ≤ m, G-DIV gives `succ (go N(d) hy N(k-1) N(m-d) L)` with some proof term L, and m − d < k − 1 because d ≥ 1 (the fuel invariant); if d > m, the else branch gives 0 (`m` for mod). W-DIV starts the recursion with fuel m + 1 > m, or gives 0 when the divisor is 0 (`x / 0 = 0`; W-MOD gives `x % 0 = x`). M-0 and M-1 reduce `mod` to `modCore` or to the dividend;
+- `shiftRight`: induction on n for all m, with the lemma for `div`: `shiftRight N(m) N(n+1) ≡ div N(⌊m / 2ⁿ⌋) N(2) ≡ N(⌊m / 2ⁿ⁺¹⌋)`.
+
+The full argument is in doc/proofs/O-LIT.md §3.
 
 Premises of the argument:
 
 - The validated constant is the constant that R-NATOP finds by name later. E is monotone and names are unique (ENV-2, D-FRESH), and the validation flag is kernel data in the constant (`:natop-validated` in its `extra` slot), never input.
 - C-NATLIT is sound because a literal is an abbreviation (§4.8).
 - The Lisp function of each operation is the mathematical function of the equations, with Lean's conventions for `sub`, `div` and `mod`. This is a trusted fact about 14 short Lisp forms and SBCL's integers (SOUNDNESS.md §2.2).
+- No axiom is involved. Conversion does not depend on axioms (§9.5: the axiom set of a declaration comes from the constants of its type and value, not from the steps of its check). The lemmas that the equations of `div` and `mod` name are in the dependency cone of the operation, so a declaration that uses the operation already reports their axioms through it.
 
-`div`, `mod`, `gcd`, `land`, `lor`, `xor` and `shiftRight` are not validated. `div` and `mod` recurse on fuel (`Nat.div.go`). `gcd`, `land`, `lor` and `xor` use well-founded recursion (`_unary`). `shiftRight` steps through `div`. Their defining equations are not decidable by cheap conversion. In mode `validated` they unfold by delta; in mode `assume` each use is reported.
+`gcd`, `land`, `lor` and `xor` are not validated. They use well-founded recursion through `_unary` and `WellFounded.Nat.fix`, which recurses by `Nat.rec` on a fuel (`WellFounded.Nat.fix.go`, with the fuel from `WellFounded.Nat.eager`); so they do reduce, but their equations go through `PSigma` and the fuel bound of `WellFounded.Nat.fix` (decoded from a v4.36.0 export, arena `perf/loop-unfolded-once`; ADR-025). In mode `validated` they unfold by delta; in mode `assume` each use is reported.
 
-Tests: `literal-natop-validated-acceleration`, `r-lit-1-fake-nat-add-is-not-trusted`, `r-lit-5-natop-size-guard`, `literal-natop-assume-reports-extension`, `r-lit-4-log2-is-not-accelerated`, `r-lit-6-natop-needs-exact-type`; mutants `natop-skip-validation`, `natop-skip-guard`, `natop-trust-by-name`, `natop-skip-type-check`, `natop-validation-ignores-dependencies`, `natop-assumed-use-not-recorded`.
+Tests: `literal-natop-validated-acceleration`, `r-lit-1-fake-nat-add-is-not-trusted`, `r-lit-5-natop-size-guard`, `literal-natop-assume-reports-extension`, `r-lit-4-log2-is-not-accelerated`, `r-lit-6-natop-needs-exact-type`, `literal-natop-div-mod-shiftright-validated`; mutants `natop-skip-validation`, `natop-skip-guard`, `natop-trust-by-name`, `natop-skip-type-check`, `natop-validation-ignores-dependencies`, `natop-assumed-use-not-recorded`. For `div`, `mod` and `shiftRight` see §7.3.
 
 ---
 
@@ -524,7 +529,7 @@ The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 - [ARCH] The checker computes the definitional height itself: 1 + the maximum height of the definitions in v.
 - [PERF] Reducibility hint: `:opaque`, `:abbrev` or `(:regular n)` (`make-definition-decl … :hint`, surface `(hint …)`). The kernel validates the shape. A bad shape, or a hint on a declaration that is not a definition, is MALFORMED. The kernel records the hint in the constant. No rule reads it. Only the strategy of lazy delta reads it, to order unfolding (ARCHITECTURE.md ADR-019): an `:abbrev` definition unfolds first, a theorem or an `:opaque` definition last, else the larger computed height first. The computed height, not the `n` of `(:regular n)`, orders regular definitions. `delta-info` alone decides what can unfold. **Decision:** a definition with hint `:opaque` is still a definition, and it still unfolds. In Lean this hint only makes lazy delta unfold the definition last [BOOK *lazy delta*]. It is not an opaque declaration. Test: `decl-definition-hints`.
 
-**NATOP-VALID** (`natop-valid?` in `kernel/literal.kc`; `natop-validate` in `literal.lisp`). After a definition is checked, if its name is `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.beq` or `Nat.ble`, the kernel checks the defining equations of the operation:
+**NATOP-VALID** (`natop-valid?` in `kernel/literal.kc`; `natop-validate` in `literal.lisp`). After a definition is checked, if its name is `Nat.add`, `Nat.sub`, `Nat.mul`, `Nat.pow`, `Nat.shiftLeft`, `Nat.beq`, `Nat.ble`, `Nat.div`, `Nat.mod` or `Nat.shiftRight`, the kernel checks the defining equations of the operation. (The KC kernel validates only the first seven until its port of NATOP-DIV, NATOP-MOD and NATOP-SHR; ROADMAP.md.)
 
 | Operation | Equations (x, y fresh variables of type Nat) | Needs validated |
 |---|---|---|
@@ -535,6 +540,9 @@ The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 | shiftLeft | `shiftLeft x zero ≡ x`;  `shiftLeft x (succ y) ≡ shiftLeft (mul (succ (succ zero)) x) y` | mul |
 | beq | `beq zero zero ≡ true`;  `beq zero (succ y) ≡ false`;  `beq (succ x) zero ≡ false`;  `beq (succ x) (succ y) ≡ beq x y` (BOOL-SHAPE) | — |
 | ble | `ble zero zero ≡ true`;  `ble zero (succ y) ≡ true`;  `ble (succ x) zero ≡ false`;  `ble (succ x) (succ y) ≡ ble x y` (BOOL-SHAPE) | — |
+| div | NATOP-DIV below | ble, sub |
+| mod | NATOP-MOD below | ble, sub |
+| shiftRight | NATOP-SHR below | div |
 
 - The type of the definition must be exactly `Nat → Nat → Nat` (or `Nat → Nat → Bool`), with no universe parameters, and NAT-SHAPE must hold.
 - The new constant is staged in an extension of E (as for inductive types). The equations are checked in a new checking context: a new conversion cache, and the mode `off`, so no acceleration, validated or assumed, takes part. Only the core rules and C-NATLIT are used.
@@ -544,6 +552,38 @@ The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 - The soundness argument is in §5.3.
 
 Tests: `literal-natop-validated-acceleration`, `r-lit-1-fake-nat-add-is-not-trusted`.
+
+**NATOP-DIV, NATOP-MOD, NATOP-SHR** [MATH; ARCHITECTURE.md ADR-025]. The equations of the operations that recurse on a fuel. Notation:
+
+- x, y, f : Nat and c : Prop are fresh variables. hy, h, h′, p, t, e are fresh variables whose types are the domains of the terms they are given to: hy : `0 < y` and h : `x < succ f` (the domains of `go`), h′ : c₁, p : `Bool.Reflects b c` (the last field of `intro c b`), t : `c → Nat`, e : `¬c → Nat`; a, b : Nat.
+- Z is `OfNat.ofNat.{0} Nat 0 (instOfNatNat 0)`, the `0` of Init.Prelude. `intro` is the constructor of the structure `Decidable`, found from the inductive type, not by name. `zero`, `succ`, `true`, `false` are `Nat.zero`, `Nat.succ`, `Bool.true`, `Bool.false`.
+- c₀, c₁, c₂ are the propositions in the types `Decidable c₀` of `Nat.decLt Z y`, `Decidable c₁` of `Nat.decLe y x`, `Decidable c₂` of `Nat.decLe y (succ x)`.
+- L is `Nat.div_rec_fuel_lemma x y f hy h′ h`, and `go` is `Nat.div.go` (div) or `Nat.modCore.go` (mod).
+
+| Tag | Equation | Used by |
+|---|---|---|
+| B-LE | `proj Decidable 0 (Nat.decLe y x) ≡ Nat.ble y x` | div, mod |
+| B-LT | `proj Decidable 0 (Nat.decLt Z y) ≡ Nat.ble (succ zero) y` | div, mod |
+| D-T | `dite.{1} Nat c (intro c true p) t e ≡ t p` | div, mod |
+| D-F | `dite.{1} Nat c (intro c false p) t e ≡ e p` | div, mod |
+| I-T | `ite.{1} Nat c (intro c true p) a b ≡ a` | mod |
+| I-F | `ite.{1} Nat c (intro c false p) a b ≡ b` | mod |
+| W-DIV | `Nat.div x y ≡ dite Nat c₀ (Nat.decLt Z y) (λ hy : c₀. Nat.div.go y hy (succ x) x (Nat.lt_succ_self x)) (λ _ : ¬c₀. zero)` | div |
+| G-DIV | `Nat.div.go y hy (succ f) x h ≡ dite Nat c₁ (Nat.decLe y x) (λ h′ : c₁. succ (Nat.div.go y hy f (Nat.sub x y) L)) (λ _ : ¬c₁. zero)` | div |
+| W-MOD | `Nat.modCore x y ≡ dite Nat c₀ (Nat.decLt Z y) (λ hy : c₀. Nat.modCore.go y hy (succ x) x (Nat.lt_succ_self x)) (λ _ : ¬c₀. x)` | mod |
+| G-MOD | `Nat.modCore.go y hy (succ f) x h ≡ dite Nat c₁ (Nat.decLe y x) (λ h′ : c₁. Nat.modCore.go y hy f (Nat.sub x y) L) (λ _ : ¬c₁. x)` | mod |
+| M-0 | `Nat.mod zero y ≡ zero` | mod |
+| M-1 | `Nat.mod (succ x) y ≡ ite Nat c₂ (Nat.decLe y (succ x)) (Nat.modCore (succ x) y) (succ x)` | mod |
+| S-0 | `Nat.shiftRight x zero ≡ x` | shiftRight |
+| S-1 | `Nat.shiftRight x (succ y) ≡ Nat.div (Nat.shiftRight x y) (succ (succ zero))` | shiftRight |
+
+- div is validated if B-LE, B-LT, D-T, D-F, W-DIV and G-DIV hold and `ble` and `sub` are validated. mod: B-LE, B-LT, D-T, D-F, I-T, I-F, W-MOD, G-MOD, M-0, M-1; `ble` and `sub` validated. shiftRight: S-0, S-1; `div` validated.
+- [LEAN] These are the defining steps of v4.36.0 (`Nat.div`, `Nat.modCore`, `Nat.mod` in Init.Prelude, `Nat.shiftRight` in Init.Data.Nat.Bitwise.Basic), stated for variables. The case split on `y ≤ x` cannot be decided for variables, so it is moved into BRIDGE (B-LE, B-LT, D-T, D-F, I-T, I-F), which holds for every proposition c. The helpers `Nat.div.go`, `Nat.modCore` and `Nat.modCore.go` get no flag: their equations are checked with the operation, when it is declared.
+- **NATOP-TERM.** The equations name about twenty constants (`dite`, `Nat.decLe`, `Nat.div_rec_fuel_lemma`, `OfNat.ofNat`, …), and some terms are well typed only up to conversion: L expects `x < f + 1` (`HAdd.hAdd`) where h has `x < succ f`, and gives `x - y < f` (`HSub.hSub`) where `go` expects `Nat.sub x y < f`; `t p` needs `c ≡ Bool.Reflects true c`. So the kernel builds every term by the typing rules and checks every premise: T-CONST (the declared type, instantiated), T-APP (the function type is a syntactic Π, and its domain is convertible to the type of the argument, checked by conversion), T-LAM, T-VAR (a fresh variable whose type is a domain of a checked term), T-NATLIT and T-PROJ (field 0 of a structure-like type that is not a proposition). An equation is checked only if both sides were built and their types are convertible. A failed premise makes the operation not validated; conversion is only called on two well-formed types, never on an ill-typed term. So a forged constant (the right type, a wrong value) can only make a premise or an equation fail: the operation is then accepted, not validated, and unfolds. The equations of the seven older operations name only constants with exact type guards, and are well typed by construction.
+- **Declaration order.** The check runs when the operation is declared, with the earlier declarations only. Every constant above is in the dependency cone of the operation, so a valid export declares it before. A missing constant is a failed premise (not validated), never an error. An earlier design used `Nat.zero_lt_succ` in W-DIV and W-MOD; it is declared after `Nat.mod` in Init.Prelude and is absent from some exports, so W-DIV and W-MOD go through `Nat.decLt` and B-LT instead.
+- **Axioms.** `Nat.div_rec_fuel_lemma` and `Nat.lt_succ_self` are theorems whose proofs may use axioms. No extra rule is needed: conversion does not depend on axioms, and the axiom set of a declaration is computed from its type and value (§9.5). A declaration that uses `Nat.div` names it, and the axiom set of `Nat.div` contains those of its helpers and lemmas. The equations do not depend on the value of the lemma: with the lemma as an axiom of the same type, div and mod are still validated (test `r-lit-7-ill-typed-lemma-gives-not-validated`).
+
+Tests: `literal-natop-div-mod-shiftright-validated`, `literal-natop-fuel-equations-are-well-typed`, `literal-natop-checked-term-premises`, `r-lit-7-forged-div-go-is-not-validated`, `r-lit-7-forged-mod-parts-are-not-validated`, `r-lit-7-forged-decidable-bridge-is-not-validated`, `r-lit-7-forged-shiftright-is-not-validated`, `r-lit-7-ill-typed-lemma-gives-not-validated`, `r-lit-7-fuel-ops-need-validated-dependencies`; the fixture `test/data/export/natop/prelude-div-mod.ndjson` (the dependency cone of the three operations in a v4.36.0 export). Mutants: `natop-fuel-*` in scripts/mutants.py, one for each equation, premise and dependency.
 
 ### §7.4 Theorem — D-THM
 

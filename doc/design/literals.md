@@ -77,7 +77,7 @@ An equation that uses another operation needs that operation validated first: mu
 
 If the equations hold, the operation is **validated**. An induction on the second argument shows that the big-number function agrees with the definition on all literals [MATH].
 
-In v4.36.0 `div` and `mod` recurse on a fuel argument, `gcd`, `land`, `lor` and `xor` use well-founded recursion, and `shiftRight` steps through `div` (doc/research/literals-v4.36.md §3). Their unfolding equations are not decidable by cheap defeq. They stay **assumed** (reported) unless a later milestone validates them on another route.
+In v4.36.0 `div` and `mod` recurse on a fuel argument, `gcd`, `land`, `lor` and `xor` use well-founded recursion (`WellFounded.Nat.fix`, itself `Nat.rec` on a fuel), and `shiftRight` steps through `div` (doc/research/literals-v4.36.md §3). Since ADR-025 the CL kernel validates `div`, `mod` and `shiftRight` by their step equations and a decision bridge (SPECIFICATION.md §7.3 NATOP-DIV, NATOP-MOD, NATOP-SHR). `gcd`, `land`, `lor` and `xor` stay **assumed** (reported) unless a later milestone validates them.
 
 **Trust options**, as a CLI flag `--nat-extension`:
 

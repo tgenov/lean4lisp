@@ -250,7 +250,7 @@ Done (ARCHITECTURE.md ADR-017 to ADR-022; SOUNDNESS.md R-CACHE-2, R-CACHE-3):
 
 Next:
 
-1. The remaining `Init` declines in mode `validated` come from `Nat.div`, `Nat.mod` and the bitwise operations, which NATOP-VALID does not validate, on 2^8 … 2^64. Validate `div`/`mod` (their defining equations are by well-founded recursion) or accept them only as reported extensions (`--nat-extension assume`, which agrees with the reference kernel).
+1. The remaining `Init` declines in mode `validated` came from `Nat.div`, `Nat.mod` and the bitwise operations, which NATOP-VALID did not validate, on 2^8 … 2^64. `div`, `mod` and `shiftRight` recurse on a fuel (not by well-founded recursion, as this item said before): since ADR-025 the CL kernel validates them (NATOP-DIV, NATOP-MOD, NATOP-SHR). Next: port them to `kernel/literal.kc` (the KC kernel still unfolds them, so the two kernels differ on these operations until then), and re-measure `Init`. `gcd`, `land`, `lor` and `xor` use `WellFounded.Nat.fix` (`Nat.rec` on a fuel); they stay reported extensions (`--nat-extension assume`) until a later validation (ADR-025, D3).
 2. The arena perf tests that still decline (see arena-corpus.md) need a structural cache key (hash-consing; ADR-010) so that equal subterms built at different places share their reducts.
 3. Std, then a Mathlib module (needs a Lake project with Mathlib; plan in arena-corpus.md).
 
