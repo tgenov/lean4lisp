@@ -441,6 +441,249 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
     (check (plusp (ds-compared stats)))))
 
 ;;; ------------------------------------------------------------------
+;;; NATOP-DIV, NATOP-MOD, NATOP-SHR (ADR-025): div, mod and shiftRight.
+;;; The inputs of the natop tests of test-literal.lisp (the prelude
+;;; fixture, its forgeries, the dependency splits and the ill-typed lemma),
+;;; recorded by wrappers around NATOP-PRELUDE-ENV (a new environment) and
+;;; CHECK-ALL with :ENV (later items and theorems in that environment, with
+;;; their mode).  Each input is replayed in the three trust modes, with
+;;; probe theorems that compute with div, mod and shiftRight appended.  The
+;;; verdicts (and in the mode assume the extension IDs, which name exactly
+;;; the operations that are not validated) and the validated flags of the
+;;; operations must agree.
+
+(defparameter *natop-probes*
+  '(("(Nat.div 7 2)" "3") ("(Nat.mod 7 3)" "1") ("(Nat.shiftRight 12 2)" "3")
+    ("(Nat.div 7 0)" "0") ("(Nat.mod 7 0)" "7") ("(Nat.div 7 2)" "2"))
+  "Probe theorems (the last is false).  In the mode assume they are appended
+to every recorded natop input: the extension IDs of a probe name exactly the
+operations that are not validated.  In the modes validated and off, only to
+the first input (the real prelude): on a forged prelude, unfolding can be
+very slow in the CL kernel.")
+
+(defun record-natop-corpus ()
+  "Run the natop tests once with the recording wrappers.  Return the
+inputs, each a list of segments (items mode), in order."
+  (let ((records (make-hash-table :test 'eq)) (order '()))
+    (sb-int:encapsulate 'natop-prelude-env 'record-natop
+                        (lambda (f items &rest keys)
+                          (let ((env (apply f items keys)))
+                            (setf (gethash env records) (list (list items (getf keys :mode :validated))))
+                            (push env order)
+                            env)))
+    (sb-int:encapsulate 'check-all 'record-natop
+                        (lambda (f items &rest keys)
+                          (let ((env (getf keys :env)))
+                            (when (and env (gethash env records))
+                              (setf (gethash env records)
+                                    (append (gethash env records)
+                                            (list (list items (getf keys :nat-extension *nat-extension*)))))))
+                          (apply f items keys)))
+    (unwind-protect
+         (let ((*standard-output* (make-broadcast-stream))
+               (*failures* 0) (*checks* 0) (*image-tainted* nil)
+               (*natop-prelude-env* nil))
+           (dolist (entry (reverse *tests*))
+             (let ((name (symbol-name (car entry))))
+               (when (some (lambda (p) (eql 0 (search p name))) '("LITERAL-NATOP-" "R-LIT-7-"))
+                 (handler-case (funcall (cdr entry)) (serious-condition () nil))))))
+      (sb-int:unencapsulate 'natop-prelude-env 'record-natop)
+      (sb-int:unencapsulate 'check-all 'record-natop))
+    (mapcar (lambda (env) (gethash env records)) (nreverse order))))
+
+(defvar *natop-corpus* nil)
+(defun natop-corpus () (or *natop-corpus* (setf *natop-corpus* (record-natop-corpus))))
+
+(defparameter *natop-names* '("Nat.ble" "Nat.sub" "Nat.div" "Nat.mod" "Nat.shiftRight"))
+
+(defun kc-validated-flag (session name)
+  "The NATOP-VALID flag of NAME in the KC environment of SESSION: T, NIL,
+or :ABSENT."
+  (let* ((args (list (lean4lisp::kc-session-env session) (lean4lisp::kc-encode-name (nm name))))
+         (r (if (eq (lean4lisp::kc-session-engine session) :kc)
+                (lean4lisp.kc:kc-compiled-run (lean4lisp::kc-compiled-program) "env-lookup" args)
+                (lean4lisp.kc:kc-run (lean4lisp::kc-reference-program) "env-lookup" args))))
+    (if (equal (lean4lisp::kc-ctor-name (second r)) "Some")
+        (equal (lean4lisp::kc-ctor-name (svref (svref (second r) 1) 9)) "True")
+        :absent)))
+
+(defun cl-validated-flag (env name)
+  (let ((info (env-lookup env (nm name))))
+    (if info (and (natop-validated-p info) t) :absent)))
+
+(defun natop-theorems-p (items)
+  "ITEMS are theorems: a recorded probe of a natop test."
+  (every (lambda (d) (and (decl-p d) (eq (lean4lisp.kernel::decl-kind d) :theorem))) items))
+
+(defun natop-replay (segments mode engine)
+  "Check SEGMENTS (items mode) in one environment on ENGINE (:CL, :KC or
+:KC-REF).  A segment recorded in the mode off stays off; the others run in
+MODE.  In the mode off, recorded theorems get little fuel
+(*literal-other-mode-fuel*): every operation unfolds; the segment of
+*natop-probes* (recorded mode :probe) keeps the normal fuel.  Return the verdicts
+and a function of a name to its validated flag."
+  (let ((env (make-empty-environment)) (failed (make-hash-table :test 'eq))
+        (session (if (eq engine :cl) :cl (lean4lisp::make-kc-session engine))))
+    (values
+     (loop for (items seg-mode) in segments
+           append (let ((*nat-extension* (if (eq seg-mode :off) :off mode))
+                        (fuel (if (and (eq mode :off) (not (eq seg-mode :probe)) (natop-theorems-p items))
+                                  *literal-other-mode-fuel*
+                                  +default-fuel+)))
+                    (mapcar (lambda (d) (check-one env d :failed failed :fuel fuel :engine session))
+                            items)))
+     (lambda (name) (if (eq engine :cl)
+                        (cl-validated-flag env name)
+                        (let ((*nat-extension* :off)) (kc-validated-flag session name)))))))
+
+(defun natop-input-segments (segments i mode)
+  "The segments of the recorded input number I replayed in MODE: see
+*natop-probes*.  In the mode off the recorded probes of a forged prelude are
+left out (slow unfolding)."
+  (let ((probes (list (loop for (lhs rhs) in *natop-probes*
+                            append (decls (eq-thm "probe" lhs rhs lhs)))
+                      :probe)))
+    (append (if (and (eq mode :off) (plusp i))
+                (remove-if (lambda (sg) (natop-theorems-p (first sg))) segments)
+                segments)
+            (and (or (eq mode :assume) (zerop i)) (list probes)))))
+
+(deftest kc-kernel-natop-corpus-agrees ()
+  (let ((stats (make-diff-stats)) (inputs (natop-corpus)) (i 0) (excluded 0))
+    (check (>= (length inputs) 12) "only ~D natop inputs recorded" (length inputs))
+    (dolist (recorded inputs)
+      (dolist (mode '(:validated :assume :off))
+        (let ((segments (natop-input-segments recorded i mode)))
+          (let ((label (format nil "natop input ~D (~(~A~))" i mode))
+                (before (ds-excluded stats)))
+            (multiple-value-bind (cl cl-flag) (natop-replay segments mode :cl)
+              (dolist (e (if (and (eq mode :validated) (zerop (mod i 8))) '(:kc :kc-ref) '(:kc)))
+                (multiple-value-bind (kc kc-flag) (natop-replay segments mode e)
+                  (compare-verdict-lists label cl kc stats e)
+                  ;; The probes of the real prelude compute in every mode.
+                  (when (zerop i)
+                    (dolist (v (append (last cl (length *natop-probes*)) (last kc (length *natop-probes*))))
+                      (check (not (resource-verdict-p v)) "~A: a probe ran out of resources: ~A" label
+                             (verdict-message v))))
+                  (dolist (n *natop-names*)
+                    (check (eq (funcall cl-flag n) (funcall kc-flag n))
+                           "~A: ~A validated: CL ~S, ~A ~S" label n (funcall cl-flag n) e
+                           (funcall kc-flag n))))))
+            ;; Only unfolding in the mode off may exhaust the fuel.
+            (unless (eq mode :off)
+              (check (= before (ds-excluded stats)) "~A: resource verdicts" label))
+            (when (eq mode :off) (incf excluded (- (ds-excluded stats) before))))))
+      (incf i))
+    (check (> (ds-compared stats) 3000))
+    (format t "~&  kc-kernel-natop-corpus: ~D inputs, ~D verdicts compared, ~D resource excluded (mode off)~%"
+            (length inputs) (ds-compared stats) excluded)))
+
+;;; NATOP-TERM on the KC kernel: each premise of the checked-term builder
+;;; (as literal-natop-checked-term-premises for the CL kernel).
+
+(defun kc-fn (engine fn &rest args)
+  "Run the KC function FN on ARGS; it must return a value."
+  (let ((r (if (eq engine :kc)
+               (lean4lisp.kc:kc-compiled-run (lean4lisp::kc-compiled-program) fn args)
+               (lean4lisp.kc:kc-run (lean4lisp::kc-reference-program) fn args))))
+    (check (eq (first r) :value) "~A ~A: ~S" engine fn r)
+    (second r)))
+
+(defun kc-natop-scope (items engine)
+  "The KC scope (Scope env () ·) after ITEMS, in the mode off."
+  (let ((session (lean4lisp::make-kc-session engine)) (env (make-empty-environment)))
+    (dolist (d items)
+      (check (eq :accepted (verdict-status (check-one env d :engine session)))))
+    (let ((*nat-extension* :off))
+      (lean4lisp::kc-value "Scope" (lean4lisp::kc-session-env session) (lean4lisp.kc:kc-list '())
+                           (lean4lisp::kc-value "Ctx" 0 (lean4lisp.kc:kc-list '()))))))
+
+(defun kc-some-p (v) (equal (lean4lisp::kc-ctor-name v) "Some"))
+(defun kc-true-p (v) (equal (lean4lisp::kc-ctor-name v) "True"))
+
+(deftest kc-kernel-natop-checked-term-premises ()
+  (dolist (e '(:kc :kc-ref))
+    (let* ((s (kc-natop-scope (natop-prelude-items) e))
+           (none (lean4lisp::kc-value "None"))
+           (zero-l (lean4lisp.kc:kc-list (list (lean4lisp::kc-value "Zero"))))
+           (one-l (lean4lisp.kc:kc-list (list (lean4lisp::kc-value "Succ" (lean4lisp::kc-value "Zero")))))
+           (nil-l (lean4lisp.kc:kc-list '())))
+      (labels ((name (n) (lean4lisp::kc-encode-name (nm n)))
+               (const (n &optional (ls nil-l)) (kc-fn e "t-const" s (name n) ls))
+               (app (f &rest args) (kc-fn e "t-app" s f (lean4lisp.kc:kc-list args))))
+        (let ((zero (const "Nat.zero")) (true (const "Bool.true")) (succ (const "Nat.succ")))
+          ;; T-CONST: the number of levels; an unknown constant.
+          (check (not (kc-some-p (const "Nat.succ" zero-l))))
+          (check (kc-some-p (const "dite" one-l)))
+          (check (not (kc-some-p (const "dite"))))
+          (check (not (kc-some-p (const "No.such.constant"))))
+          ;; T-APP: the domain, and a function type.
+          (check (kc-some-p (app succ zero)))
+          (check (not (kc-some-p (app succ true))))
+          (check (not (kc-some-p (app zero zero))))
+          (check (not (kc-some-p (app succ none))))
+          ;; An equation needs convertible types.
+          (check (kc-true-p (kc-fn e "t-equation?" s zero zero)))
+          (check (not (kc-true-p (kc-fn e "t-equation?" s zero true))))
+          ;; T-PROJ: field 0 of Decidable is Bool; not of Nat (not a
+          ;; structure), not of And (a proposition).
+          (let ((d (kc-fn e "t-proj0" s (app (const "Nat.decLe") zero zero))))
+            (check (and (kc-some-p d)
+                        (lean4lisp.kc::kc-equal (svref (svref d 1) 2)
+                                                (lean4lisp::kc-value "Const" (name "Bool") nil-l)))))
+          (check (not (kc-some-p (kc-fn e "t-proj0" s zero))))
+          (let* ((prop (lean4lisp::kc-value "Sort" (lean4lisp::kc-value "Zero")))
+                 (and-pq (lean4lisp::kc-value "App" (lean4lisp::kc-value "App" (lean4lisp::kc-value "Const" (name "And") nil-l)
+                                                                           (lean4lisp::kc-value "FVar" 0))
+                                              (lean4lisp::kc-value "FVar" 1)))
+                 (s3 (kc-fn e "push-locals" s (lean4lisp.kc:kc-list (list prop prop and-pq)))))
+            (check (not (kc-some-p (kc-fn e "t-proj0" s3
+                                          (lean4lisp::kc-value "Some" (lean4lisp::kc-value "MkPair" (lean4lisp::kc-value "FVar" 2)
+                                                                                         and-pq)))))))
+          ;; The equations of SPEC §7.3, all of them, and each one holds for
+          ;; the real operations (as literal-natop-fuel-equations-are-well-typed).
+          (let ((sxy (kc-fn e "push-locals" s (lean4lisp.kc:kc-list
+                                                (list (lean4lisp::kc-value "Const" (name "Nat") nil-l)
+                                                      (lean4lisp::kc-value "Const" (name "Nat") nil-l))))))
+            (dolist (c '(("OpDiv" "Nat.div" "EqBLe" "EqBLt" "EqDT" "EqDF" "EqWDiv" "EqGDiv")
+                         ("OpMod" "Nat.mod" "EqBLe" "EqBLt" "EqDT" "EqDF" "EqIT" "EqIF" "EqWMod" "EqGMod" "EqM0" "EqM1")
+                         ("OpShiftRight" "Nat.shiftRight" "EqS0" "EqS1")))
+              (let ((tags (kc-fn e "natop-fuel-equations" (lean4lisp::kc-value (first c)))))
+                (check (and (kc-some-p tags)
+                            (equal (mapcar #'lean4lisp::kc-ctor-name (lean4lisp::kc-list-items (svref tags 1)))
+                                   (cddr c)))
+                       "~A: the equations of ~A" e (second c))
+                (dolist (tag (cddr c))
+                  (check (kc-true-p (kc-fn e "fuel-equation-holds?" sxy (name (second c)) (lean4lisp::kc-value tag)))
+                         "~A: ~A ~A does not hold" e (second c) tag)))))
+          ;; The constructor of Decidable is found from the type.
+          (let ((c (kc-fn e "t-decidable-ctor" s)))
+            (check (and (kc-some-p c)
+                        (lean4lisp.kc::kc-equal (svref (svref (svref c 1) 1) 1) (name "Decidable.intro")))))))
+      ;; Decidable with another type: no proposition and no constructor.
+      (let* ((s (kc-natop-scope
+                 (append (decls *lit-nat-bool-eq*)
+                         (decls "(inductive () 1 ((Decidable (-> Type Type) ((Decidable.mk (pi ((a Type)) (Decidable a)))))))"))
+                 e))
+             (dec-nat (lean4lisp::kc-value "App" (lean4lisp::kc-value "Const" (name* "Decidable") nil-l)
+                                           (lean4lisp::kc-value "Const" (name* "Nat") nil-l)))
+             (s1 (kc-fn e "push-locals" s (lean4lisp.kc:kc-list (list dec-nat)))))
+        (check (not (kc-some-p (kc-fn e "t-decidable-prop" s1
+                                      (lean4lisp::kc-value "Some" (lean4lisp::kc-value "MkPair" (lean4lisp::kc-value "FVar" 0)
+                                                                                     dec-nat))))))
+        (check (not (kc-some-p (kc-fn e "t-decidable-ctor" s))))
+        ;; No equation can be built here (no dite, Nat.decLe, …): each one
+        ;; fails, it never holds vacuously.
+        (let ((sxy (kc-fn e "push-locals" s (lean4lisp.kc:kc-list
+                                              (list (lean4lisp::kc-value "Const" (name* "Nat") nil-l)
+                                                    (lean4lisp::kc-value "Const" (name* "Nat") nil-l))))))
+          (dolist (tag '("EqBLe" "EqBLt" "EqDT" "EqDF" "EqIT" "EqIF" "EqWDiv" "EqGDiv" "EqWMod" "EqGMod"))
+            (check (not (kc-true-p (kc-fn e "fuel-equation-holds?" sxy (name* "Nat.div") (lean4lisp::kc-value tag))))
+                   "~A: ~A holds without its constants" e tag)))))))
+
+(defun name* (n) (lean4lisp::kc-encode-name (nm n)))
+
+;;; ------------------------------------------------------------------
 ;;; 2. Declarations built directly (input values the surface syntax cannot
 ;;; write)
 

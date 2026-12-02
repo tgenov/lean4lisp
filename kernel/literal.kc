@@ -668,17 +668,18 @@
 ;;   pre:  env an environment; c the checked constant of a new definition
 ;;         (not in env, every check passed)
 ;;   post: (True) only if c is Nat.add, Nat.sub, Nat.mul, Nat.pow,
-;;         Nat.shiftLeft, Nat.beq or Nat.ble, NAT-SHAPE (and BOOL-SHAPE)
-;;         hold, c has the exact type of R-NATOP, the operations that the
-;;         equations use are validated in env, and each defining equation
-;;         of SPEC §7.3 holds by the core rules: in env plus c, with the
-;;         mode (NatOff), for fresh variables x, y : Nat.  Then R-NATOP on
-;;         c agrees with the core rules on all literals (O-LIT-2).
+;;         Nat.shiftLeft, Nat.beq, Nat.ble, Nat.div, Nat.mod or
+;;         Nat.shiftRight, NAT-SHAPE (and BOOL-SHAPE) hold, c has the exact
+;;         type of R-NATOP, the operations that the equations use are
+;;         validated in env, and each defining equation of SPEC §7.3 holds
+;;         by the core rules: in env plus c, with the mode (NatOff), for
+;;         fresh variables x, y : Nat.  Then R-NATOP on c agrees with the
+;;         core rules on all literals (O-LIT-2).
 ;;   rule: NATOP-VALID
 ;;   uses: natop-of, env-insert, env-with-mode, constant-name,
-;;         natop-equations, natop-needs, push-locals, empty-context,
-;;         nat-shape?, typed-constant?, natop-type, bool-shape?, natop-bool?,
-;;         validated-ops?, equations-hold?, nat-type
+;;         natop-needs, push-locals, empty-context, nat-shape?,
+;;         typed-constant?, natop-type, bool-shape?, natop-bool?,
+;;         validated-ops?, natop-equations-hold?, nat-type
 (define (natop-valid? env c)
   (match (natop-of (constant-name c))
     ((None) (False))
@@ -686,14 +687,29 @@
      (let* ((name (constant-name c))
             (env0 (env-insert (env-with-mode env (NatOff)) name c))
             (s (push-locals (Scope env0 (Nil) (empty-context)) (list (nat-type) (nat-type)))))
-       (match (natop-equations op name (FVar 0) (FVar 1))
-         ((None) (False))
-         ((Some eqs)
-          (and (nat-shape? env0)
-               (and (typed-constant? env0 name (natop-type op) (True))
-                    (and (or (not (natop-bool? op)) (bool-shape? env0))
-                         (and (validated-ops? env0 (natop-needs op))
-                              (equations-hold? s eqs)))))))))))
+       (and (nat-shape? env0)
+            (and (typed-constant? env0 name (natop-type op) (True))
+                 (and (or (not (natop-bool? op)) (bool-shape? env0))
+                      (and (validated-ops? env0 (natop-needs op))
+                           (natop-equations-hold? s op name)))))))))
+
+;; CONTRACT  natop-equations-hold?
+;;   pre:  s the scope of the validation: env plus the operation name, the
+;;         mode (NatOff), x = (FVar 0) and y = (FVar 1) of type Nat;
+;;         NAT-SHAPE holds
+;;   post: (True) only if every defining equation of op holds in s: the
+;;         equations of natop-equations, or for div, mod and shiftRight the
+;;         checked equations of natop-fuel-equations.  (False) for an
+;;         operation that is not validated (gcd, land, lor, xor).
+;;   rule: NATOP-VALID, NATOP-DIV, NATOP-MOD, NATOP-SHR
+;;   uses: natop-equations, equations-hold?, natop-fuel-equations,
+;;         fuel-equation-holds?, all?
+(define (natop-equations-hold? s op name)
+  (match (natop-equations op name (FVar 0) (FVar 1))
+    ((Some eqs) (equations-hold? s eqs))
+    ((None) (match (natop-fuel-equations op)
+              ((Some tags) (all? (lambda (tag) (fuel-equation-holds? s name tag)) tags))
+              ((None) (False))))))
 
 ;; CONTRACT  validated-ops?
 ;;   pre:  env an environment; names a list of names
@@ -724,7 +740,7 @@
 ;;   pre:  op a NatOp
 ;;   post: the names that must be validated (Nat.pred: well typed) before
 ;;         the equations of op are checked
-;;   rule: NATOP-VALID
+;;   rule: NATOP-VALID, NATOP-DIV, NATOP-MOD, NATOP-SHR
 ;;   uses: nm2
 (define (natop-needs op)
   (match op
@@ -732,14 +748,17 @@
     ((OpMul) (list (nm2 "Nat" "add")))
     ((OpPow) (list (nm2 "Nat" "mul")))
     ((OpShiftLeft) (list (nm2 "Nat" "mul")))
+    ((OpDiv) (list (nm2 "Nat" "ble") (nm2 "Nat" "sub")))
+    ((OpMod) (list (nm2 "Nat" "ble") (nm2 "Nat" "sub")))
+    ((OpShiftRight) (list (nm2 "Nat" "div")))
     (_ (Nil))))
 
 ;; CONTRACT  natop-equations
 ;;   pre:  op a NatOp; name its constant; x, y the fresh variables
 ;;   post: (Some eqs) with the defining equations of SPEC §7.3 for add,
 ;;         sub, mul, pow, shiftLeft, beq and ble, as pairs (MkPair lhs rhs);
-;;         (None) for the operations that are not validated (div, mod,
-;;         gcd, land, lor, xor, shiftRight)
+;;         (None) for the other operations (div, mod and shiftRight have
+;;         checked equations: natop-fuel-equations)
 ;;   rule: NATOP-VALID
 ;;   uses: nat-zero, nat-succ, bool-value, nm2
 (define (natop-equations op name x y)
@@ -772,6 +791,517 @@
                            (MkPair (call f sx z) (bool-value (False)))
                            (MkPair (call f sx sy) (call f x y)))))
       (_ (None)))))
+
+; ------------------------------------------------------------------
+; Checked terms (NATOP-TERM)
+;
+; The equations of div, mod and shiftRight name about twenty constants of
+; Init.Prelude (dite, Nat.decLe, Nat.div_rec_fuel_lemma, …), and some of
+; their terms are well typed only up to conversion (the lemma expects
+; x < f + 1 where Nat.div.go gives x < Nat.succ f).  So each term is built
+; by the typing rules, one rule at a time, and each premise is checked:
+;   T-CONST   the declared type of the constant, instantiated;
+;   T-APP     the type of the function is a Π (syntactically) and its
+;             domain is convertible to the type of the argument (defeq);
+;   T-LAM, T-VAR (a fresh local whose type is a domain of a checked term,
+;             a proposition c₀ of a checked Decidable c₀, Nat or Prop),
+;   T-NATLIT, and T-PROJ for field 0 of a structure.
+; A typed term is (Some (MkPair term type)).  A failed premise gives
+; (None), and (None) propagates: the operation is then not validated.
+; defeq is called only on two types that are well formed (domains of
+; checked types, and types of checked terms), and on the two sides of an
+; equation after their types agree, so it never meets an ill-typed term
+; and cannot abort on a forged environment.  Its resource limits still
+; apply (OutOfFuel: UNKNOWN), as for the other equations.
+;
+; Fresh locals are pushed onto the scope (with-local, t-lam), so every
+; term is built and compared in a scope that declares all its free
+; variables.  A term built in a scope stays well typed in a deeper one.
+
+;; CONTRACT  t-term
+;;   pre:  tm a typed term or (None)
+;;   post: (Some e) for tm = (Some (MkPair e ty)), else (None)
+;;   rule: NATOP-TERM
+;;   uses: none
+(define (t-term tm)
+  (match tm
+    ((Some p) (match p ((MkPair e ty) (Some e))))
+    ((None) (None))))
+
+;; CONTRACT  t-domain
+;;   pre:  tm a typed term or (None)
+;;   post: (Some A) if the type of tm is syntactically Π (x : A), B; else
+;;         (None).  A is a type in the scope of tm.
+;;   rule: NATOP-TERM (T-VAR: the type of a fresh local)
+;;   uses: pi-domain
+(define (t-domain tm)
+  (match tm
+    ((Some p) (match p ((MkPair e ty) (pi-domain (Some ty)))))
+    ((None) (None))))
+
+;; CONTRACT  pi-domain
+;;   pre:  ty a type or (None)
+;;   post: (Some A) if ty is (Some (Π (x : A), B)), else (None)
+;;   rule: NATOP-TERM
+;;   uses: none
+(define (pi-domain ty)
+  (match ty
+    ((Some t) (match t ((Pi d b) (Some d)) (_ (None))))
+    ((None) (None))))
+
+;; CONTRACT  t-const
+;;   pre:  s a scope; name a name; ls a list of closed levels
+;;   post: (Some (MkPair name.{ls} T[ls/us])) if name is a constant of
+;;         the environment with |us| = |ls| universe parameters and the
+;;         type T; else (None)
+;;   rule: NATOP-TERM (T-CONST)
+;;   uses: env-lookup, scope-env, constant-uparams, constant-type,
+;;         instantiate-levels, zip-pairs
+(define (t-const s name ls)
+  (match (env-lookup (scope-env s) name)
+    ((None) (None))
+    ((Some c) (if (= (length ls) (length (constant-uparams c)))
+                  (Some (MkPair (Const name ls)
+                                (instantiate-levels (constant-type c) (zip-pairs (constant-uparams c) ls))))
+                  (None)))))
+
+;; CONTRACT  t-app
+;;   pre:  f and every element of args a typed term in s, or (None)
+;;   post: the typed term f a₁ … aₙ by T-APP for each argument in turn, or
+;;         (None) if f or an argument is (None), or a premise fails
+;;   rule: NATOP-TERM (T-APP)
+;;   uses: all?, t-app-each
+(define (t-app s f args)
+  (if (all? (lambda (a) (match a ((Some p) (True)) ((None) (False)))) args)
+      (t-app-each s f args)
+      (None)))
+
+;; CONTRACT  t-app-each
+;;   pre:  as t-app, and every argument is (Some …)
+;;   post: as t-app
+;;   rule: NATOP-TERM (T-APP)
+;;   uses: t-app1
+(define (t-app-each s f args)
+  (match args
+    ((Nil) f)
+    ((Cons a rest) (t-app-each s (t-app1 s f a) rest))))
+
+;; CONTRACT  t-app1
+;;   pre:  f a typed term in s or (None); a = (Some (MkPair arg A')) a
+;;         typed term in s
+;;   post: (Some (MkPair (f arg) B[arg/x])) if the type of f is
+;;         syntactically Π (x : A), B and s ⊢ A ≡ A'; else (None)
+;;   rule: NATOP-TERM (T-APP)
+;;   uses: defeq, instantiate
+(define (t-app1 s f a)
+  (match f
+    ((None) (None))
+    ((Some pf)
+     (match pf
+       ((MkPair fn fty)
+        (match a
+          ((Some pa)
+           (match pa
+             ((MkPair arg aty)
+              (match fty
+                ((Pi dom cod) (if (defeq s dom aty)
+                                  (Some (MkPair (App fn arg) (instantiate cod arg)))
+                                  (None)))
+                (_ (None))))))))))))
+
+;; CONTRACT  with-local
+;;   pre:  s a scope of depth d; ty (Some A) with A a type in s, or
+;;         (None); k a closure of two arguments that returns a Bool
+;;   post: (call k s' x) with s' = s, x_d : A and x = (Some (MkPair
+;;         (FVar d) A)), the typed fresh local (T-VAR); (False) if ty is
+;;         (None)
+;;   rule: NATOP-TERM (T-VAR)
+;;   uses: scope-push, scope-depth
+(define (with-local s ty k)
+  (match ty
+    ((None) (False))
+    ((Some a) (call k (scope-push s (LocalDecl a)) (Some (MkPair (FVar (scope-depth s)) a))))))
+
+;; CONTRACT  t-lam
+;;   pre:  s a scope of depth d; ty (Some A) with A a type in s, or
+;;         (None); body a closure that, given s' = s, x_d : A and the
+;;         typed local x, returns a typed term in s' in which no local of
+;;         level > d occurs (the bodies below push no locals)
+;;   post: (Some (MkPair (λ (x : A). b) (Π (x : A). B))) for the typed
+;;         body (MkPair b B), with x_d abstracted (T-LAM): a typed term in
+;;         s; (None) if ty or the body is (None)
+;;   rule: NATOP-TERM (T-LAM)
+;;   uses: scope-push, scope-depth, abstract
+(define (t-lam s ty body)
+  (match ty
+    ((None) (None))
+    ((Some a)
+     (let k (scope-depth s)
+       (match (call body (scope-push s (LocalDecl a)) (Some (MkPair (FVar k) a)))
+         ((None) (None))
+         ((Some pb) (match pb
+                      ((MkPair b bty) (Some (MkPair (Lam a (abstract b k)) (Pi a (abstract bty k))))))))))))
+
+;; CONTRACT  t-proj0
+;;   pre:  tm a typed term in s, or (None)
+;;   post: (Some (MkPair (proj S 0 e) F₀)) if tm = (Some (MkPair e T)), T
+;;         is syntactically S.{ls} ps, S is structure-like and not a
+;;         proposition at ls, and the constructor type at ls, instantiated
+;;         with ps, is syntactically Π (b₀ : F₀), …; else (None).  Field 0
+;;         depends on no other field.  (T is well formed, so ps has the
+;;         number of parameters; a constructor with no field fails the Π
+;;         test.)
+;;   rule: NATOP-TERM (T-PROJ, field 0)
+;;   uses: app-head, app-args, structure-like?, scope-env, constant-uparams,
+;;         inductive-prop?, instantiate-levels, zip-pairs, constant-type,
+;;         instantiate-params, pi-domain
+(define (t-proj0 s tm)
+  (match tm
+    ((None) (None))
+    ((Some p)
+     (match p
+       ((MkPair e ty)
+        (match (app-head ty)
+          ((Const sn ls)
+           (match (structure-like? (scope-env s) sn)
+             ((None) (None))
+             ((Some pr)
+              (match pr
+                ((MkPair ind cinfo)
+                 (if (and (= (length ls) (length (constant-uparams cinfo)))
+                          (not (inductive-prop? (scope-env s) sn ls)))
+                     (match (pi-domain (instantiate-params
+                                        (instantiate-levels (constant-type cinfo)
+                                                            (zip-pairs (constant-uparams cinfo) ls))
+                                        (app-args ty)))
+                       ((Some f0) (Some (MkPair (Proj sn 0 e) f0)))
+                       ((None) (None)))
+                     (None)))))))
+          (_ (None))))))))
+
+;; CONTRACT  instantiate-params
+;;   pre:  r a type; ps a list of terms
+;;   post: (Some r') with r' = r instantiated with ps, one syntactic Π per
+;;         element; (None) if r runs out of Π binders
+;;   rule: NATOP-TERM (T-PROJ: c.{ls} ps)
+;;   uses: instantiate
+(define (instantiate-params r ps)
+  (match ps
+    ((Nil) (Some r))
+    ((Cons a rest) (match r
+                     ((Pi d b) (instantiate-params (instantiate b a) rest))
+                     (_ (None))))))
+
+;; CONTRACT  decidable-shape?
+;;   pre:  env an environment
+;;   post: (True) iff Decidable is an inductive type of env with no
+;;         universe parameters and the type Prop → Sort 1 (syntactically):
+;;         a type of data indexed by a proposition, not a family of
+;;         propositions
+;;   rule: NATOP-TERM
+;;   uses: typed-constant?, lookup-kind, type-1
+(define (decidable-shape? env)
+  (let dec (Str (Anon) "Decidable")
+    (and (typed-constant? env dec (Pi (Sort (Zero)) (type-1)) (False))
+         (match (lookup-kind env dec)
+           ((Some k) (match k ((InductiveK p nidx all ctors is-rec is-refl lvl) (True)) (_ (False))))
+           ((None) (False))))))
+
+;; CONTRACT  t-decidable-ctor
+;;   pre:  s a scope
+;;   post: the constructor of Decidable as a typed constant, found from the
+;;         inductive type (not by its name), if decidable-shape? holds and
+;;         Decidable is structure-like; else (None).  C-ETA-STRUCT, which
+;;         the soundness argument uses, is about this constructor.
+;;   rule: NATOP-TERM (BRIDGE: intro)
+;;   uses: decidable-shape?, structure-like?, scope-env, t-const,
+;;         constant-name
+(define (t-decidable-ctor s)
+  (if (decidable-shape? (scope-env s))
+      (match (structure-like? (scope-env s) (Str (Anon) "Decidable"))
+        ((Some pr) (match pr ((MkPair ind cinfo) (t-const s (constant-name cinfo) (Nil)))))
+        ((None) (None)))
+      (None)))
+
+;; CONTRACT  t-decidable-prop
+;;   pre:  tm a typed term in s, or (None)
+;;   post: (Some (MkPair c Prop)) if the type of tm is syntactically
+;;         Decidable c and decidable-shape? holds (then c : Prop, because
+;;         the type of tm is well formed); else (None)
+;;   rule: NATOP-TERM
+;;   uses: decidable-shape?, scope-env
+(define (t-decidable-prop s tm)
+  (match tm
+    ((None) (None))
+    ((Some p)
+     (match p
+       ((MkPair e ty)
+        (match ty
+          ((App f c) (match f
+                       ((Const n ls) (if (and (equal n (Str (Anon) "Decidable"))
+                                              (decidable-shape? (scope-env s)))
+                                         (Some (MkPair c (Sort (Zero))))
+                                         (None)))
+                       (_ (None))))
+          (_ (None))))))))
+
+;; CONTRACT  t-equation?
+;;   pre:  lhs, rhs typed terms in s, or (None)
+;;   post: (True) only if both are built, their types are convertible, and
+;;         s ⊢ lhs ≡ rhs
+;;   rule: NATOP-TERM (an equation is checked only between two terms of
+;;         convertible types), NATOP-VALID
+;;   uses: defeq
+(define (t-equation? s lhs rhs)
+  (match lhs
+    ((None) (False))
+    ((Some pl)
+     (match rhs
+       ((None) (False))
+       ((Some pr)
+        (match pl
+          ((MkPair a ta)
+           (match pr
+             ((MkPair b tb) (and (defeq s ta tb) (defeq s a b)))))))))))
+
+; ------------------------------------------------------------------
+; Equations of div, mod and shiftRight (NATOP-DIV, NATOP-MOD, NATOP-SHR)
+;
+; Init.Prelude (v4.36.0) defines, with h a proof and fuel a bound:
+;   Nat.div x y = dite (0 < y) (Nat.decLt 0 y)
+;                   (λ hy. Nat.div.go y hy (succ x) x (Nat.lt_succ_self x)) (λ _. 0)
+;   Nat.div.go y hy (succ f) x h = dite (y ≤ x) (Nat.decLe y x)
+;                   (λ h'. go y hy f (x - y) (Nat.div_rec_fuel_lemma x y f hy h' h) + 1) (λ _. 0)
+;   Nat.modCore, Nat.modCore.go: the same; the else branches give x, no + 1.
+;   Nat.mod 0 y = 0;  Nat.mod (succ n) y = ite (y ≤ succ n) (Nat.decLe y (succ n)) (Nat.modCore (succ n) y) (succ n)
+;   Nat.shiftRight x 0 = x;  Nat.shiftRight x (succ y) = Nat.shiftRight x y / 2
+; The equations state these steps for fresh variables, plus the bridge
+; from Decidable to Nat.ble (B-LE, B-LT, D-T, D-F, I-T, I-F).  The proof
+; that they determine the operation on literals is in SPECIFICATION.md
+; §5.3 and doc/proofs/O-LIT.md §3.  The terms are those of
+; natop-fuel-equations in src/kernel/literal.lisp; the checks run one
+; equation at a time (the order changes only the cost).
+
+(data FuelEquation (EqBLe) (EqBLt) (EqDT) (EqDF) (EqIT) (EqIF)
+                   (EqWDiv) (EqGDiv) (EqWMod) (EqGMod) (EqM0) (EqM1) (EqS0) (EqS1))
+
+;; CONTRACT  natop-fuel-equations
+;;   pre:  op a NatOp
+;;   post: (Some tags) with the equations of SPEC §7.3 that validate div,
+;;         mod or shiftRight; (None) for every other operation
+;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR
+;;   uses: none
+(define (natop-fuel-equations op)
+  (match op
+    ((OpDiv) (Some (list (EqBLe) (EqBLt) (EqDT) (EqDF) (EqWDiv) (EqGDiv))))
+    ((OpMod) (Some (list (EqBLe) (EqBLt) (EqDT) (EqDF) (EqIT) (EqIF) (EqWMod) (EqGMod) (EqM0) (EqM1))))
+    ((OpShiftRight) (Some (list (EqS0) (EqS1))))
+    (_ (None))))
+
+;; CONTRACT  fuel-equation-holds?
+;;   pre:  s as in natop-equations-hold?; name the operation; tag a
+;;         FuelEquation
+;;   post: (True) only if the equation tag of SPEC §7.3 is built by the
+;;         checked typing rules and holds in s (or in s extended with its
+;;         fresh locals).  x = (FVar 0), y = (FVar 1); self is the
+;;         operation; Z = OfNat.ofNat.{0} Nat 0 (instOfNatNat 0).
+;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-TERM
+;;   uses: t-const, t-app, t-proj0, t-succ, t-zero-lit, t-equation?,
+;;         decided-dite?, decided-ite?, wrapper?, go-step?, t-ite,
+;;         t-decidable-prop, nat-type, nm2
+(define (fuel-equation-holds? s name tag)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1))
+         (self (t-const s name (Nil)))
+         (zero (t-const s (nm2 "Nat" "zero") (Nil)))
+         (ble (t-const s (nm2 "Nat" "ble") (Nil)))
+         (dec-le (t-const s (nm2 "Nat" "decLe") (Nil)))
+         (dec-lt (t-const s (nm2 "Nat" "decLt") (Nil)))
+         (mod-core (t-const s (nm2 "Nat" "modCore") (Nil))))
+    (match tag
+      ((EqBLe) (t-equation? s (t-proj0 s (t-app s dec-le (list y x))) (t-app s ble (list y x))))
+      ((EqBLt) (t-equation? s (t-proj0 s (t-app s dec-lt (list (t-zero-lit s) y)))
+                            (t-app s ble (list (t-succ s zero) y))))
+      ((EqDT) (decided-dite? s (t-const s (nm2 "Bool" "true") (Nil)) (True)))
+      ((EqDF) (decided-dite? s (t-const s (nm2 "Bool" "false") (Nil)) (False)))
+      ((EqIT) (decided-ite? s (t-const s (nm2 "Bool" "true") (Nil)) (True)))
+      ((EqIF) (decided-ite? s (t-const s (nm2 "Bool" "false") (Nil)) (False)))
+      ((EqWDiv) (wrapper? s self (t-const s (Str (nm2 "Nat" "div") "go") (Nil)) zero))
+      ((EqGDiv) (go-step? s (t-const s (Str (nm2 "Nat" "div") "go") (Nil)) (True) zero))
+      ((EqWMod) (wrapper? s mod-core (t-const s (Str (nm2 "Nat" "modCore") "go") (Nil)) x))
+      ((EqGMod) (go-step? s (t-const s (Str (nm2 "Nat" "modCore") "go") (Nil)) (False) x))
+      ((EqM0) (t-equation? s (t-app s self (list zero y)) zero))
+      ((EqM1) (let dec (t-app s dec-le (list y (t-succ s x)))
+                (t-equation? s (t-app s self (list (t-succ s x) y))
+                             (t-ite s (t-decidable-prop s dec) dec
+                                    (t-app s mod-core (list (t-succ s x) y)) (t-succ s x)))))
+      ((EqS0) (t-equation? s (t-app s self (list x zero)) x))
+      ((EqS1) (t-equation? s (t-app s self (list x (t-succ s y)))
+                           (t-app s (t-const s (nm2 "Nat" "div") (Nil))
+                                  (list (t-app s self (list x y)) (t-succ s (t-succ s zero)))))))))
+
+;; CONTRACT  t-nat-var
+;;   pre:  k = 0 or 1, in a scope of natop-equations-hold?
+;;   post: x = (FVar 0) or y = (FVar 1) as a typed term of type Nat
+;;   rule: NATOP-TERM (T-VAR)
+;;   uses: nat-type
+(define (t-nat-var k) (Some (MkPair (FVar k) (nat-type))))
+
+;; CONTRACT  t-nat
+;;   pre:  NAT-SHAPE holds
+;;   post: Nat as a typed term of type Sort 1
+;;   rule: NATOP-TERM (T-CONST under NAT-SHAPE)
+;;   uses: nat-type, type-1
+(define (t-nat) (Some (MkPair (nat-type) (type-1))))
+
+;; CONTRACT  t-succ
+;;   pre:  a a typed term in s, or (None)
+;;   post: the typed term Nat.succ a, or (None)
+;;   rule: NATOP-TERM
+;;   uses: t-app, t-const, nm2
+(define (t-succ s a) (t-app s (t-const s (nm2 "Nat" "succ") (Nil)) (list a)))
+
+;; CONTRACT  t-zero-lit
+;;   pre:  s a scope; NAT-SHAPE holds
+;;   post: the typed term Z = OfNat.ofNat.{0} Nat 0 (instOfNatNat 0), the
+;;         0 of Init.Prelude, or (None)
+;;   rule: NATOP-TERM (T-CONST, T-APP, T-NATLIT)
+;;   uses: t-app, t-const, t-nat, nat-type, nm2
+(define (t-zero-lit s)
+  (let lit0 (Some (MkPair (NatLit 0) (nat-type)))
+    (t-app s (t-const s (nm2 "OfNat" "ofNat") (list (Zero)))
+           (list (t-nat) lit0 (t-app s (t-const s (Str (Anon) "instOfNatNat") (Nil)) (list lit0))))))
+
+;; CONTRACT  t-dite
+;;   pre:  c, d typed terms in s, or (None)
+;;   post: the typed term dite.{1} Nat c d, or (None)
+;;   rule: NATOP-TERM
+;;   uses: t-app, t-const, t-nat
+(define (t-dite s c d)
+  (t-app s (t-const s (Str (Anon) "dite") (list (Succ (Zero)))) (list (t-nat) c d)))
+
+;; CONTRACT  t-ite
+;;   pre:  c, d, a, b typed terms in s, or (None)
+;;   post: the typed term ite.{1} Nat c d a b, or (None)
+;;   rule: NATOP-TERM
+;;   uses: t-app, t-const, t-nat
+(define (t-ite s c d a b)
+  (t-app s (t-const s (Str (Anon) "ite") (list (Succ (Zero)))) (list (t-nat) c d a b)))
+
+;; CONTRACT  else-branch
+;;   pre:  dt a typed partial application dite Nat c d t in s, or (None);
+;;         body a typed term in s, or (None)
+;;   post: the typed term λ (n : ¬c). body (¬c the domain of the domain of
+;;         the type of dt), or (None)
+;;   rule: NATOP-TERM (T-LAM)
+;;   uses: t-lam, pi-domain, t-domain
+(define (else-branch s dt body)
+  (t-lam s (pi-domain (t-domain dt)) (lambda (s1 n) body)))
+
+;; CONTRACT  decided-dite?
+;;   pre:  b the typed term Bool.true or Bool.false, or (None); then a Bool
+;;   post: (True) only if D-T (then) or D-F holds: for fresh c : Prop,
+;;         p : Bool.Reflects b c, t : c → Nat, e : ¬c → Nat,
+;;         dite.{1} Nat c (intro c b p) t e ≡ t p (D-T) or e p (D-F)
+;;   rule: NATOP-DIV, NATOP-MOD (BRIDGE: D-T, D-F)
+;;   uses: with-local, t-app, t-decidable-ctor, t-domain, t-dite,
+;;         t-equation?
+(define (decided-dite? s b then)
+  (with-local s (Some (Sort (Zero)))
+    (lambda (s1 c)
+      (let intro (t-app s1 (t-decidable-ctor s1) (list c b))
+        (with-local s1 (t-domain intro)
+          (lambda (s2 p)
+            (let d1 (t-dite s2 c (t-app s2 intro (list p)))
+              (with-local s2 (t-domain d1)
+                (lambda (s3 tb)
+                  (let d2 (t-app s3 d1 (list tb))
+                    (with-local s3 (t-domain d2)
+                      (lambda (s4 eb)
+                        (t-equation? s4 (t-app s4 d2 (list eb))
+                                     (t-app s4 (if then tb eb) (list p)))))))))))))))
+
+;; CONTRACT  decided-ite?
+;;   pre:  as decided-dite?
+;;   post: (True) only if I-T (then) or I-F holds: for fresh c : Prop,
+;;         a b : Nat, p : Bool.Reflects b c,
+;;         ite.{1} Nat c (intro c b p) a b ≡ a (I-T) or b (I-F)
+;;   rule: NATOP-MOD (BRIDGE: I-T, I-F)
+;;   uses: with-local, t-app, t-decidable-ctor, t-domain, t-ite,
+;;         t-equation?, nat-type
+(define (decided-ite? s b then)
+  (with-local s (Some (Sort (Zero)))
+    (lambda (s1 c)
+      (with-local s1 (Some (nat-type))
+        (lambda (s2 xa)
+          (with-local s2 (Some (nat-type))
+            (lambda (s3 xb)
+              (let intro (t-app s3 (t-decidable-ctor s3) (list c b))
+                (with-local s3 (t-domain intro)
+                  (lambda (s4 p)
+                    (t-equation? s4 (t-ite s4 c (t-app s4 intro (list p)) xa xb)
+                                 (if then xa xb))))))))))))
+
+;; CONTRACT  wrapper?
+;;   pre:  s as in natop-equations-hold?; wrap the typed Nat.div or
+;;         Nat.modCore; go the typed Nat.div.go or Nat.modCore.go;
+;;         else-val zero (div) or x (modCore); each may be (None)
+;;   post: (True) only if W-DIV or W-MOD holds: wrap x y ≡
+;;         dite Nat c₀ (Nat.decLt Z y)
+;;              (λ hy : c₀. go y hy (succ x) x (Nat.lt_succ_self x))
+;;              (λ _ : ¬c₀. else-val)
+;;   rule: NATOP-DIV (W-DIV), NATOP-MOD (W-MOD)
+;;   uses: t-app, t-const, t-zero-lit, t-decidable-prop, t-dite, t-lam,
+;;         t-term, t-succ, else-branch, t-equation?, nm2
+(define (wrapper? s wrap go else-val)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1))
+         (dec (t-app s (t-const s (nm2 "Nat" "decLt") (Nil)) (list (t-zero-lit s) y)))
+         (c (t-decidable-prop s dec))
+         (d1 (t-app s (t-dite s c dec)
+                    (list (t-lam s (t-term c)
+                                 (lambda (s1 hy)
+                                   (t-app s1 go (list y hy (t-succ s1 x) x
+                                                      (t-app s1 (t-const s1 (nm2 "Nat" "lt_succ_self") (Nil))
+                                                             (list x))))))))))
+    (t-equation? s (t-app s wrap (list x y)) (t-app s d1 (list (else-branch s d1 else-val))))))
+
+;; CONTRACT  go-step?
+;;   pre:  s as in natop-equations-hold?; go the typed Nat.div.go or
+;;         Nat.modCore.go, or (None); add-one (True) for div; else-val
+;;         zero (div) or x (mod)
+;;   post: (True) only if G-DIV or G-MOD holds: for fresh f : Nat,
+;;         hy : 0 < y and h : x < succ f (the domains of go),
+;;         go y hy (succ f) x h ≡
+;;         dite Nat c₁ (Nat.decLe y x)
+;;              (λ h' : c₁. [succ] (go y hy f (Nat.sub x y) L))
+;;              (λ _ : ¬c₁. else-val)
+;;         with L = Nat.div_rec_fuel_lemma x y f hy h' h
+;;   rule: NATOP-DIV (G-DIV), NATOP-MOD (G-MOD)
+;;   uses: with-local, t-app, t-domain, t-succ, t-const, t-decidable-prop,
+;;         t-dite, t-lam, t-term, else-branch, t-equation?, nat-type, nm2
+(define (go-step? s go add-one else-val)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1)))
+    (with-local s (Some (nat-type))
+      (lambda (s1 f)
+        (with-local s1 (t-domain (t-app s1 go (list y)))
+          (lambda (s2 hy)
+            (with-local s2 (t-domain (t-app s2 go (list y hy (t-succ s2 f) x)))
+              (lambda (s3 h)
+                (let* ((dec (t-app s3 (t-const s3 (nm2 "Nat" "decLe") (Nil)) (list y x)))
+                       (c (t-decidable-prop s3 dec))
+                       (d1 (t-app s3 (t-dite s3 c dec)
+                                  (list (t-lam s3 (t-term c)
+                                               (lambda (s4 h1)
+                                                 (let r (t-app s4 go
+                                                               (list y hy f
+                                                                     (t-app s4 (t-const s4 (nm2 "Nat" "sub") (Nil)) (list x y))
+                                                                     (t-app s4 (t-const s4 (nm2 "Nat" "div_rec_fuel_lemma") (Nil))
+                                                                            (list x y f hy h1 h))))
+                                                   (if add-one (t-succ s4 r) r))))))))
+                  (t-equation? s3 (t-app s3 go (list y hy (t-succ s3 f) x h))
+                               (t-app s3 d1 (list (else-branch s3 d1 else-val)))))))))))))
 
 ;; CONTRACT  allowed-assumptions
 ;;   pre:  env an environment; acc strictly increasing (ENC-7)

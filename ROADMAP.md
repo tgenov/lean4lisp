@@ -63,7 +63,7 @@ Exit criteria (executable):
 
 Deliverables:
 
-- `kernel/literal.kc`: NAT-SHAPE, BOOL-SHAPE, STR-SHAPE, T-NATLIT, T-STRLIT, C-NATLIT (conversion, iota on a literal major premise, the succ folding), C-STRLIT (conversion, iota and projections), R-NATOP for the 14 operations with the size guard of calculus.md §3 (bit length by repeated squaring), bitwise operations, gcd and powers from the primitives, NATOP-VALID with the mode `(NatOff)`.
+- `kernel/literal.kc`: NAT-SHAPE, BOOL-SHAPE, STR-SHAPE, T-NATLIT, T-STRLIT, C-NATLIT (conversion, iota on a literal major premise, the succ folding), C-STRLIT (conversion, iota and projections), R-NATOP for the 14 operations with the size guard of calculus.md §3 (bit length by repeated squaring), bitwise operations, gcd and powers from the primitives, NATOP-VALID with the mode `(NatOff)`; since 2026-12-02 also NATOP-DIV, NATOP-MOD and NATOP-SHR with the checked-term builder (ADR-025).
 - The environment is `(Env tree mode)`; constants carry an assumption list (axioms and `(Ext op)` extension IDs) and a validated flag (kernel/encoding.md §5). In mode `assume` the driver finds the extension IDs by new runs on `(NeedExtension)` (ARCHITECTURE.md ADR-023).
 - `kernel/nested.kc`: the translation of a nested block to a mutual block (auxiliary types in worklist order, one per member of a nested mutual J, recursors `I_1.rec_k` named after the first type) and back; `numNested`; block-wide flags of the translated block; I-CTOR on the original constructor types; self-check of the translated-back recursors; I-EXPORT matching the recursors by name. R-IOTA takes the field offset from the constructor's own parameter count.
 - `src/shell/kc-bridge.lisp` passes the trust mode and returns the axioms and the extension IDs to `verdict.lisp`.
@@ -250,7 +250,7 @@ Done (ARCHITECTURE.md ADR-017 to ADR-022; SOUNDNESS.md R-CACHE-2, R-CACHE-3):
 
 Next:
 
-1. The remaining `Init` declines in mode `validated` came from `Nat.div`, `Nat.mod` and the bitwise operations, which NATOP-VALID did not validate, on 2^8 … 2^64. `div`, `mod` and `shiftRight` recurse on a fuel (not by well-founded recursion, as this item said before): since ADR-025 the CL kernel validates them (NATOP-DIV, NATOP-MOD, NATOP-SHR). Next: port them to `kernel/literal.kc` (the KC kernel still unfolds them, so the two kernels differ on these operations until then), and re-measure `Init`. `gcd`, `land`, `lor` and `xor` use `WellFounded.Nat.fix` (`Nat.rec` on a fuel); they stay reported extensions (`--nat-extension assume`) until a later validation (ADR-025, D3).
+1. The remaining `Init` declines in mode `validated` came from `Nat.div`, `Nat.mod` and the bitwise operations, which NATOP-VALID did not validate, on 2^8 … 2^64. `div`, `mod` and `shiftRight` recurse on a fuel (not by well-founded recursion, as this item said before): since ADR-025 the CL kernel validates them (NATOP-DIV, NATOP-MOD, NATOP-SHR). The KC port is done (2026-12-02, `kernel/literal.kc`); the two kernels agree on them. Next: re-measure `Init`. `gcd`, `land`, `lor` and `xor` use `WellFounded.Nat.fix` (`Nat.rec` on a fuel); they stay reported extensions (`--nat-extension assume`) until a later validation (ADR-025, D3).
 2. The arena perf tests that still decline (see arena-corpus.md) need a structural cache key (hash-consing; ADR-010) so that equal subterms built at different places share their reducts.
 3. Std, then a Mathlib module (needs a Lake project with Mathlib; plan in arena-corpus.md).
 
