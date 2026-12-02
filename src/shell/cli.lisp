@@ -247,8 +247,9 @@ covers the term walkers that run between two levels (ADR-021).")
 (defun call-with-large-stack (fn &optional (bytes *checker-stack-bytes*))
   "Call FN in a new thread whose control stack has BYTES bytes, and return
 its value.  SBCL has no public API for this; we set the runtime variable
-that sizes new threads.  If that fails, FN runs in the current thread; the
-kernel depth limit (SOUNDNESS.md R-RES-1) still applies."
+that sizes new threads.  If that fails, FN runs in the current thread with
+the default depth limit, and the stack may overflow first; that is UNKNOWN or
+exit 3, never ACCEPTED (SOUNDNESS.md §2.2, R-RES-1)."
   (let ((ok (handler-case
                 (progn (setf (sb-alien:extern-alien "thread_control_stack_size" sb-alien:unsigned-long)
                              bytes)

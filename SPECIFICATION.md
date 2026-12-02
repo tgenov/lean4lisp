@@ -367,7 +367,7 @@ Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 - Axioms and inductive, constructor and recursor constants never unfold.
 - A reducibility hint never changes the delta scope (§7.3).
 
-**Termination.** [MATH] Reduction does not terminate in general in Lean's type theory (Abel–Coquand; [L4L §3.2]). Every step consumes one unit of fuel. When fuel runs out, the result is RESOURCE-EXHAUSTED (UNKNOWN), never "not equal" (SOUNDNESS.md R-T-1).
+**Termination.** [MATH] Reduction does not terminate in general in Lean's type theory (Abel–Coquand; [L4L §3.2]). Every step consumes at least one unit of fuel; a literal step consumes one unit per 64-bit word of its numbers (§5.3, Fuel cost). When fuel runs out, the result is RESOURCE-EXHAUSTED (UNKNOWN), never "not equal" (SOUNDNESS.md R-T-1).
 
 ### §5.2 Future reductions
 
@@ -404,6 +404,13 @@ Nat.op a b  ~>  natLit (op(m, n))      (Bool.true or Bool.false for beq, ble)
 - `shiftRight`: `len(a) ≤ B`; a count `b ≥ len(a)` gives 0 without a shift.
 
 A failed guard signals UNSUPPORTED (UNKNOWN), never a hang and never "not equal". B is small because SBCL bignum multiplication is quadratic (one multiplication of two 2²⁴-bit numbers takes about 50 s). [LEAN] The reference kernel refuses `pow` with a too large result, and `shiftLeft` with a count that is not a 32-bit integer, with an error (doc/research/literals-v4.36.md).
+
+**Fuel cost** [ARCH; ADR-026]. A literal step costs w units of fuel, where w = max(1, ⌈L / 64⌉) is the size in 64-bit words of its largest number, L its bit length:
+
+- R-NATOP: L is the largest of len(a), len(b) and the estimated length of the result, read from the bit lengths as for the guard (`mul`: len(a) + len(b); `pow`: len(a) · b; `shiftLeft`: len(a) + b; otherwise the larger operand);
+- the succ folding (`natLit (n+1)`) and C-NATLIT in R-IOTA and in conversion (`natLit (n-1)`): L = len(n) (+1 for the folding).
+
+So a step on numbers below 2⁶⁴ costs one unit, as any other step (the folding of n ≥ 2⁶³ costs 2), and the time and the allocation of one unit of fuel are bounded by a constant: one step on a number of 600 000 bits allocates 75 KB, and a loop of such steps would fill the heap faster than the heap guard (ADR-021) can stop it (SOUNDNESS.md R-RES-3; arena `perf/gf3-matrix-product`). The cost changes no result except to make a check UNKNOWN [resource] earlier. A comparison of two literals (`=`) and the hash of a new literal also take time linear in L; they allocate nothing, and a new literal is created only by the charged steps or read from the input. Tests: `r-res-3-*`.
 
 [MATH] **Soundness.** Let `Nat.op` be validated. Then for all m, n, `Nat.op (natLit m) (natLit n) ≡ natLit (op(m,n))` is derivable by the core rules and C-NATLIT, without R-NATOP. Proof for `add`, by induction on n:
 

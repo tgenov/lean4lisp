@@ -176,7 +176,9 @@ Nat.succ (natLit (n-1)), or NIL if NAT-SHAPE does not hold."
       (let ((n (nat-lit-value e)))
         (if (zerop n)
             (mk-const +nat-zero+ '())
-            (mk-app (mk-const +nat-succ+ '()) (mk-nat-lit (1- n))))))))
+            ;; One unit of fuel per 64-bit word of the new literal (R-RES-3).
+            (progn (tick-units (bits-words (integer-length n)))
+                   (mk-app (mk-const +nat-succ+ '()) (mk-nat-lit (1- n)))))))))
 
 (defun str-lit-expand (e)
   "C-STRLIT.  E is a string literal.  Return its expansion, or NIL if
@@ -220,7 +222,9 @@ proposition)."
              (if (zerop n)
                  (and (eq (const-name h) +nat-zero+) (null args))
                  (and (eq (const-name h) +nat-succ+) (= (length args) 1)
-                      (defeq-p (mk-nat-lit (1- n)) (first args)))))))))
+                      ;; One unit of fuel per 64-bit word of the new literal (R-RES-3).
+                      (progn (tick-units (bits-words (integer-length n)))
+                             (defeq-p (mk-nat-lit (1- n)) (first args))))))))))
 
 (defun literal-defeq-p (a b)
   "Conversion when A or B is a literal (both in whnf).  C-NATLIT and C-STRLIT.
@@ -319,6 +323,20 @@ exceed +NAT-MAX-BITS+ bits.  It reads only bit lengths, never computes."
       ;; A count b >= la gives 0 without a Lisp shift.
       (:shift-right (<= la m)))))
 
+(defun natop-cost (op a b)
+  "The fuel cost of R-NATOP on A and B: one unit per 64-bit word of the
+larger of the operands and the result, whose length is estimated from the
+bit lengths as in NATOP-GUARD-P (SOUNDNESS.md R-RES-3, ADR-026).  Operands
+and results below 2^64 cost 1."
+  (let ((la (integer-length a)) (lb (integer-length b)))
+    (bits-words
+     (ecase (natop-guard op)
+       (:linear (max la lb))
+       (:mul (+ la lb))
+       (:pow (if (or (<= a 1) (zerop b)) 1 (* la b)))
+       (:shift-left (if (zerop a) 1 (+ la b)))
+       (:shift-right la)))))
+
 (defrule-doc natop-reduce :kind :reduction
   :judgment "Nat.op a b  ~>  natLit (op(m, n))  (or Bool.true / Bool.false)   if whnf(a), whnf(b) are literals m, n,  Nat.op one of the 14 operations,  type(Nat.op) = Nat → Nat → Nat (or → Bool),  NAT-SHAPE (and BOOL-SHAPE),  the size guard holds,  and Nat.op is validated (NATOP-VALID) or the mode is `assume` (then ext:Nat.op is recorded)"
   :spec "SPEC §5.3 R-NATOP")
@@ -347,7 +365,7 @@ exceed +NAT-MAX-BITS+ bits.  It reads only bit lengths, never computes."
                   (unsupported "~A on literals of ~D and ~D bits exceeds the size guard (~D bits)"
                                (name-to-string (natop-name op)) (integer-length a)
                                (integer-length b) +nat-max-bits+))
-                (tick)
+                (tick-units (natop-cost op a b))
                 (unless validated (record-extension (natop-id op)))
                 (let ((r (funcall (natop-fn op) a b)))
                   (ecase (natop-result op)
@@ -368,7 +386,8 @@ head.  Return the reduct, or NIL."
                  (let ((n (whnf-nat-value (first args))))
                    (when n
                      (with-rule (nat-succ-fold)
-                       (tick)
+                       ;; One unit of fuel per 64-bit word (R-RES-3).
+                       (tick-units (bits-words (1+ (integer-length n))))
                        (mk-nat-lit (1+ n))))))))
             ((eq *nat-extension* :off) nil)
             (t (let ((op (find-natop name)))

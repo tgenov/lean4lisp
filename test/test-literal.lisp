@@ -380,6 +380,61 @@ environment, and an accepted theorem stays in it."
         (check (null (verdict-extensions v)))))))
 
 ;;; ------------------------------------------------------------------
+;;; R-RES-3: a literal step costs one unit of fuel per 64-bit word
+;;;
+;;; Each test checks one step on a literal X of about 1000 words.  At the
+;;; default fuel it is decided; at a small fuel it is UNKNOWN [resource],
+;;; while the same input on a small literal is still decided at that fuel.
+;;; With a charge of one unit per step (scripts/mutants.py res-3-*), the
+;;; large input is also decided at the small fuel.
+
+(defparameter *res-3-x* (expt 2 64000) "A literal of 1001 words.")
+(defparameter *res-3-fuel* 600 "Enough for the small inputs, not for X.")
+
+(defun res-3-check (env make-src expected)
+  "MAKE-SRC maps a literal to an input.  Check that it ends with EXPECTED
+for 5 at the small fuel and for X at the default fuel, and with UNKNOWN
+[resource] for X at the small fuel."
+  (let ((x *res-3-x*))
+    (flet ((run (n fuel) (lit-verdict env (funcall make-src n) :fuel fuel)))
+      (let ((small (run 5 *res-3-fuel*))
+            (big (run x +default-fuel+))
+            (big-low (run x *res-3-fuel*)))
+        (check (eq (verdict-status small) expected) "small: ~A ~A"
+               (verdict-status small) (verdict-message small))
+        (check (eq (verdict-status big) expected) "big: ~A ~A"
+               (verdict-status big) (verdict-message big))
+        (check (and (eq (verdict-status big-low) :unknown)
+                    (eq (verdict-category big-low) :resource))
+               "big at fuel ~D: ~A ~A ~A" *res-3-fuel* (verdict-status big-low)
+               (verdict-category big-low) (verdict-message big-low))))))
+
+(deftest r-res-3-natop-charges-literal-size ()
+  ;; R-NATOP: Nat.add X 1.
+  (res-3-check (natop-env)
+               (lambda (n) (eq-thm "r" (format nil "(Nat.add ~D 1)" n) (format nil "~D" (1+ n))))
+               :accepted))
+
+(deftest r-res-3-iota-expansion-charges-literal-size ()
+  ;; C-NATLIT in R-IOTA: Nat.pred X (Nat.rec on a literal major premise).
+  (res-3-check (natop-env)
+               (lambda (n) (eq-thm "r" (format nil "(Nat.pred ~D)" n) (format nil "~D" (1- n))))
+               :accepted))
+
+(deftest r-res-3-conversion-expansion-charges-literal-size ()
+  ;; C-NATLIT in conversion: X ≡ Nat.succ a, for an axiom a.  Not
+  ;; convertible, so REJECTED when decided.
+  (res-3-check (lit-env *lit-nat-bool-eq* "(axiom a () Nat)")
+               (lambda (n) (eq-thm "r" (format nil "~D" n) "(Nat.succ a)" (format nil "~D" n)))
+               :rejected))
+
+(deftest r-res-3-succ-folding-charges-literal-size ()
+  ;; The succ folding of C-NATLIT: Nat.succ X.
+  (res-3-check (natop-env)
+               (lambda (n) (eq-thm "r" (format nil "(Nat.succ ~D)" n) (format nil "~D" (1+ n))))
+               :accepted))
+
+;;; ------------------------------------------------------------------
 ;;; NATOP-VALID for div, mod and shiftRight (NATOP-DIV, NATOP-MOD, NATOP-SHR)
 ;;;
 ;;; The fixture is the dependency cone of Nat.div, Nat.mod and Nat.shiftRight

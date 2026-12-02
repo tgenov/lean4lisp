@@ -163,6 +163,19 @@ ceiling is well below the heap size, so the full collection has room."
       (setf *heap-exceeded* nil)
       (%confirm-heap-exceeded))))
 
+(defun bits-words (bits)
+  "The fuel cost of a literal step on numbers of at most BITS bits: the
+number of 64-bit words, at least 1.  BITS <= 64 costs 1, as one TICK."
+  (max 1 (ceiling bits 64)))
+
+(defun tick-units (units)
+  "Consume UNITS (at least 1) units of fuel, with the checks of TICK.  The
+literal steps charge the size of their numbers (BITS-WORDS), so that the work
+and the allocation of one unit of fuel are bounded by a constant
+(SPEC §5.1 Termination, SOUNDNESS.md R-RES-3, ADR-026)."
+  (decf *fuel* (1- units))
+  (tick))
+
 (defrule-doc beta :kind :reduction
   :judgment "(λx:A. b) a  ~>  b[a/x]" :spec "SPEC §5.1 R-BETA")
 (defrule-doc zeta :kind :reduction
