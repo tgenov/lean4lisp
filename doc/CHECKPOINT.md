@@ -38,9 +38,20 @@ The export reader in KC (ADR-024) is merged (merge 1f68d60). The CL reader and `
 
 Verified on this machine (SBCL 2.6.11): `make test`, `kc-test`, `kc-diff`, `kc-reader-diff` and the full mutant run all pass; `make traceability` gives no diff. Arena: 0 wrong verdicts with both readers and with `--certify` (README.md *Status*). The branch `wip/wp-r-kc-reader` on origin is now stale.
 
+## WP-NATOP-DIV: merged into `dev` (2026-12-02, not pushed)
+
+NATOP-VALID now validates `Nat.div`, `Nat.mod` and `Nat.shiftRight` in both kernels (ADR-025: step equations of `go` on fuel `succ f`, decision bridge, equation terms built by a checked typing builder). Literal steps in the CL kernel charge fuel per 64-bit word (ADR-026, R-RES-3): `perf/gf3-matrix-product` is UNKNOWN [resource] in 0.2 s instead of a fatal heap exhaustion. SOUNDNESS.md: R-LIT-7, R-RES-3, corrected R-RES-2 text and the `call-with-large-stack` claim.
+
+Verified: `make test` 70,855 checks, 0 failures (111 s; 47 s before this work); `kc-test`, `kc-diff`, traceability; all natop mutants killed (2 documented equivalents). Arena, 0 wrong verdicts: default 128/94/15/0/1; `--certify` 117/92/0/3/26. TCB: trusted CL 4127 -> 4335 lines; `kernel/*.kc` 3055 -> 3293.
+
+Open:
+- Full Init in `validated` mode is not re-measured: it needs a fresh full-Init export (`leanexport`).
+- KC fuel counts bignum primitives, not number size: under `--certify` gf3 is a timeout, and KC is much slower than CL on some forged inputs (fuel ratio `*kc-fuel-per-cl-tick*`). Changing it needs an ADR.
+- `make test` grew from 47 s to 111 s.
+
 ## Then (roadmap)
 
-- NATOP validation of `div` and `mod`, so that full Init finishes in `validated` mode.
+- Re-measure full Init in `validated` mode; validate `gcd` and the bitwise operations (ADR-025, D3).
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files.
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.
