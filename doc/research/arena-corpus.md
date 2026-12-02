@@ -325,7 +325,7 @@ Results (2026-12-01, same machine, loaded; our time is user CPU of `./build/lean
 | `Init.Prelude` | 3.8 MB | 1840 | ACCEPTED | 6.2 s | accepts | 0.7 s, 62 MB |
 | `Init.Core` | 6.5 MB | 3480 | ACCEPTED | 9.8 s | accepts | 1.1 s, 65 MB |
 | `Init.Data.Nat.Gcd` | 16.8 MB | 7630 | UNKNOWN: 7502 accepted, 7 resource declines, 121 dependencies | 22.3 s | accepts | 1.6 s, 82 MB |
-| `Init` | 348 MB (6.5 M lines) | — | not finished: stopped after 80 min wall (37 min CPU, machine loaded; the CLI prints only at the end) | > 37 min | accepts | 118 s, 572 MB |
+| `Init` | 348 MB (6.5 M lines) | 58547 | 2026-12-01: not finished (stopped after 80 min). 2026-12-03 (`dev` 1b74df7, all 14 operations validated): UNKNOWN: 58526 accepted, 0 rejected, 5 resource declines, 16 dependencies | 189 s (208 s wall, 7.1 GB) | accepts | 118 s, 572 MB |
 
 First failures (`Init.Data.Nat.Gcd`; all depth limit in conversion, INFER-APP): `_private.Init.Data.Nat.Gcd.0.Nat.gcd._unary.eq_def` (first in file order), `Array.reverse.loop._unary.eq_def`, `_private.Init.Data.Array.Basic.0.Array.eraseIdx._unary.eq_def`, `Array.mapM.map._unary.eq_def`, `Array.zipWithMAux._unary.eq_def`, `instMonadAttachExceptTOfMonad`, `List.unzip_eq_unzipTR`. Most are the `eq_def` equations of definitions by well-founded recursion (`._unary`). Probe: with `*max-depth*` = 2 000 000 in a thread with a large control stack, `ite-taken-branch-bad` exhausts the control stack in the same recursion before any verdict, so the descent does not end within a larger limit. A bigger limit does not fix it; the conversion algorithm must avoid the descent (for example, Lean's order of lazy delta steps and argument comparison).
 
