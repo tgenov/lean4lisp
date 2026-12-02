@@ -503,7 +503,9 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Consequences:**
   - On Init.Prelude in export order, `Nat.div` and `Nat.mod` are validated; `Nat.shiftRight` (Init.Data.Nat.Bitwise.Basic) is validated in exports that contain it. Arena `bugs/nat-shift-huge`: UNKNOWN (11 s) → ACCEPTED (0.05 s) in mode `validated`.
   - `gcd`, `land`, `lor` and `xor` stay unvalidated. They use `WellFounded.Nat.fix`, which recurses by `Nat.rec` on a fuel (decoded from arena `perf/loop-unfolded-once`), so D3 or a similar bridge for `PSigma` could validate them later.
-  - About 230 lines of kernel code in `literal.lisp`, in the trusted base. The equations run once per operation per environment.
+  - `make tcb-size`: `literal.lisp` 354 → 535 code lines, trusted total 4127 → 4309 (+182, with one export line in `package.lisp`). The equations run once per operation, when it is declared.
+  - Measured (CLI, mode `validated`, the test fixture plus one theorem): `Nat.div (2^64 − 1) 7 = 2635249153387078802` and `Nat.mod (2^64 − 1) 7 = 1` were UNKNOWN (heap limit or fuel, about 13 s and 3.4 GB) and are ACCEPTED in 0.09 s; in mode `assume` the first no longer reports `ext:Nat.div`.
+  - Until the KC port, CL and KC differ on these operations: on a theorem `Nat.div 1000 7 = 142` over the fixture, mode `assume` gives no extension on the CL engine and `ext:Nat.div` on `--engine kc`, and `--certify` reports a certification difference (exit 3). The differential suite does not see it yet: none of its inputs computes with a real `div` or `mod`.
   - Arena `perf/gf3-matrix-product` in mode `validated` now computes further (div and mod accelerate, xor and land unfold) and ends in a heap exhaustion inside SBCL's collector (R-RES-2: the supervisor reports UNKNOWN) instead of the heap-limit UNKNOWN. Not a soundness issue; the heap budget (ADR-021) does not stop a single large bignum step.
 
 ## 4. Mathematical semantics versus evaluation strategy

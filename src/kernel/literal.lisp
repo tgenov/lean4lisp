@@ -281,8 +281,8 @@ multiplication takes a few seconds.")
     (list (op "add" #'+ :nat :linear :add)
           (op "sub" (lambda (a b) (max 0 (- a b))) :nat :linear :sub)
           (op "mul" #'* :nat :mul :mul)
-          (op "div" (lambda (a b) (if (zerop b) 0 (floor a b))) :nat :linear)
-          (op "mod" (lambda (a b) (if (zerop b) a (mod a b))) :nat :linear)
+          (op "div" (lambda (a b) (if (zerop b) 0 (floor a b))) :nat :linear :div)
+          (op "mod" (lambda (a b) (if (zerop b) a (mod a b))) :nat :linear :mod)
           (op "gcd" #'gcd :nat :linear)
           (op "beq" #'= :bool :linear :beq)
           (op "ble" #'<= :bool :linear :ble)
@@ -291,7 +291,7 @@ multiplication takes a few seconds.")
           (op "xor" #'logxor :nat :linear)
           (op "shiftLeft" (lambda (a b) (if (zerop a) 0 (ash a b))) :nat :shift-left :shift-left)
           (op "shiftRight" (lambda (a b) (if (>= b (integer-length a)) 0 (ash a (- b))))
-              :nat :shift-right)
+              :nat :shift-right :shift-right)
           (op "pow" #'expt :nat :pow :pow))))
 
 (defun find-natop (name) (find name *natops* :key #'natop-name :test #'eq))
@@ -424,7 +424,250 @@ before them.  Return two values: the equations and the names."
                             (list (f zero (succ y)) bool-true)
                             (list (f (succ x) zero) bool-false)
                             (list (f (succ x) (succ y)) (f x y)))
-                      '()))))))
+                      '()))
+        ((:div :mod) (values (natop-fuel-equations op x y)
+                             (list (opn "Nat.ble") (opn "Nat.sub"))))
+        (:shift-right (values (natop-fuel-equations op x y)
+                              (list (opn "Nat.div"))))))))
+
+;;; ------------------------------------------------------------------
+;;; Checked terms (NATOP-TERM)
+;;;
+;;; The equations of div, mod and shiftRight name about twenty constants of
+;;; Init.Prelude (dite, Nat.decLe, Nat.div_rec_fuel_lemma, ...).  An exact
+;;; type guard for each would be long, and some terms are well typed only up
+;;; to conversion (the lemma expects x < x' + 1 where Nat.div.go gives
+;;; x < Nat.succ x').  So each term is built by the typing rules, one rule at
+;;; a time, and each premise is checked:
+;;;   * T-CONST: the declared type of the constant, instantiated;
+;;;   * T-APP: the type of the function is a Π (syntactically) and its domain
+;;;     is convertible (DEFEQ-P) to the type of the argument;
+;;;   * T-LAM, T-VAR (a fresh local whose type is a domain of a checked
+;;;     term), T-NATLIT, and T-PROJ for field 0 of a structure.
+;;; A typed term is a cons (TERM . TYPE).  A failed premise gives NIL, and
+;;; NIL propagates: the operation is then not validated.  DEFEQ-P is only
+;;; called on two types that are well formed (domains of checked types, and
+;;; types of checked terms), so it never meets an ill-typed term.  Its
+;;; resource limits still apply (fuel: UNKNOWN), as for the equations.
+
+(defrule-doc natop-checked-term :kind :declaration
+  :judgment "the terms of the equations of div, mod and shiftRight are built by T-CONST, T-APP (domain ≡ argument type, checked by conversion), T-LAM, T-VAR, T-NATLIT and T-PROJ (field 0); a failed premise ⟹ the operation is not validated"
+  :spec "SPEC §7.3 NATOP-TERM")
+
+(defun %t-local (name type)
+  "T-VAR: a fresh local of TYPE (a domain of a checked term), or NIL."
+  (and type (let ((fv (fresh-local (name-from-string name) type))) (cons fv type))))
+
+(defun %t-const (name &optional levels)
+  "T-CONST: NAME (a name or a string) at LEVELS with its declared type, or
+NIL if NAME is not declared or the number of levels is wrong."
+  (let ((info (env-lookup *env* (if (stringp name) (name-from-string name) name))))
+    (and info (= (length levels) (length (constant-level-params info)))
+         (cons (mk-const (constant-name info) levels)
+               (expr-instantiate-levels (constant-type info)
+                                        (mapcar #'cons (constant-level-params info) levels))))))
+
+(defun %t-app (f &rest args)
+  "T-APP for each argument in turn, or NIL."
+  (with-rule (natop-checked-term)
+    (when (and f (every #'identity args))
+      (let ((term (car f)) (type (cdr f)))
+        (dolist (a args (cons term type))
+          (unless (and (pi-p type) (defeq-p (binder-type type) (cdr a)))
+            (return nil))
+          (setf term (mk-app term (car a))
+                type (instantiate1 (binder-body type) (car a))))))))
+
+(defun %t-domain (f)
+  "The domain of the next argument of the checked term F, or NIL."
+  (and f (pi-p (cdr f)) (binder-type (cdr f))))
+
+(defun %pi-domain (type)
+  "The domain of the Π type TYPE, or NIL."
+  (and type (pi-p type) (binder-type type)))
+
+(defun %t-lam (x body)
+  "T-LAM: λ (x : A). BODY for the typed local X, or NIL."
+  (and x body
+       (cons (mk-lam (fvar-name (car x)) (cdr x) (abstract1 (car body) (car x)))
+             (mk-pi (fvar-name (car x)) (cdr x) (abstract1 (cdr body) (car x))))))
+
+(defun %t-proj0 (s)
+  "T-PROJ for field 0: proj S 0 s, where the type of S is syntactically
+S.{ls} ps, S is structure-like and not a proposition, and the constructor
+type, instantiated with ps, is a syntactic Π.  Field 0 depends on no other
+field.  (The type of S is well formed, so ps and ls have the right lengths;
+a constructor with no field fails the Π test.)"
+  (with-rule (natop-checked-term)
+    (when s
+      (let* ((ty (cdr s)) (head (get-app-fn ty)))
+        (when (const-p head)
+          (multiple-value-bind (iv cinfo) (structure-like-val *env* (const-name head))
+            (when (and iv (not (inductive-prop-p *env* (const-name head) (const-levels head))))
+              (let ((r (expr-instantiate-levels (constant-type cinfo)
+                                                (mapcar #'cons (constant-level-params cinfo)
+                                                        (const-levels head)))))
+                (dolist (p (get-app-args ty))
+                  (unless (pi-p r) (return-from %t-proj0 nil))
+                  (setf r (instantiate1 (binder-body r) p)))
+                (and (pi-p r)
+                     (cons (mk-proj (const-name head) 0 (car s)) (binder-type r)))))))))))
+
+(defun %decidable-shape-p ()
+  "Decidable : Prop → Sort 1 is a checked inductive type (not a family of
+propositions)."
+  (%info-with-type (name-from-string "Decidable") :inductive
+                   (%arrow (mk-sort (level-zero)) (%type-1))))
+
+(defun %t-decidable-ctor ()
+  "The constructor of Decidable, found from the type (not by its name), as a
+checked constant, if Decidable has the shape above and is structure-like.
+Else NIL.  C-ETA-STRUCT, which the soundness argument uses, is about this
+constructor."
+  (when (%decidable-shape-p)
+    (multiple-value-bind (iv cinfo) (structure-like-val *env* (name-from-string "Decidable"))
+      (and iv (%t-const (constant-name cinfo))))))
+
+(defun %t-decidable-prop (d)
+  "If the type of the checked term D is syntactically Decidable c, and
+Decidable : Prop → Sort 1, then c as a typed term of type Prop.  Else NIL."
+  (when d
+    (let ((ty (cdr d)) (dec (name-from-string "Decidable")))
+      (and (app-p ty) (const-p (app-fn ty)) (eq (const-name (app-fn ty)) dec)
+           (%decidable-shape-p)
+           (cons (app-arg ty) (mk-sort (level-zero)))))))
+
+;;; ------------------------------------------------------------------
+;;; Equations of div, mod and shiftRight (NATOP-DIV, NATOP-MOD, NATOP-SHR)
+;;;
+;;; Init.Prelude (v4.36.0) defines, with h a proof and fuel a bound:
+;;;   Nat.div x y = dite (0 < y) (Nat.decLt 0 y)
+;;;                   (λ hy. Nat.div.go y hy (succ x) x (Nat.lt_succ_self x)) (λ _. 0)
+;;;   Nat.div.go y hy (succ f) x h = dite (y ≤ x) (Nat.decLe y x)
+;;;                   (λ h'. go y hy f (x - y) (Nat.div_rec_fuel_lemma x y f hy h' h) + 1) (λ _. 0)
+;;;   Nat.modCore, Nat.modCore.go: the same, the else branches give x and no + 1.
+;;;   Nat.mod 0 y = 0;  Nat.mod (succ n) y = ite (y ≤ succ n) (Nat.decLe y (succ n)) (Nat.modCore (succ n) y) (succ n)
+;;;   Nat.shiftRight x 0 = x;  Nat.shiftRight x (succ y) = Nat.shiftRight x y / 2
+;;; The equations below state these steps for fresh variables, plus the
+;;; bridge from Decidable to Nat.ble.  The proof that they determine the
+;;; operation on literals is in SPECIFICATION.md §5.3 and
+;;; doc/proofs/O-LIT.md §3.  Every constant they name is in the dependency
+;;; cone of the operation, so it is declared before the operation.
+
+(defrule-doc natop-valid-div :kind :declaration
+  :judgment "BRIDGE ∧ W-DIV: div x y ≡ dite (0<y) (decLt 0 y) (λhy. div.go y hy (succ x) x (lt_succ_self x)) (λ_. zero) ∧ G-DIV: div.go y hy (succ f) x h ≡ dite (y≤x) (decLe y x) (λh'. succ (div.go y hy f (sub x y) (div_rec_fuel_lemma x y f hy h' h))) (λ_. zero);  ble, sub validated"
+  :spec "SPEC §7.3 NATOP-DIV")
+(defrule-doc natop-valid-mod :kind :declaration
+  :judgment "BRIDGE ∧ IT/IF ∧ W-MOD (modCore, else x) ∧ G-MOD (modCore.go, then without succ, else x) ∧ mod zero y ≡ zero ∧ mod (succ x) y ≡ ite (y ≤ succ x) (decLe y (succ x)) (modCore (succ x) y) (succ x);  ble, sub validated"
+  :spec "SPEC §7.3 NATOP-MOD")
+(defrule-doc natop-valid-shift-right :kind :declaration
+  :judgment "shiftRight x zero ≡ x ∧ shiftRight x (succ y) ≡ div (shiftRight x y) (succ (succ zero));  div validated"
+  :spec "SPEC §7.3 NATOP-SHR")
+
+(defun %t-equation (lhs rhs)
+  "The pair (LHS RHS) of terms if both are checked and their types are
+convertible, else NIL."
+  (and lhs rhs (defeq-p (cdr lhs) (cdr rhs)) (list (car lhs) (car rhs))))
+
+(defun natop-fuel-equations (op x y)
+  "The equations of div, mod or shiftRight over the fresh variables X and Y
+of type Nat, as pairs of terms.  NIL if a term cannot be built (NATOP-TERM):
+then the operation is not validated."
+  (let* ((one-level (list (level-of-nat 1)))
+         ;; NAT-SHAPE holds (NATOP-VALIDATE): Nat : Sort 1, natLit n : Nat.
+         (nat (cons (%nat-type) (%type-1)))
+         (x (cons x (%nat-type)))
+         (y (cons y (%nat-type)))
+         (f (%t-local "f" (%nat-type)))
+         (zero (%t-const "Nat.zero"))
+         (bool-true (%t-const "Bool.true"))
+         (bool-false (%t-const "Bool.false"))
+         (self (%t-const (name-to-string (natop-name op)))))
+    (labels ((lit (n) (cons (mk-nat-lit n) (%nat-type)))
+             (succ (a) (%t-app (%t-const "Nat.succ") a))
+             (local (name term) (%t-local name (%t-domain term)))
+             (eqs (&rest pairs)
+               ;; NIL unless every pair is a checked equation.
+               (and (every #'identity pairs) pairs))
+             (zero-lit ()               ; Z = OfNat.ofNat.{0} Nat 0 (instOfNatNat 0)
+               (%t-app (%t-const "OfNat.ofNat" (list (level-zero)))
+                       nat (lit 0) (%t-app (%t-const "instOfNatNat") (lit 0))))
+             (dite (c d) (%t-app (%t-const "dite" one-level) nat c d))
+             ;; λ (n : ¬c). BODY, for a partial dite application DT.
+             (else-branch (dt body)
+               (%t-lam (%t-local "n" (%pi-domain (%t-domain dt))) body))
+             ;; B-LE, B-LT: decLe and decLt decide by Nat.ble.
+             (b-le () (%t-equation (%t-proj0 (%t-app (%t-const "Nat.decLe") y x))
+                                   (%t-app (%t-const "Nat.ble") y x)))
+             (b-lt () (%t-equation (%t-proj0 (%t-app (%t-const "Nat.decLt") (zero-lit) y))
+                                   (%t-app (%t-const "Nat.ble") (succ zero) y)))
+             ;; D-T, D-F: dite on intro c b p takes the branch of b.
+             (decided-dite (b branch)
+               (let* ((c (%t-local "c" (mk-sort (level-zero))))
+                      (intro (%t-app (%t-decidable-ctor) c b))
+                      (p (local "p" intro))
+                      (d1 (dite c (%t-app intro p)))
+                      (tt (local "t" d1))
+                      (d2 (%t-app d1 tt))
+                      (ee (local "e" d2)))
+                 (%t-equation (%t-app d2 ee) (%t-app (if (eq branch :then) tt ee) p))))
+             (d-t () (decided-dite bool-true :then))
+             (d-f () (decided-dite bool-false :else))
+             ;; I-T, I-F: ite on intro c b p takes the branch of b.
+             (decided-ite (b branch)
+               (let* ((c (%t-local "c" (mk-sort (level-zero))))
+                      (a (%t-local "a" (%nat-type)))
+                      (b2 (%t-local "b" (%nat-type)))
+                      (intro (%t-app (%t-decidable-ctor) c b))
+                      (p (local "p" intro)))
+                 (%t-equation (%t-app (%t-const "ite" one-level) nat c (%t-app intro p) a b2)
+                              (if (eq branch :then) a b2))))
+             (i-t () (decided-ite bool-true :then))
+             (i-f () (decided-ite bool-false :else))
+             ;; W-DIV, W-MOD: the wrapper, by its definition; ELSE-VAL is zero
+             ;; (div) or x (modCore).
+             (wrapper (wrap go else-val)
+               (let* ((dec (%t-app (%t-const "Nat.decLt") (zero-lit) y))
+                      (c (%t-decidable-prop dec))
+                      (hy (%t-local "hy" (car c)))
+                      (d1 (%t-app (dite c dec)
+                                  (%t-lam hy (%t-app go y hy (succ x) x
+                                                     (%t-app (%t-const "Nat.lt_succ_self") x))))))
+                 (%t-equation (%t-app wrap x y) (%t-app d1 (else-branch d1 else-val)))))
+             ;; G-DIV, G-MOD: one step of go on the fuel succ f.  STEP adds
+             ;; succ (div) or nothing (mod).
+             (go-step (go step else-val)
+               (let* ((hy (local "hy" (%t-app go y)))
+                      (h (local "h" (%t-app go y hy (succ f) x)))
+                      (dec (%t-app (%t-const "Nat.decLe") y x))
+                      (c (%t-decidable-prop dec))
+                      (h1 (%t-local "h'" (car c)))
+                      (rec (%t-app go y hy f (%t-app (%t-const "Nat.sub") x y)
+                                   (%t-app (%t-const "Nat.div_rec_fuel_lemma") x y f hy h1 h)))
+                      (d1 (%t-app (dite c dec) (%t-lam h1 (funcall step rec)))))
+                 (%t-equation (%t-app go y hy (succ f) x h) (%t-app d1 (else-branch d1 else-val)))))
+             (w-div () (wrapper self (%t-const "Nat.div.go") zero))
+             (g-div () (go-step (%t-const "Nat.div.go") #'succ zero))
+             (w-mod () (wrapper (%t-const "Nat.modCore") (%t-const "Nat.modCore.go") x))
+             (g-mod () (go-step (%t-const "Nat.modCore.go") #'identity x))
+             ;; M-0, M-1: the match of Nat.mod on its first argument.
+             (m-0 () (%t-equation (%t-app self zero y) zero))
+             (m-1 () (let ((dec (%t-app (%t-const "Nat.decLe") y (succ x))))
+                       (%t-equation (%t-app self (succ x) y)
+                                    (%t-app (%t-const "ite" one-level) nat (%t-decidable-prop dec) dec
+                                            (%t-app (%t-const "Nat.modCore") (succ x) y) (succ x)))))
+             ;; S-0, S-1: structural recursion on the count.
+             (s-0 () (%t-equation (%t-app self x zero) x))
+             (s-1 () (%t-equation (%t-app self x (succ y))
+                                  (%t-app (%t-const "Nat.div") (%t-app self x y) (succ (succ zero))))))
+      (with-rule (natop-checked-term)
+        (ecase (natop-validation op)
+          (:div (with-rule (natop-valid-div)
+                  (eqs (b-le) (b-lt) (d-t) (d-f) (w-div) (g-div))))
+          (:mod (with-rule (natop-valid-mod)
+                  (eqs (b-le) (b-lt) (d-t) (d-f) (i-t) (i-f) (w-mod) (g-mod) (m-0) (m-1))))
+          (:shift-right (with-rule (natop-valid-shift-right)
+                          (eqs (s-0) (s-1)))))))))
 
 (defun natop-validate (env info &key (fuel +default-fuel+))
   "NATOP-VALID.  INFO is the checked CONSTANT-INFO of a new definition (not
@@ -452,5 +695,7 @@ leaves the definition accepted, only not validated."
                                   (let ((i (env-lookup ext n)))
                                     (and i (natop-validated-p i))))
                                 needs)
+                         ;; NIL: a term could not be built (NATOP-TERM).
+                         equations
                          (every (lambda (eqn) (defeq-p (first eqn) (second eqn))) equations)
                          t)))))))))))

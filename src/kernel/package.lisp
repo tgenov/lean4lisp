@@ -50,6 +50,7 @@
    ;; literals (literal.lisp)
    #:*nat-extension* #:nat-shape-p #:str-shape-p #:bool-shape-p
    #:nat-lit-expand #:str-lit-expand #:expr-dependencies #:natop-validated-p
+   #:find-natop #:natop-fuel-equations
    ;; rules
    #:defrule #:*rule-registry* #:rule-info #:rule-info-name #:rule-info-kind
    #:rule-info-judgment #:rule-info-premises #:rule-info-spec
