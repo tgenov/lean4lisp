@@ -74,13 +74,45 @@
 
 ;;; ------------------------------------------------------------------
 ;;; Fixtures
+;;;
+;;; The fixtures in natop/ are Lean exports of Init cones of 300 to 800 KB
+;;; (the four largest, 340 to 350 declarations each).  Their records are of
+;;; the kinds of the other Lean exports (names, levels, expressions, def,
+;;; thm, inductive), so the readers are compared on them only on the
+;;; compiled engine: the reference interpreter reads them in 2 to 5 s each,
+;;; and re-checking them with --certify (kc-reader-certify-fixtures) or
+;;; twice per mode (kc-reader-verdicts-agree) cost 70 s of the test time.
+;;; What those suites add on top of kc-reader-fixtures-agree (the same
+;;; items from both readers, so the same verdicts) is covered for these
+;;; fixtures by kc-kernel-export-fixtures-agree (the KC kernel on both
+;;; engines against the CL kernel) and by make kc-reader-diff (the arena
+;;; corpus, files up to 1 MB on the reference interpreter).
+
+(defun large-fixture-p (path)
+  (search "/natop/" (namestring path)))
+
+(defun reader-suite-fixtures ()
+  "The fixtures of the reader suites that run a kernel: all but the large ones."
+  (remove-if #'large-fixture-p (all-fixtures)))
+
+(defun reader-fixtures ()
+  "Every fixture, except a large one that is a prefix of its -thms variant
+(export-fixture-paths; kc-kernel-export-fixtures-agree checks the prefix):
+the reader reads the same lines first."
+  (let ((kept (export-fixture-paths)))
+    (remove-if (lambda (p) (and (large-fixture-p p) (not (member p kept :test #'equal))))
+               (all-fixtures))))
 
 (deftest kc-reader-fixtures-agree ()
-  ;; O-READ-1, evidence: every export fixture, on both KC engines.
-  (let ((paths (all-fixtures)) (ok 0))
+  ;; O-READ-1, evidence: every export fixture, on both KC engines (the
+  ;; large ones on the compiled engine only, and not the prefixes of their
+  ;; -thms variants, see above).
+  (let ((paths (reader-fixtures)) (ok 0))
     (check (> (length paths) 100))
+    (check (>= (count-if #'large-fixture-p paths) 2))
     (dolist (p paths)
-      (when (eq :ok (first (check-readers-agree (file-namestring p) (lean4lisp.kc:kc-read-octets p))))
+      (when (eq :ok (first (check-readers-agree (file-namestring p) (lean4lisp.kc:kc-read-octets p)
+                                                :engines (if (large-fixture-p p) '(:kc) '(:kc :kc-ref)))))
         (incf ok)))
     (check (> ok 40))
     (format t "~&  kc-reader-fixtures: ~D files, ~D read without error~%" (length paths) ok)))
@@ -101,8 +133,9 @@
 
 (deftest kc-reader-verdicts-agree ()
   ;; The verdicts with --reader kc equal those with --reader cl (engine kc),
-  ;; in the modes validated and assume, with axioms and extension IDs.
-  (dolist (p (all-fixtures))
+  ;; in the modes validated and assume, with axioms and extension IDs
+  ;; (not on the large fixtures, see above).
+  (dolist (p (reader-suite-fixtures))
     (let ((octets (lean4lisp.kc:kc-read-octets p)))
       (dolist (mode '(:validated :assume))
         (let ((a (reader-verdict-keys octets :cl :mode mode))
@@ -111,9 +144,10 @@
 
 (deftest kc-reader-certify-fixtures ()
   ;; --certify reads every fixture again with the KC reader on the reference
-  ;; interpreter: each one that the readers decode is CERTIFIED.
+  ;; interpreter: each one that the readers decode is CERTIFIED (not the
+  ;; large fixtures, see above).
   (let ((certified 0))
-    (dolist (p (all-fixtures))
+    (dolist (p (reader-suite-fixtures))
       (multiple-value-bind (keys report count)
           (reader-verdict-keys (lean4lisp.kc:kc-read-octets p) :cl :certify t)
         (declare (ignore keys))

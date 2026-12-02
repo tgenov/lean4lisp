@@ -851,9 +851,9 @@ before it."
 ;;; The fixture is the dependency cone of Nat.gcd, Nat.land, Nat.lor and
 ;;; Nat.xor in v4.36.0 exports: arena perf/loop-unfolded-once (gcd, land)
 ;;; merged with perf/gf3-matrix-product (lor, xor), 342 declarations in
-;;; export order.  These tests are not named literal-natop-* or r-lit-7-*:
-;;; RECORD-NATOP-CORPUS (test-kc-kernel.lisp) replays those on the KC
-;;; kernel, which does not validate these four operations yet.
+;;; export order.  RECORD-NATOP-CORPUS (test-kc-kernel.lisp) replays the
+;;; inputs of these tests (literal-gcd-bitwise-*, r-lit-8-*) on the KC
+;;; kernel, which validates the same operations (ADR-027, KC port).
 
 (defparameter *gcd-bw-path* "test/data/export/natop/prelude-gcd-bitwise.ndjson")
 
@@ -1080,6 +1080,53 @@ before it."
                           (fun ((j Nat) (ih2 Nat)) (Nat.succ (Nat.succ (Nat.succ j)))) k))
                       n)))"))
    '("Nat.land" "Nat.lor" "Nat.xor") '(("(Nat.land 4 4)" "3") ("(Nat.gcd 4 6)" "2")) '(("(Nat.land 4 4)" "4"))))
+
+(defun map-consts (e f)
+  "E with every constant c replaced by (F c)."
+  (labels ((walk (e)
+             (typecase e
+               (const (funcall f e))
+               (app (mk-app (walk (app-fn e)) (walk (app-arg e))))
+               (lam (mk-lam (binder-name e) (walk (binder-type e)) (walk (binder-body e)) (binder-info e)))
+               (pi (mk-pi (binder-name e) (walk (binder-type e)) (walk (binder-body e)) (binder-info e)))
+               (let-expr (mk-let (let-name e) (walk (let-type e)) (walk (let-value e)) (walk (let-body e))))
+               (proj (mk-proj (proj-struct-name e) (proj-index e) (walk (proj-struct e))))
+               (t e))))
+    (walk e)))
+
+(defun monomorphic-fix-items (items)
+  "ITEMS with WellFounded.Nat.fix and WellFounded.Nat.fix.go without
+universe parameters (instantiated at 1 1, as the helpers use them), and
+every use of them without levels.  The fix._proof_* lemmas keep their level."
+  (let ((mono (mapcar #'nm '("WellFounded.Nat.fix" "WellFounded.Nat.fix.go"))))
+    (flet ((fix-uses (e) (map-consts e (lambda (c) (if (member (const-name c) mono)
+                                                        (mk-const (const-name c) '())
+                                                        c)))))
+      (mapcar (lambda (d)
+                (if (and (decl-p d) (eq (lean4lisp.kernel::decl-kind d) :definition)
+                         (member (decl-name d) (append mono (mapcar #'nm '("Nat.gcd._unary" "Nat.bitwise._unary")))))
+                    (let ((s (mapcar (lambda (u) (cons u (level-of-nat 1))) (decl-level-params d))))
+                      (make-definition-decl (decl-name d) '()
+                                            (fix-uses (expr-instantiate-levels (decl-type d) s))
+                                            (fix-uses (expr-instantiate-levels (decl-value d) s))))
+                    d))
+              items))))
+
+(deftest r-lit-8-fix-without-two-levels-is-not-validated ()
+  ;; FIX-PARTS needs fix.{u,v} with exactly two levels: W-FIX and the step
+  ;; build fix._proof_1/_2 at u.  Here fix and fix.go have none (a valid
+  ;; environment: the helpers used them at 1 1), so the inversion reads
+  ;; the parts with no level; the operations are accepted, not validated,
+  ;; nothing is signalled, and they still compute by unfolding.
+  (let ((env (natop-prelude-env (monomorphic-fix-items (gcd-bw-items)))))
+    (check (null (constant-level-params (env-lookup env (nm "WellFounded.Nat.fix")))))
+    (with-checking-context (env '())
+      (let ((*nat-extension* :off))
+        (check (null (lean4lisp.kernel::%fix-parts "Nat.gcd._unary")))
+        (check (= 4 (length (lean4lisp.kernel::%t-app-inversion
+                             (constant-value (env-lookup env (nm "Nat.gcd._unary")))
+                             "WellFounded.Nat.fix" 4))))))
+    (check-forgery env *gcd-bw-ops* '(("(Nat.gcd 4 6)" "2") ("(Nat.lor 5 3)" "7")))))
 
 (deftest r-lit-8-proof-lemmas-as-axioms-validate ()
   ;; The proofs given to go are built from lemmas whose types alone matter:

@@ -667,9 +667,8 @@
 ;; CONTRACT  natop-valid?
 ;;   pre:  env an environment; c the checked constant of a new definition
 ;;         (not in env, every check passed)
-;;   post: (True) only if c is Nat.add, Nat.sub, Nat.mul, Nat.pow,
-;;         Nat.shiftLeft, Nat.beq, Nat.ble, Nat.div, Nat.mod or
-;;         Nat.shiftRight, NAT-SHAPE (and BOOL-SHAPE) hold, c has the exact
+;;   post: (True) only if c is one of the 14 operations of natop-of,
+;;         NAT-SHAPE (and BOOL-SHAPE) hold, c has the exact
 ;;         type of R-NATOP, the operations that the equations use are
 ;;         validated in env, and each defining equation of SPEC §7.3 holds
 ;;         by the core rules: in env plus c, with the mode (NatOff), for
@@ -698,10 +697,9 @@
 ;;         mode (NatOff), x = (FVar 0) and y = (FVar 1) of type Nat;
 ;;         NAT-SHAPE holds
 ;;   post: (True) only if every defining equation of op holds in s: the
-;;         equations of natop-equations, or for div, mod and shiftRight the
-;;         checked equations of natop-fuel-equations.  (False) for an
-;;         operation that is not validated (gcd, land, lor, xor).
-;;   rule: NATOP-VALID, NATOP-DIV, NATOP-MOD, NATOP-SHR
+;;         equations of natop-equations, or for div, mod, shiftRight, gcd,
+;;         land, lor and xor the checked equations of natop-fuel-equations
+;;   rule: NATOP-VALID, NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-GCD, NATOP-BW
 ;;   uses: natop-equations, equations-hold?, natop-fuel-equations,
 ;;         fuel-equation-holds?, all?
 (define (natop-equations-hold? s op name)
@@ -740,8 +738,8 @@
 ;;   pre:  op a NatOp
 ;;   post: the names that must be validated (Nat.pred: well typed) before
 ;;         the equations of op are checked
-;;   rule: NATOP-VALID, NATOP-DIV, NATOP-MOD, NATOP-SHR
-;;   uses: nm2
+;;   rule: NATOP-VALID, NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-GCD, NATOP-BW
+;;   uses: nm2, bitwise-needs
 (define (natop-needs op)
   (match op
     ((OpSub) (list (nm2 "Nat" "pred")))
@@ -751,14 +749,26 @@
     ((OpDiv) (list (nm2 "Nat" "ble") (nm2 "Nat" "sub")))
     ((OpMod) (list (nm2 "Nat" "ble") (nm2 "Nat" "sub")))
     ((OpShiftRight) (list (nm2 "Nat" "div")))
+    ((OpGcd) (list (nm2 "Nat" "beq") (nm2 "Nat" "mod")))
+    ((OpLand) (bitwise-needs))
+    ((OpLor) (bitwise-needs))
+    ((OpXor) (bitwise-needs))
     (_ (Nil))))
+
+;; CONTRACT  bitwise-needs
+;;   pre:  none
+;;   post: the operations that NATOP-BW needs validated: beq, mod, div, add
+;;   rule: NATOP-BW
+;;   uses: nm2
+(define (bitwise-needs)
+  (list (nm2 "Nat" "beq") (nm2 "Nat" "mod") (nm2 "Nat" "div") (nm2 "Nat" "add")))
 
 ;; CONTRACT  natop-equations
 ;;   pre:  op a NatOp; name its constant; x, y the fresh variables
 ;;   post: (Some eqs) with the defining equations of SPEC §7.3 for add,
 ;;         sub, mul, pow, shiftLeft, beq and ble, as pairs (MkPair lhs rhs);
-;;         (None) for the other operations (div, mod and shiftRight have
-;;         checked equations: natop-fuel-equations)
+;;         (None) for the other operations (they have checked equations:
+;;         natop-fuel-equations)
 ;;   rule: NATOP-VALID
 ;;   uses: nat-zero, nat-succ, bool-value, nm2
 (define (natop-equations op name x y)
@@ -795,8 +805,9 @@
 ; ------------------------------------------------------------------
 ; Checked terms (NATOP-TERM)
 ;
-; The equations of div, mod and shiftRight name about twenty constants of
-; Init.Prelude (dite, Nat.decLe, Nat.div_rec_fuel_lemma, …), and some of
+; The equations of div, mod, shiftRight, gcd and the bitwise operations
+; name about twenty constants of Init each (dite, Nat.decLe,
+; Nat.div_rec_fuel_lemma, WellFounded.Nat.fix.go, …), and some of
 ; their terms are well typed only up to conversion (the lemma expects
 ; x < f + 1 where Nat.div.go gives x < Nat.succ f).  So each term is built
 ; by the typing rules, one rule at a time, and each premise is checked:
@@ -805,7 +816,9 @@
 ;             domain is convertible to the type of the argument (defeq);
 ;   T-LAM, T-VAR (a fresh local whose type is a domain of a checked term,
 ;             a proposition c₀ of a checked Decidable c₀, Nat or Prop),
-;   T-NATLIT, and T-PROJ for field 0 of a structure.
+;   T-NATLIT, T-PROJ for field 0 of a structure, and T-APP inversion on
+;             the value of a checked declaration (the parts of
+;             WellFounded.Nat.fix, t-app-inversion).
 ; A typed term is (Some (MkPair term type)).  A failed premise gives
 ; (None), and (None) propagates: the operation is then not validated.
 ; defeq is called only on two types that are well formed (domains of
@@ -1083,20 +1096,45 @@
 ; equation at a time (the order changes only the cost).
 
 (data FuelEquation (EqBLe) (EqBLt) (EqDT) (EqDF) (EqIT) (EqIF)
-                   (EqWDiv) (EqGDiv) (EqWMod) (EqGMod) (EqM0) (EqM1) (EqS0) (EqS1))
+                   (EqWDiv) (EqGDiv) (EqWMod) (EqGMod) (EqM0) (EqM1) (EqS0) (EqS1)
+                   ; ADR-027: gcd, land, lor, xor (see below)
+                   (EqBEqN) (EqBEqB) (EqEDef) (EqWFix) (EqGFix) (EqRow i j))
 
 ;; CONTRACT  natop-fuel-equations
 ;;   pre:  op a NatOp
 ;;   post: (Some tags) with the equations of SPEC §7.3 that validate div,
-;;         mod or shiftRight; (None) for every other operation
-;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR
-;;   uses: none
+;;         mod, shiftRight, gcd, land, lor or xor; (None) for every other
+;;         operation
+;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-GCD, NATOP-BW
+;;   uses: fix-equations, bitwise-rows, append
 (define (natop-fuel-equations op)
   (match op
     ((OpDiv) (Some (list (EqBLe) (EqBLt) (EqDT) (EqDF) (EqWDiv) (EqGDiv))))
     ((OpMod) (Some (list (EqBLe) (EqBLt) (EqDT) (EqDF) (EqIT) (EqIF) (EqWMod) (EqGMod) (EqM0) (EqM1))))
     ((OpShiftRight) (Some (list (EqS0) (EqS1))))
+    ((OpGcd) (Some (fix-equations)))
+    ((OpLand) (Some (append (fix-equations) (bitwise-rows))))
+    ((OpLor) (Some (append (fix-equations) (bitwise-rows))))
+    ((OpXor) (Some (append (fix-equations) (bitwise-rows))))
     (_ (None))))
+
+;; CONTRACT  fix-equations
+;;   pre:  none
+;;   post: the equations of NATOP-GCD, and the first ones of NATOP-BW: the
+;;         bridges B-EQN, B-EQB, D-T, D-F, I-T, E-DEF, then W-FIX and the step
+;;   rule: NATOP-GCD, NATOP-BW
+;;   uses: none
+(define (fix-equations)
+  (list (EqBEqN) (EqBEqB) (EqDT) (EqDF) (EqIT) (EqEDef) (EqWFix) (EqGFix)))
+
+;; CONTRACT  bitwise-rows
+;;   pre:  none
+;;   post: the four rows R-BW of the truth table, (EqRow i j) for i, j in
+;;         {0, 1}
+;;   rule: NATOP-BW
+;;   uses: none
+(define (bitwise-rows)
+  (list (EqRow 0 0) (EqRow 0 1) (EqRow 1 0) (EqRow 1 1)))
 
 ;; CONTRACT  fuel-equation-holds?
 ;;   pre:  s as in natop-equations-hold?; name the operation; tag a
@@ -1105,10 +1143,15 @@
 ;;         checked typing rules and holds in s (or in s extended with its
 ;;         fresh locals).  x = (FVar 0), y = (FVar 1); self is the
 ;;         operation; Z = OfNat.ofNat.{0} Nat 0 (instOfNatNat 0).
-;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-TERM
+;;         B-EQN: proj₀ (Nat.decEq x y) ≡ Nat.beq x y; B-EQB: for fresh
+;;         b : Bool, proj₀ (Bool.decEq b true) ≡ b; E-DEF:
+;;         WellFounded.Nat.eager x ≡ ite (Nat.beq x x = true)
+;;         (Bool.decEq (Nat.beq x x) true) x x.
+;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-GCD, NATOP-BW, NATOP-TERM
 ;;   uses: t-const, t-app, t-proj0, t-succ, t-zero-lit, t-equation?,
 ;;         decided-dite?, decided-ite?, wrapper?, go-step?, t-ite,
-;;         t-decidable-prop, nat-type, nm2
+;;         t-decidable-prop, with-local, t-dec-eq-true, fix-equation-holds?,
+;;         row-holds?, wf-nat, nat-type, nm2
 (define (fuel-equation-holds? s name tag)
   (let* ((x (t-nat-var 0))
          (y (t-nat-var 1))
@@ -1138,7 +1181,17 @@
       ((EqS0) (t-equation? s (t-app s self (list x zero)) x))
       ((EqS1) (t-equation? s (t-app s self (list x (t-succ s y)))
                            (t-app s (t-const s (nm2 "Nat" "div") (Nil))
-                                  (list (t-app s self (list x y)) (t-succ s (t-succ s zero)))))))))
+                                  (list (t-app s self (list x y)) (t-succ s (t-succ s zero))))))
+      ((EqBEqN) (t-equation? s (t-proj0 s (t-app s (t-const s (nm2 "Nat" "decEq") (Nil)) (list x y)))
+                             (t-app s (t-const s (nm2 "Nat" "beq") (Nil)) (list x y))))
+      ((EqBEqB) (with-local s (Some (Const (Str (Anon) "Bool") (Nil)))
+                  (lambda (s1 b) (t-equation? s1 (t-proj0 s1 (t-dec-eq-true s1 b)) b))))
+      ((EqEDef) (let dec (t-dec-eq-true s (t-app s (t-const s (nm2 "Nat" "beq") (Nil)) (list x x)))
+                  (t-equation? s (t-app s (t-const s (wf-nat "eager") (Nil)) (list x))
+                               (t-ite s (t-decidable-prop s dec) dec x x))))
+      ((EqWFix) (fix-equation-holds? s name (True)))
+      ((EqGFix) (fix-equation-holds? s name (False)))
+      ((EqRow i j) (row-holds? s name i j)))))
 
 ;; CONTRACT  t-nat-var
 ;;   pre:  k = 0 or 1, in a scope of natop-equations-hold?
@@ -1302,6 +1355,350 @@
                                                    (if add-one (t-succ s4 r) r))))))))
                   (t-equation? s3 (t-app s3 go (list y hy (t-succ s3 f) x h))
                                (t-app s3 d1 (list (else-branch s3 d1 else-val)))))))))))))
+
+; ------------------------------------------------------------------
+; Equations of gcd, land, lor and xor (NATOP-GCD, NATOP-BW, ADR-027)
+;
+; Init (v4.36.0) defines them by well-founded recursion on the first
+; argument:
+;   Nat.gcd x y = Nat.gcd._unary ⟨x, y⟩;   Nat.land = Nat.bitwise Bool.and, …
+;   Nat.gcd._unary = WellFounded.Nat.fix.{1,1} α C h F   (λ fn. … for bitwise)
+;   WellFounded.Nat.fix α C h F a = go (eager (h a + 1)) a (fix._proof_2 α h a)
+;   go (succ k) a p = F a (λ b hb. go k b (fix._proof_1 …))   (Nat.rec on k)
+; α, C, h and F are anonymous terms, read from the value of the unary
+; helper by T-APP inversion (t-app-inversion), only if the helper was
+; checked with no assumed extension (checked-value).  They only serve to
+; build the terms: W-FIX and the step equations are checked by conversion,
+; so a helper with other parts can only make an equation fail.  The proofs
+; in the recursive calls are built from public lemmas of the cone (their
+; types are checked; their values do not matter).  The constants 0, 1 and
+; 2 are literals, never OfNat.ofNat: a forged instOfNatNat on both sides
+; would cancel.  The terms are those of natop-fuel-equations in
+; src/kernel/literal.lisp.
+
+;; CONTRACT  wf-nat
+;;   pre:  cs a list of code points
+;;   post: the name WellFounded.Nat.cs
+;;   rule: NATOP-GCD, NATOP-BW
+;;   uses: nm2
+(define (wf-nat cs) (Str (nm2 "WellFounded" "Nat") cs))
+
+;; CONTRACT  checked-value
+;;   pre:  env an environment; name a name
+;;   post: (Some v) if name is a constant of env with the value v whose
+;;         assumption set has no extension ID (Ext op); else (None).  T-APP
+;;         inversion needs the typing premises of the value in the core
+;;         rules; a check that used an extension (mode NatAssume, its ID in
+;;         the assumption set, transitive) derived them only modulo that
+;;         extension, which a validated flag must not inherit (ADR-027).
+;;   rule: NATOP-TERM (FIX-PARTS)
+;;   uses: env-lookup, all?
+(define (checked-value env name)
+  (match (env-lookup env name)
+    ((None) (None))
+    ((Some c) (match c
+                ((Constant n k us ty v h hint ax ok)
+                 (if (all? (lambda (a) (match a ((Ext op) (False)) (_ (True)))) ax) v (None)))))))
+
+;; CONTRACT  t-app-inversion
+;;   pre:  s a scope; e (Some v) with v a closed subterm of the value of a
+;;         checked declaration (so v is well typed), or (None); head a name
+;;   post: (Some (MkPair typed ls)) if v is head.{ls} a₁ … aₙ, the constant
+;;         applied to exactly n arguments, and the declared type of head at
+;;         ls is Π (x₁ : A₁) … (xₙ : Aₙ), B (syntactically): typed is the
+;;         list of the typed terms aᵢ : Aᵢ[a₁ … aᵢ₋₁] (T-APP derived
+;;         type(aᵢ) ≡ Aᵢ when the value was checked); else (None)
+;;   rule: NATOP-TERM (T-APP inversion)
+;;   uses: app-head, app-args, length, t-const, invert-args
+(define (t-app-inversion s e head n)
+  (match e
+    ((None) (None))
+    ((Some v)
+     (match (app-head v)
+       ((Const c ls)
+        (if (and (equal c head) (= (length (app-args v)) n))
+            (match (t-const s head ls)
+              ((None) (None))
+              ((Some p) (match p
+                          ((MkPair hd ty) (match (invert-args ty (app-args v))
+                                            ((Some typed) (Some (MkPair typed ls)))
+                                            ((None) (None)))))))
+            (None)))
+       (_ (None))))))
+
+;; CONTRACT  invert-args
+;;   pre:  ty a type; args a list of terms
+;;   post: (Some typed) with the typed terms (Some (MkPair aᵢ Aᵢ)), Aᵢ the
+;;         domain of ty instantiated with the earlier arguments, one
+;;         syntactic Π per argument; (None) if ty runs out of Π binders
+;;   rule: NATOP-TERM (T-APP inversion)
+;;   uses: instantiate
+(define (invert-args ty args)
+  (match args
+    ((Nil) (Some (Nil)))
+    ((Cons a rest)
+     (match ty
+       ((Pi d b) (match (invert-args (instantiate b a) rest)
+                   ((Some typed) (Some (Cons (Some (MkPair a d)) typed)))
+                   ((None) (None))))
+       (_ (None))))))
+
+;; CONTRACT  fix-parts
+;;   pre:  s a scope; helper a name; fn (None), or (Some (MkPair f F)) a
+;;         typed closed term
+;;   post: (Some (MkPair parts ls)) with the typed parts α C h F of
+;;         WellFounded.Nat.fix.{ls} α C h F, the checked value of helper,
+;;         by T-APP inversion.  With fn (bitwise), the value must be
+;;         λ (f : A). body with s ⊢ A ≡ F, and body[f/0] is read instead
+;;         (T-LAM inversion and substitution).  (None) if the shape differs,
+;;         if ls is not exactly two levels u v (W-FIX and the step build
+;;         fix._proof_1/_2 at u), or if the helper was checked with an
+;;         assumed extension.
+;;   rule: NATOP-TERM (FIX-PARTS)
+;;   uses: t-app-inversion, checked-value, scope-env, defeq, instantiate,
+;;         wf-nat, length
+(define (fix-parts s helper fn)
+  (match (fix-inversion s helper fn)
+    ((None) (None))
+    ((Some pr) (match pr ((MkPair parts ls) (if (= (length ls) 2) (Some pr) (None)))))))
+
+;; CONTRACT  fix-inversion
+;;   pre:  as fix-parts
+;;   post: as fix-parts, without the condition on the number of levels
+;;   rule: NATOP-TERM (FIX-PARTS)
+;;   uses: t-app-inversion, checked-value, scope-env, defeq, instantiate,
+;;         wf-nat
+(define (fix-inversion s helper fn)
+  (let v (checked-value (scope-env s) helper)
+    (t-app-inversion s
+                     (match fn
+                       ((None) v)
+                       ((Some pf)
+                        (match pf
+                          ((MkPair f fty)
+                           (match v
+                             ((Some lam) (match lam
+                                           ((Lam d b) (if (defeq s d fty) (Some (instantiate b f)) (None)))
+                                           (_ (None))))
+                             ((None) (None)))))))
+                     (wf-nat "fix") 4)))
+
+;; CONTRACT  bitwise-fn
+;;   pre:  s a scope; name the operation
+;;   post: the typed f if the checked value of name is Nat.bitwise f
+;;         (T-APP inversion), else (None)
+;;   rule: NATOP-BW
+;;   uses: t-app-inversion, checked-value, scope-env, nm2
+(define (bitwise-fn s name)
+  (match (t-app-inversion s (checked-value (scope-env s) name) (nm2 "Nat" "bitwise") 1)
+    ((None) (None))
+    ((Some pr) (match pr ((MkPair typed ls) (nth typed 0))))))
+
+;; CONTRACT  fix-equation-holds?
+;;   pre:  s as in natop-equations-hold?; name Nat.gcd, Nat.land, Nat.lor or
+;;         Nat.xor; wrapper a Bool
+;;   post: (True) only if W-FIX (wrapper) or the step (G-GCD for Nat.gcd,
+;;         else G-BW with the fn of bitwise-fn) holds, with α C h F the
+;;         parts of Nat.gcd._unary, or of Nat.bitwise._unary applied to fn,
+;;         at the levels ls = (u v …) of fix (fix._proof_1 and _2 at u).
+;;         (False) if ls is empty.  (Without fn, the λ of the bitwise
+;;         helper has no parts.)
+;;   rule: NATOP-GCD, NATOP-BW (W-FIX, G-GCD, G-BW)
+;;   uses: bitwise-fn, fix-parts, t-app, t-const, w-fix?, g-fix?, g-gcd,
+;;         g-bw, wf-nat, nm2
+(define (fix-equation-holds? s name wrapper)
+  (let* ((gcd (equal name (nm2 "Nat" "gcd")))
+         (fn (if gcd (None) (bitwise-fn s name)))
+         (helper (if gcd (Str (nm2 "Nat" "gcd") "_unary") (Str (nm2 "Nat" "bitwise") "_unary"))))
+    (match (fix-parts s helper fn)
+      ((None) (False))
+      ((Some pr)
+       (match pr
+         ((MkPair parts ls)
+          (match ls
+            ((Nil) (False))
+            ((Cons u rest)
+             (let go (t-app s (t-const s (Str (wf-nat "fix") "go") ls) parts)
+               (if wrapper
+                   (w-fix? s name go parts u)
+                   (g-fix? s go parts u
+                           (lambda (s1 rec) (if gcd (g-gcd s1 rec) (g-bw s1 fn rec))))))))))))))
+
+;; CONTRACT  t-pair
+;;   pre:  a, b typed terms in s, or (None)
+;;   post: the typed term PSigma.mk.{1,1} Nat (λ (n : Nat). Nat) a b, or
+;;         (None)
+;;   rule: NATOP-TERM
+;;   uses: t-app, t-const, t-lam, t-nat, nat-type, nm2
+(define (t-pair s a b)
+  (t-app s (t-const s (nm2 "PSigma" "mk") (list (Succ (Zero)) (Succ (Zero))))
+         (list (t-nat) (t-lam s (Some (nat-type)) (lambda (s1 n) (t-nat))) a b)))
+
+;; CONTRACT  w-fix?
+;;   pre:  s as in natop-equations-hold?; go the typed
+;;         WellFounded.Nat.fix.go.{u,…} α C h F, or (None); parts α C h F;
+;;         u a level
+;;   post: (True) only if W-FIX holds: name x y ≡ go (eager (succ x)) ⟨x,y⟩
+;;         (fix._proof_2.{u} α h ⟨x,y⟩)
+;;   rule: NATOP-GCD, NATOP-BW (W-FIX)
+;;   uses: t-nat-var, t-pair, t-equation?, t-app, t-const, t-succ, nth,
+;;         wf-nat
+(define (w-fix? s name go parts u)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1))
+         (xy (t-pair s x y)))
+    (t-equation? s (t-app s (t-const s name (Nil)) (list x y))
+                 (t-app s go (list (t-app s (t-const s (wf-nat "eager") (Nil)) (list (t-succ s x)))
+                                   xy
+                                   (t-app s (t-const s (Str (wf-nat "fix") "_proof_2") (list u))
+                                          (list (nth parts 0) (nth parts 2) xy)))))))
+
+;; CONTRACT  g-fix?
+;;   pre:  as w-fix?; body a closure of a scope s' and a closure rec that
+;;         returns the typed body of the step in s' (or (None)); rec, of a
+;;         scope and typed a, b and lemma, returns the recursive call on
+;;         ⟨a,b⟩ with lemma : h ⟨a,b⟩ < h ⟨x,y⟩ (InvImage)
+;;   post: (True) only if the step holds: for fresh f : Nat and p (the
+;;         domain of go (succ f) ⟨x,y⟩), go (succ f) ⟨x,y⟩ p ≡ body, where
+;;         rec a b lemma = go f ⟨a,b⟩ (fix._proof_1.{u} α h f ⟨x,y⟩ p ⟨a,b⟩
+;;         lemma)
+;;   rule: NATOP-GCD (G-GCD), NATOP-BW (G-BW)
+;;   uses: with-local, t-domain, t-app, t-succ, t-pair, t-equation?,
+;;         t-const, nth, t-nat-var, nat-type, wf-nat
+(define (g-fix? s go parts u body)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1)))
+    (with-local s (Some (nat-type))
+      (lambda (s1 f)
+        (with-local s1 (t-domain (t-app s1 go (list (t-succ s1 f) (t-pair s1 x y))))
+          (lambda (s2 p)
+            (t-equation? s2 (t-app s2 go (list (t-succ s2 f) (t-pair s2 x y) p))
+                         (call body s2
+                               (lambda (s3 a b lemma)
+                                 (t-app s3 go
+                                        (list f (t-pair s3 a b)
+                                              (t-app s3 (t-const s3 (Str (wf-nat "fix") "_proof_1") (list u))
+                                                     (list (nth parts 0) (nth parts 2) f (t-pair s3 x y) p
+                                                           (t-pair s3 a b) lemma)))))))))))))
+
+;; CONTRACT  dite-nat
+;;   pre:  dec a typed term in s of type Decidable c, or (None); then-b,
+;;         else-b closures of a scope and the typed branch hypothesis that
+;;         return a typed term in that scope
+;;   post: the typed term dite.{1} Nat c dec (λ h. then-b h) (λ h. else-b h)
+;;         (the domains read from the type of the partial application), or
+;;         (None)
+;;   rule: NATOP-TERM
+;;   uses: t-dite, t-decidable-prop, t-app, t-lam, pi-domain, t-domain
+(define (dite-nat s dec then-b else-b)
+  (let* ((d1 (t-dite s (t-decidable-prop s dec) dec))
+         (d2 (t-app s d1 (list (t-lam s (pi-domain (t-domain d1)) then-b)))))
+    (t-app s d2 (list (t-lam s (pi-domain (t-domain d2)) else-b)))))
+
+;; CONTRACT  t-lit
+;;   pre:  n ≥ 0; NAT-SHAPE holds
+;;   post: natLit n as a typed term of type Nat (T-NATLIT)
+;;   rule: NATOP-TERM (T-NATLIT)
+;;   uses: nat-type
+(define (t-lit n) (Some (MkPair (NatLit n) (nat-type))))
+
+;; CONTRACT  t-bool
+;;   pre:  i = 0 or 1
+;;   post: the typed constant Bool.false (0) or Bool.true (1), or (None)
+;;   rule: NATOP-BW (R-BW)
+;;   uses: t-const, nm2
+(define (t-bool s i) (t-const s (if (= i 0) (nm2 "Bool" "false") (nm2 "Bool" "true")) (Nil)))
+
+;; CONTRACT  t-dec-eq-nat
+;;   pre:  a a typed term in s, or (None)
+;;   post: the typed term Nat.decEq a 0 (0 the literal), or (None)
+;;   rule: NATOP-GCD, NATOP-BW
+;;   uses: t-app, t-const, t-lit, nm2
+(define (t-dec-eq-nat s a) (t-app s (t-const s (nm2 "Nat" "decEq") (Nil)) (list a (t-lit 0))))
+
+;; CONTRACT  t-dec-eq-true
+;;   pre:  b a typed term in s, or (None)
+;;   post: the typed term Bool.decEq b Bool.true, or (None)
+;;   rule: NATOP-GCD, NATOP-BW (B-EQB, E-DEF)
+;;   uses: t-app, t-const, t-bool, nm2
+(define (t-dec-eq-true s b) (t-app s (t-const s (nm2 "Bool" "decEq") (Nil)) (list b (t-bool s 1))))
+
+;; CONTRACT  g-gcd
+;;   pre:  s a scope that extends the scope of natop-equations-hold?; rec
+;;         as in g-fix?
+;;   post: the typed body of G-GCD: dite (x = 0) (Nat.decEq x 0) (λ _. y)
+;;         (λ hn. rec (Nat.mod y x) x (Nat.mod_lt y x
+;;         (Nat.zero_lt_of_ne_zero x hn))), or (None)
+;;   rule: NATOP-GCD (G-GCD)
+;;   uses: dite-nat, t-dec-eq-nat, t-nat-var, t-app, t-const, nm2
+(define (g-gcd s rec)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1)))
+    (dite-nat s (t-dec-eq-nat s x)
+              (lambda (s1 h) y)
+              (lambda (s1 hn)
+                (call rec s1 (t-app s1 (t-const s1 (nm2 "Nat" "mod") (Nil)) (list y x)) x
+                      (t-app s1 (t-const s1 (nm2 "Nat" "mod_lt") (Nil))
+                             (list y x (t-app s1 (t-const s1 (nm2 "Nat" "zero_lt_of_ne_zero") (Nil))
+                                              (list x hn)))))))))
+
+;; CONTRACT  g-bw
+;;   pre:  as g-gcd; fn the typed Boolean function of bitwise
+;;   post: the typed body of G-BW (the step of Nat.bitwise fn), or (None):
+;;         dite (x = 0) _ (λ _. Z (fn false true) y)
+;;           (λ hx. dite (y = 0) _ (λ _. Z (fn true false) x)
+;;             (λ _. let r = rec (x / 2) (y / 2) (Nat.bitwise_rec_lemma x hx);
+;;                   dite (fn (L x) (L y) = true) _ (λ _. succ (r + r)) (λ _. r + r)))
+;;         with Z b v = dite (b = true) _ (λ _. v) (λ _. 0), L v = beq (v % 2) 1,
+;;         and the literals 0, 1, 2
+;;   rule: NATOP-BW (G-BW)
+;;   uses: dite-nat, t-dec-eq-nat, t-dec-eq-true, t-nat-var, t-app,
+;;         t-const, t-bool, t-lit, t-succ, zero-unless, nm2
+(define (g-bw s fn rec)
+  (let* ((x (t-nat-var 0))
+         (y (t-nat-var 1))
+         (half (lambda (s1 v) (t-app s1 (t-const s1 (nm2 "Nat" "div") (Nil)) (list v (t-lit 2)))))
+         (low-bit (lambda (s1 v) (t-app s1 (t-const s1 (nm2 "Nat" "beq") (Nil))
+                                        (list (t-app s1 (t-const s1 (nm2 "Nat" "mod") (Nil)) (list v (t-lit 2)))
+                                              (t-lit 1))))))
+    (dite-nat s (t-dec-eq-nat s x)
+              (lambda (s1 h) (zero-unless s1 (t-app s1 fn (list (t-bool s1 0) (t-bool s1 1))) y))
+              (lambda (s1 hx)
+                (dite-nat s1 (t-dec-eq-nat s1 y)
+                          (lambda (s2 h) (zero-unless s2 (t-app s2 fn (list (t-bool s2 1) (t-bool s2 0))) x))
+                          (lambda (s2 h)
+                            (let* ((r (call rec s2 (call half s2 x) (call half s2 y)
+                                            (t-app s2 (t-const s2 (nm2 "Nat" "bitwise_rec_lemma") (Nil)) (list x hx))))
+                                   (rr (t-app s2 (t-const s2 (nm2 "Nat" "add") (Nil)) (list r r))))
+                              (dite-nat s2 (t-dec-eq-true s2 (t-app s2 fn (list (call low-bit s2 x) (call low-bit s2 y))))
+                                        (lambda (s3 h3) (t-succ s3 rr))
+                                        (lambda (s3 h3) rr)))))))))
+
+;; CONTRACT  zero-unless
+;;   pre:  b a typed term of type Bool in s, v a typed term of type Nat in
+;;         s, or (None)
+;;   post: the typed term dite (b = true) (Bool.decEq b true) (λ _. v)
+;;         (λ _. 0), or (None)
+;;   rule: NATOP-BW (G-BW)
+;;   uses: dite-nat, t-dec-eq-true, t-lit
+(define (zero-unless s b v)
+  (dite-nat s (t-dec-eq-true s b) (lambda (s1 h) v) (lambda (s1 h) (t-lit 0))))
+
+;; CONTRACT  row-holds?
+;;   pre:  s as in natop-equations-hold?; name Nat.land, Nat.lor or
+;;         Nat.xor; i, j in {0, 1}
+;;   post: (True) only if R-BW holds for the row (i, j): fn b_i b_j ≡
+;;         b_op(i,j), fn from bitwise-fn, b_0 = Bool.false, b_1 = Bool.true,
+;;         op the bit function of the operation (bit-op)
+;;   rule: NATOP-BW (R-BW)
+;;   uses: bitwise-fn, natop-of, t-equation?, t-app, t-bool, bit-op
+(define (row-holds? s name i j)
+  (match (natop-of name)
+    ((Some op) (match (bitwise-fn s name)
+                 ((None) (False))
+                 ((Some p) (t-equation? s (t-app s (Some p) (list (t-bool s i) (t-bool s j)))
+                                        (t-bool s (bit-op op i j))))))
+    ((None) (False))))
 
 ;; CONTRACT  allowed-assumptions
 ;;   pre:  env an environment; acc strictly increasing (ENC-7)

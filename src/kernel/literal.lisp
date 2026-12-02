@@ -592,13 +592,16 @@ extension, which a validated flag must not inherit (ADR-027)."
 declaration NAME (a string), typed by T-APP inversion, and the levels (u v)
 as the second value (ADR-027).  With the typed term FN (bitwise), the value
 must be λ (f : A). body with A ≡ the type of FN, and body[FN/f] is read
-instead (T-LAM inversion and substitution).  NIL if the shape differs, or
-if the helper was checked with an assumed extension (%CHECKED-VALUE)."
+instead (T-LAM inversion and substitution).  NIL if the shape differs, if
+fix does not have exactly the two levels u v (W-FIX and the step build
+fix._proof_1/_2 at u), or if the helper was checked with an assumed
+extension (%CHECKED-VALUE)."
   (let ((v (%checked-value (env-lookup *env* (name-from-string name)))))
     (when fn
       (setf v (and (lam-p v) (defeq-p (binder-type v) (cdr fn))
                    (instantiate1 (binder-body v) (car fn)))))
-    (%t-app-inversion v "WellFounded.Nat.fix" 4)))
+    (multiple-value-bind (parts levels) (%t-app-inversion v "WellFounded.Nat.fix" 4)
+      (and parts (= (length levels) 2) (values parts levels)))))
 
 ;;; ------------------------------------------------------------------
 ;;; Equations of div, mod and shiftRight (NATOP-DIV, NATOP-MOD, NATOP-SHR)
