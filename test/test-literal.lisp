@@ -445,8 +445,8 @@ for 5 at the small fuel and for X at the default fuel, and with UNKNOWN
 
 (defparameter *natop-prelude-path* "test/data/export/natop/prelude-div-mod.ndjson")
 
-(defun natop-prelude-items ()
-  (with-open-file (in (asdf:system-relative-pathname "lean4lisp" *natop-prelude-path*)
+(defun natop-prelude-items (&optional (path *natop-prelude-path*))
+  (with-open-file (in (asdf:system-relative-pathname "lean4lisp" path)
                       :external-format :utf-8)
     (read-export in)))
 
@@ -843,3 +843,289 @@ before it."
       (let ((d (lean4lisp.kernel::%t-local "d" (ex "(Decidable Nat)"))))
         (check (null (lean4lisp.kernel::%t-decidable-prop d)))
         (check (null (lean4lisp.kernel::%t-decidable-ctor)))))))
+
+
+;;; ------------------------------------------------------------------
+;;; NATOP-GCD, NATOP-BW (ADR-027): gcd, land, lor and xor.
+;;;
+;;; The fixture is the dependency cone of Nat.gcd, Nat.land, Nat.lor and
+;;; Nat.xor in v4.36.0 exports: arena perf/loop-unfolded-once (gcd, land)
+;;; merged with perf/gf3-matrix-product (lor, xor), 342 declarations in
+;;; export order.  These tests are not named literal-natop-* or r-lit-7-*:
+;;; RECORD-NATOP-CORPUS (test-kc-kernel.lisp) replays those on the KC
+;;; kernel, which does not validate these four operations yet.
+
+(defparameter *gcd-bw-path* "test/data/export/natop/prelude-gcd-bitwise.ndjson")
+
+(defun gcd-bw-items () (natop-prelude-items *gcd-bw-path*))
+
+(defvar *gcd-bw-env* nil)
+(defun gcd-bw-prelude () (or *gcd-bw-env* (setf *gcd-bw-env* (natop-prelude-env (gcd-bw-items)))))
+
+(defun gcd-bw-forged (name value &optional before)
+  (natop-prelude-env (forge-items (gcd-bw-items) name value :before before)))
+
+(defun axiomize-items (items name)
+  "ITEMS with the declaration NAME replaced by an axiom of the same type."
+  (let* ((k (item-position items name)) (old (nth k items)))
+    (append (subseq items 0 k)
+            (list (make-axiom-decl (decl-name old) (decl-level-params old) (decl-type old)))
+            (nthcdr (1+ k) items))))
+
+(defparameter *gcd-bw-ops* '("Nat.gcd" "Nat.land" "Nat.lor" "Nat.xor"))
+
+(deftest literal-gcd-bitwise-validated ()
+  ;; The real operations, read in export order, are validated; the helpers
+  ;; have no flag.  Big operands: before ADR-027 they unfolded (UNKNOWN);
+  ;; validated acceleration needs no assumption.
+  (let ((env (gcd-bw-prelude)))
+    (dolist (n (append *gcd-bw-ops* '("Nat.beq" "Nat.mod" "Nat.div" "Nat.add")))
+      (check (validated-p env n) "~A is not validated" n))
+    (dolist (n '("Nat.gcd._unary" "Nat.bitwise" "Nat.bitwise._unary" "WellFounded.Nat.fix"))
+      (check (not (validated-p env n)) "~A has the flag" n))
+    (dolist (c '(("(Nat.gcd 110680464442257309702 184467440737095516170)" "36893488147419103234")
+                 ("(Nat.gcd 42535295865117307944451040975039496179 15950735949418990461010626668081971203)"
+                  "2305843009213693951")
+                 ("(Nat.gcd 0 0)" "0") ("(Nat.gcd 0 7)" "7") ("(Nat.gcd 7 0)" "7")
+                 ("(Nat.xor 18446744073709551615 12297829382473034410)" "6148914691236517205")
+                 ("(Nat.land 18446744073709551615 12297829382473034410)" "12297829382473034410")
+                 ("(Nat.lor 1180591620717411315769 73786976294838306463)" "1254378597012249622207")
+                 ("(Nat.land 1180591620717411315769 73786976294838306463)" "25")
+                 ("(Nat.xor 1180591620717411315769 73786976294838306463)" "1254378597012249622182")
+                 ("(Nat.land 0 5)" "0") ("(Nat.land 5 0)" "0") ("(Nat.lor 0 5)" "5") ("(Nat.lor 5 0)" "5")
+                 ("(Nat.xor 0 5)" "5") ("(Nat.xor 5 0)" "5") ("(Nat.xor 6 6)" "0")))
+      (multiple-value-bind (status exts) (natop-thm-status env (first c) (second c))
+        (check (eq status :accepted) "~A = ~A: ~A" (first c) (second c) status)
+        (check (null exts) "~A reports ~S" (first c) exts)))
+    (dolist (c '(("(Nat.gcd 110680464442257309702 184467440737095516170)" "18446744073709551617")
+                 ("(Nat.gcd 0 0)" "1")
+                 ("(Nat.xor 18446744073709551615 12297829382473034410)" "6148914691236517204")
+                 ("(Nat.lor 0 5)" "0")))
+      (check (eq :rejected (natop-thm-status env (first c) (second c))) "~A = ~A" (first c) (second c)))
+    ;; Before ADR-027 these two were UNKNOWN [resource] in the mode
+    ;; validated (measured with the CLI): unfolding needs 30000 steps on
+    ;; numbers of 20000 to 30000 bits.  Consecutive Fibonacci numbers are
+    ;; Euclid's worst case.
+    (let* ((fib (let ((a 0) (b 1)) (dotimes (i 30000) (psetf a b b (+ a b))) (list b a)))
+           (x (+ (expt 2 30000) 12345)) (y (+ (expt 2 29999) 999))
+           (cases (list (list (format nil "(Nat.gcd ~D ~D)" (first fib) (second fib)) "1")
+                        (list (format nil "(Nat.xor ~D ~D)" x y) (format nil "~D" (logxor x y))))))
+      (dolist (c cases)
+        (multiple-value-bind (status exts) (natop-thm-status env (first c) (second c))
+          (check (eq status :accepted) "~A: ~A" (subseq (first c) 0 9) status)
+          (check (null exts)))
+        ;; Without acceleration they do not compute (here: in the mode off).
+        (check (not (eq :accepted (natop-thm-status env (first c) (second c) :mode :off :fuel 100000)))
+               "~A computes in the mode off" (subseq (first c) 0 9))))))
+
+(deftest literal-gcd-bitwise-equations-are-well-typed ()
+  ;; NATOP-TERM: every side of every equation has a type (INFER-TYPE,
+  ;; independently of the builder), the two types agree, and the equation
+  ;; holds.
+  (let ((env (gcd-bw-prelude)))
+    (dolist (n *gcd-bw-ops*)
+      (with-checking-context (env '())
+        (let* ((*nat-extension* :off)
+               (eqs (natop-fuel-equations (find-natop (nm n))
+                                          (fresh-local (nm "x") (mk-const (nm "Nat") '()))
+                                          (fresh-local (nm "y") (mk-const (nm "Nat") '())))))
+          (check (= (length eqs) (if (string= n "Nat.gcd") 8 12)) "~A: ~D equations" n (length eqs))
+          (dolist (e eqs)
+            (check (defeq-p (infer-type (first e)) (infer-type (second e))))
+            (check (defeq-p (first e) (second e)))))))))
+
+(deftest r-lit-8-fix-parts-by-inversion ()
+  ;; NATOP-TERM, T-APP inversion: the parts of WellFounded.Nat.fix in the
+  ;; value of a helper, typed by the domains of the type of fix.  Every
+  ;; other shape gives NIL, never a signal.
+  (let ((env (gcd-bw-prelude)))
+    (with-checking-context (env '())
+      (let* ((*nat-extension* :off)
+             (b (mk-const (nm "Bool") '()))
+             (and-fn (cons (mk-const (nm "Bool.and") '()) (mk-pi (nm "a") b (mk-pi (nm "c") b b))))
+             (gcd-v (constant-value (env-lookup env (nm "Nat.gcd._unary"))))
+             (land-v (constant-value (env-lookup env (nm "Nat.land")))))
+        (multiple-value-bind (parts levels) (lean4lisp.kernel::%fix-parts "Nat.gcd._unary")
+          (check (= (length parts) 4))
+          (check (equal (mapcar #'level-to-string levels) '("1" "1")))
+          ;; The type of each part is the domain of the type of fix.
+          (let ((ty (expr-instantiate-levels
+                     (constant-type (env-lookup env (nm "WellFounded.Nat.fix")))
+                     (mapcar #'cons (constant-level-params (env-lookup env (nm "WellFounded.Nat.fix"))) levels))))
+            (dolist (p parts)
+              (check (expr-equal (cdr p) (binder-type ty)))
+              (check (defeq-p (infer-type (car p)) (cdr p)))
+              (setf ty (instantiate1 (binder-body ty) (car p))))))
+        (check (= 4 (length (lean4lisp.kernel::%fix-parts "Nat.bitwise._unary" and-fn))))
+        ;; The bitwise helper is a λ: without FN, with FN of another type.
+        (check (null (lean4lisp.kernel::%fix-parts "Nat.bitwise._unary")))
+        (check (null (lean4lisp.kernel::%fix-parts "Nat.bitwise._unary"
+                                                   (cons (mk-const (nm "Nat.zero") '()) (mk-const (nm "Nat") '())))))
+        ;; The gcd helper is not a λ; Nat.land is not an application of
+        ;; fix; Nat has no value; No.such is not declared.
+        (check (null (lean4lisp.kernel::%fix-parts "Nat.gcd._unary" and-fn)))
+        (check (null (lean4lisp.kernel::%fix-parts "Nat.land")))
+        (check (null (lean4lisp.kernel::%fix-parts "Nat")))
+        (check (null (lean4lisp.kernel::%fix-parts "No.such")))
+        ;; %T-APP-INVERSION: the head and the number of arguments.
+        (check (= 1 (length (lean4lisp.kernel::%t-app-inversion land-v "Nat.bitwise" 1))))
+        (check (null (lean4lisp.kernel::%t-app-inversion land-v "Nat.gcd" 1)))
+        (check (null (lean4lisp.kernel::%t-app-inversion gcd-v "WellFounded.Nat.fix" 3)))
+        (check (null (lean4lisp.kernel::%t-app-inversion (mk-app gcd-v (mk-nat-lit 0)) "WellFounded.Nat.fix" 4)))
+        ;; A head whose type is not a Π.
+        (check (null (lean4lisp.kernel::%t-app-inversion (mk-app (mk-const (nm "Nat.zero") '()) (mk-nat-lit 0))
+                                                         "Nat.zero" 1)))))))
+
+(deftest r-lit-8-forged-helper-is-not-validated ()
+  ;; The helper as an axiom: no value, so no parts.  gcd is accepted, not
+  ;; validated, and nothing is signalled; it no longer computes.
+  (let ((env (natop-prelude-env (axiomize-items (gcd-bw-items) "Nat.gcd._unary"))))
+    (check (not (validated-p env "Nat.gcd")))
+    (check (validated-p env "Nat.land"))
+    (check (eq :rejected (natop-thm-status env "(Nat.gcd 0 5)" "5"))))
+  (let ((env (natop-prelude-env (axiomize-items (gcd-bw-items) "Nat.bitwise._unary"))))
+    (dolist (n '("Nat.land" "Nat.lor" "Nat.xor"))
+      (check (not (validated-p env n)) "~A is validated" n))
+    (check (validated-p env "Nat.gcd"))))
+
+(deftest r-lit-8-gcd-bitwise-need-validated-dependencies ()
+  ;; One dependency declared in the mode off (not validated), the rest in
+  ;; the mode validated.  gcd needs beq and mod; land, lor and xor need
+  ;; beq, mod, div and add.
+  (let ((items (gcd-bw-items)))
+    (dolist (c '(("Nat.beq" t) ("Nat.mod" t) ("Nat.div" nil) ("Nat.add" nil)))
+      (destructuring-bind (dep gcd-needs) c
+        (let* ((k (item-position items dep))
+               (env (natop-prelude-env (subseq items 0 k))))
+          (natop-prelude-env-into env (list (nth k items)) :off)
+          (natop-prelude-env-into env (nthcdr (1+ k) items) :validated)
+          (check (not (validated-p env dep)))
+          (check (eq (validated-p env "Nat.gcd") (not gcd-needs)) "gcd without ~A" dep)
+          (dolist (n '("Nat.land" "Nat.lor" "Nat.xor"))
+            (check (not (validated-p env n)) "~A validated without ~A" n dep)))))))
+
+;;; Forgeries that only one equation detects (scripts/mutants.py
+;;; natop-fix-*): without that equation the operation is validated, and
+;;; acceleration gives the true result where the forged definition unfolds
+;;; to another one (or is stuck).
+
+(defun eq-src (ty a b) (format nil "((const Eq 1) ~A ~A ~A)" ty a b))
+
+(deftest r-lit-8-forgeries-each-equation-detects ()
+  ;; B-EQN: Nat.decEq always decides false (G-GCD holds: instDecidableEqNat
+  ;; is Nat.decEq on both sides).  gcd 0 5 tests 0 = 0, takes the else
+  ;; branch and runs out of fuel in go: stuck.
+  (check-forgery
+   (gcd-bw-forged "Nat.decEq"
+                  (format nil "(fun ((n Nat) (m Nat))
+                     (Decidable.intro ~A Bool.false (fakeReflects Bool.false ~A)))"
+                          (eq-src "Nat" "n" "m") (eq-src "Nat" "n" "m"))
+                  *fake-reflects*)
+   *gcd-bw-ops* '() '(("(Nat.gcd 0 5)" "5")))
+  ;; B-EQB: Bool.decEq always decides false; lor 0 5 gives 0.
+  (check-forgery
+   (gcd-bw-forged "Bool.decEq"
+                  (format nil "(fun ((a Bool) (b Bool))
+                     (Decidable.intro ~A Bool.false (fakeReflects Bool.false ~A)))"
+                          (eq-src "Bool" "a" "b") (eq-src "Bool" "a" "b"))
+                  *fake-reflects*)
+   '("Nat.land" "Nat.lor" "Nat.xor") '(("(Nat.lor 0 5)" "0")) '(("(Nat.lor 0 5)" "5")))
+  ;; E-DEF: eager gives the fuel 0 (eager_eq becomes an axiom): go is stuck.
+  (check-forgery
+   (natop-prelude-env (forge-items (axiomize-items (gcd-bw-items) "WellFounded.Nat.eager_eq")
+                                   "WellFounded.Nat.eager" "(fun ((n Nat)) Nat.zero)"))
+   *gcd-bw-ops* '() '(("(Nat.gcd 0 5)" "5")))
+  ;; W-FIX: gcd x y is one more than the helper.
+  (check-forgery
+   (gcd-bw-forged "Nat.gcd"
+                  "(fun ((x Nat) (y Nat))
+                     (Nat.succ (Nat.gcd._unary ((const PSigma.mk 1 1) Nat (fun ((z Nat)) Nat) x y))))")
+   '("Nat.gcd") '(("(Nat.gcd 0 5)" "6")))
+  ;; G-GCD, G-BW: go does not recurse (the recursive call is an axiom).
+  (check-forgery
+   (gcd-bw-forged "WellFounded.Nat.fix.go"
+                  "(fun ((al (Sort u)) (mot (-> al (Sort v))) (hh (-> al Nat))
+                         (step (pi ((a al)
+                                    (rec (pi ((b al)
+                                              (hb ((const InvImage u 1) al Nat
+                                                   (fun ((i Nat) (j Nat)) ((const LT.lt 0) Nat instLTNat i j))
+                                                   hh b a)))
+                                           (mot b))))
+                                 (mot a)))
+                         (fuel Nat) (a al) (hfuel ((const LT.lt 0) Nat instLTNat (hh a) fuel)))
+                     (step a (fun ((b al) (hb ((const InvImage u 1) al Nat
+                                               (fun ((i Nat) (j Nat)) ((const LT.lt 0) Nat instLTNat i j))
+                                               hh b a)))
+                               ((const junk u v) al mot b))))"
+                  "(axiom junk (u v) (pi ((al (Sort u)) (mot (-> al (Sort v))) (b al)) (mot b)))")
+   *gcd-bw-ops* '() '(("(Nat.gcd 5 0)" "5") ("(Nat.lor 5 5)" "5")))
+  ;; Truth table: lor is bitwise and.
+  (check-forgery (gcd-bw-forged "Nat.lor" "(Nat.bitwise Bool.and)")
+                 '("Nat.lor") '(("(Nat.lor 1 3)" "1")) '(("(Nat.lor 1 3)" "3"))))
+
+(deftest r-lit-8-ofnat-forgery-is-not-validated ()
+  ;; The natLit rule: the constants 1 and 2 of the equations are literals.
+  ;; A forged instOfNatNat maps n ≥ 2 to n + 1, so bitwise divides by 3
+  ;; (Nat.bitwise_rec_lemma, whose proof then fails, becomes an axiom).  An
+  ;; equation written with OfNat.ofNat would contain the same forgery on
+  ;; both sides and validate land.  0 and 1 are unchanged: div, mod and gcd
+  ;; stay validated.
+  (check-forgery
+   (natop-prelude-env
+    (forge-items (axiomize-items (gcd-bw-items) "Nat.bitwise_rec_lemma") "instOfNatNat"
+                 "(fun ((n Nat)) ((const OfNat.mk 0) Nat n
+                    ((const Nat.rec 1) (fun ((k Nat)) Nat) Nat.zero
+                      (fun ((k Nat) (ih Nat))
+                        ((const Nat.rec 1) (fun ((j Nat)) Nat) (Nat.succ Nat.zero)
+                          (fun ((j Nat) (ih2 Nat)) (Nat.succ (Nat.succ (Nat.succ j)))) k))
+                      n)))"))
+   '("Nat.land" "Nat.lor" "Nat.xor") '(("(Nat.land 4 4)" "3") ("(Nat.gcd 4 6)" "2")) '(("(Nat.land 4 4)" "4"))))
+
+(deftest r-lit-8-proof-lemmas-as-axioms-validate ()
+  ;; The proofs given to go are built from lemmas whose types alone matter:
+  ;; with each lemma an axiom of the same type, the operations are still
+  ;; validated and compute.
+  (let ((items (gcd-bw-items)))
+    (dolist (n '("WellFounded.Nat.fix._proof_1" "WellFounded.Nat.fix._proof_2" "Nat.mod_lt"
+                 "Nat.zero_lt_of_ne_zero" "Nat.bitwise_rec_lemma"))
+      (setf items (axiomize-items items n)))
+    (let ((env (natop-prelude-env items)))
+      (dolist (n *gcd-bw-ops*)
+        (check (validated-p env n) "~A is not validated" n))
+      (check (eq :accepted (natop-thm-status env "(Nat.gcd 110680464442257309702 184467440737095516170)"
+                                             "36893488147419103234"))))))
+
+(defun gcd-unary-citing (items lhs rhs)
+  "ITEMS with, before Nat.gcd._unary, a definition Nat.pow (always 0, so not
+validated) and a theorem cited : LHS = RHS by Eq.refl; the motive C of the
+helper becomes λ q. (λ (e : LHS = RHS). Nat) cited, which reduces to the
+original λ q. Nat.  The helper's check then uses whatever cited needs."
+  (let* ((k (item-position items "Nat.gcd._unary"))
+         (old (nth k items))
+         (v (decl-value old))
+         (args (get-app-args v))
+         (eq-ty (ex (format nil "((const Eq 1) Nat ~A ~A)" lhs rhs)))
+         (motive (mk-lam (nm "q") (first args)
+                         (mk-app (mk-lam (nm "e") eq-ty (mk-const (nm "Nat") '()))
+                                 (mk-const (nm "cited") '())))))
+    (append (subseq items 0 k)
+            (decls (format nil "(def Nat.pow () (-> Nat Nat Nat) (fun ((x Nat) (y Nat)) Nat.zero))
+                                ~A" (format nil "(theorem cited () ((const Eq 1) Nat ~A ~A) ((const Eq.refl 1) Nat ~A))"
+                                            lhs rhs lhs)))
+            (list (make-definition-decl (decl-name old) (decl-level-params old) (decl-type old)
+                                        (apply #'mk-app* (get-app-fn v) (first args) motive (cddr args))))
+            (nthcdr (1+ k) items))))
+
+(deftest r-lit-8-helper-with-extension-is-not-validated ()
+  ;; T-APP inversion needs the typing premises of the helper's value in the
+  ;; core rules.  In the mode assume, a helper whose check used an assumed
+  ;; extension (here ext:Nat.pow, through the theorem it cites) gives "not
+  ;; validated"; the same input citing a theorem that needs no extension
+  ;; (Nat.add is validated) validates gcd.
+  (let ((env (natop-prelude-env (gcd-unary-citing (gcd-bw-items) "(Nat.pow 2 3)" "8") :mode :assume)))
+    (check (equal (constant-extensions (env-lookup env (nm "Nat.gcd._unary"))) '("ext:Nat.pow")))
+    (check (not (validated-p env "Nat.gcd")))
+    (check (validated-p env "Nat.land")))
+  (let ((env (natop-prelude-env (gcd-unary-citing (gcd-bw-items) "(Nat.add 2 3)" "5") :mode :assume)))
+    (check (null (constant-extensions (env-lookup env (nm "Nat.gcd._unary")))))
+    (check (validated-p env "Nat.gcd"))))

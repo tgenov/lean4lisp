@@ -287,12 +287,12 @@ multiplication takes a few seconds.")
           (op "mul" #'* :nat :mul :mul)
           (op "div" (lambda (a b) (if (zerop b) 0 (floor a b))) :nat :linear :div)
           (op "mod" (lambda (a b) (if (zerop b) a (mod a b))) :nat :linear :mod)
-          (op "gcd" #'gcd :nat :linear)
+          (op "gcd" #'gcd :nat :linear :gcd)
           (op "beq" #'= :bool :linear :beq)
           (op "ble" #'<= :bool :linear :ble)
-          (op "land" #'logand :nat :linear)
-          (op "lor" #'logior :nat :linear)
-          (op "xor" #'logxor :nat :linear)
+          (op "land" #'logand :nat :linear :bitwise)
+          (op "lor" #'logior :nat :linear :bitwise)
+          (op "xor" #'logxor :nat :linear :bitwise)
           (op "shiftLeft" (lambda (a b) (if (zerop a) 0 (ash a b))) :nat :shift-left :shift-left)
           (op "shiftRight" (lambda (a b) (if (>= b (integer-length a)) 0 (ash a (- b))))
               :nat :shift-right :shift-right)
@@ -447,7 +447,11 @@ before them.  Return two values: the equations and the names."
         ((:div :mod) (values (natop-fuel-equations op x y)
                              (list (opn "Nat.ble") (opn "Nat.sub"))))
         (:shift-right (values (natop-fuel-equations op x y)
-                              (list (opn "Nat.div"))))))))
+                              (list (opn "Nat.div"))))
+        (:gcd (values (natop-fuel-equations op x y)
+                      (list (opn "Nat.beq") (opn "Nat.mod"))))
+        (:bitwise (values (natop-fuel-equations op x y)
+                          (list (opn "Nat.beq") (opn "Nat.mod") (opn "Nat.div") (opn "Nat.add"))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Checked terms (NATOP-TERM)
@@ -470,7 +474,7 @@ before them.  Return two values: the equations and the names."
 ;;; resource limits still apply (fuel: UNKNOWN), as for the equations.
 
 (defrule-doc natop-checked-term :kind :declaration
-  :judgment "the terms of the equations of div, mod and shiftRight are built by T-CONST, T-APP (domain ≡ argument type, checked by conversion), T-LAM, T-VAR, T-NATLIT and T-PROJ (field 0); a failed premise ⟹ the operation is not validated"
+  :judgment "the terms of the equations of div, mod, shiftRight, gcd, land, lor and xor are built by T-CONST, T-APP (domain ≡ argument type, checked by conversion), T-LAM, T-VAR, T-NATLIT, T-PROJ (field 0) and T-APP inversion on the value of a checked declaration (the parts of WellFounded.Nat.fix); a failed premise ⟹ the operation is not validated"
   :spec "SPEC §7.3 NATOP-TERM")
 
 (defun %t-local (name type)
@@ -556,6 +560,46 @@ Decidable : Prop → Sort 1, then c as a typed term of type Prop.  Else NIL."
            (%decidable-shape-p)
            (cons (app-arg ty) (mk-sort (level-zero)))))))
 
+(defun %t-app-inversion (e head n)
+  "Inversion of T-APP (NATOP-TERM, ADR-027).  E is a closed subterm of the
+value of a checked declaration, so it is well typed.  If E is HEAD.{ls}
+a₁ … aₙ, a constant applied to exactly N arguments, return the typed
+arguments aᵢ : Aᵢ[a₁ … aᵢ₋₁], where Π (x₁ : A₁) … (xₙ : Aₙ), B is the
+declared type of HEAD at ls: T-APP derived type(aᵢ) ≡ Aᵢ when the value was
+checked.  Return ls as the second value.  Else NIL (also for E = NIL, the
+value of a declaration that has none)."
+  (with-rule (natop-checked-term)
+    (let ((fn (get-app-fn e)) (args (get-app-args e)))
+      (when (and (const-p fn) (eq (const-name fn) (name-from-string head)) (= (length args) n))
+        (let ((c (%t-const head (const-levels fn))) (typed '()))
+          (when c
+            (let ((type (cdr c)))
+              (dolist (a args (values (nreverse typed) (const-levels fn)))
+                (unless (pi-p type) (return nil))
+                (push (cons a (binder-type type)) typed)
+                (setf type (instantiate1 (binder-body type) a))))))))))
+
+(defun %checked-value (info)
+  "The value of INFO if it was checked without an assumed extension, else
+NIL.  T-APP inversion (%T-APP-INVERSION) needs the typing premises of the
+value in the core rules; a check that used an extension (mode assume, its
+IDs in CONSTANT-EXTENSIONS, transitive) derived them only modulo that
+extension, which a validated flag must not inherit (ADR-027)."
+  (and info (null (constant-extensions info)) (constant-value info)))
+
+(defun %fix-parts (name &optional fn)
+  "The parts α C h F of WellFounded.Nat.fix.{u,v} α C h F, the value of the
+declaration NAME (a string), typed by T-APP inversion, and the levels (u v)
+as the second value (ADR-027).  With the typed term FN (bitwise), the value
+must be λ (f : A). body with A ≡ the type of FN, and body[FN/f] is read
+instead (T-LAM inversion and substitution).  NIL if the shape differs, or
+if the helper was checked with an assumed extension (%CHECKED-VALUE)."
+  (let ((v (%checked-value (env-lookup *env* (name-from-string name)))))
+    (when fn
+      (setf v (and (lam-p v) (defeq-p (binder-type v) (cdr fn))
+                   (instantiate1 (binder-body v) (car fn)))))
+    (%t-app-inversion v "WellFounded.Nat.fix" 4)))
+
 ;;; ------------------------------------------------------------------
 ;;; Equations of div, mod and shiftRight (NATOP-DIV, NATOP-MOD, NATOP-SHR)
 ;;;
@@ -583,14 +627,36 @@ Decidable : Prop → Sort 1, then c as a typed term of type Prop.  Else NIL."
   :judgment "shiftRight x zero ≡ x ∧ shiftRight x (succ y) ≡ div (shiftRight x y) (succ (succ zero));  div validated"
   :spec "SPEC §7.3 NATOP-SHR")
 
+;;; gcd, land, lor and xor (ADR-027).  Init (v4.36.0) defines them by
+;;; well-founded recursion on the first argument:
+;;;   Nat.gcd x y = Nat.gcd._unary ⟨x, y⟩;   Nat.land = Nat.bitwise Bool.and, …
+;;;   Nat.gcd._unary = WellFounded.Nat.fix.{1,1} α C h F   (λ fn. … for bitwise)
+;;;   WellFounded.Nat.fix α C h F a = go (eager (h a + 1)) a (fix._proof_2 α h a)
+;;;   go (succ k) a p = F a (λ b hb. go k b (fix._proof_1 …))   (Nat.rec on k)
+;;; α, C, h and F are anonymous terms, read from the value of the unary
+;;; helper by T-APP inversion (%T-APP-INVERSION).  They only serve to build
+;;; the terms: W-FIX and the step equations are checked by conversion, so a
+;;; helper with other parts can only make an equation fail.  The proofs in
+;;; the recursive calls are built from public lemmas of the cone (their
+;;; types are checked; their values do not matter).  The constants 0, 1 and
+;;; 2 are literals, never OfNat.ofNat: a forged instOfNatNat on both sides
+;;; would cancel.
+
+(defrule-doc natop-valid-gcd :kind :declaration
+  :judgment "B-EQN ∧ B-EQB ∧ D-T ∧ D-F ∧ I-T ∧ E-DEF ∧ W-FIX: gcd x y ≡ go (eager (succ x)) ⟨x,y⟩ (fix._proof_2 α h ⟨x,y⟩) ∧ G-GCD: go (succ f) ⟨x,y⟩ p ≡ dite (x = 0) (Nat.decEq x 0) (λ_. y) (λhn. go f ⟨mod y x, x⟩ (fix._proof_1 α h f ⟨x,y⟩ p ⟨mod y x, x⟩ (mod_lt y x (zero_lt_of_ne_zero x hn))));  α C h F from Nat.gcd._unary;  beq, mod validated"
+  :spec "SPEC §7.3 NATOP-GCD")
+(defrule-doc natop-valid-bitwise :kind :declaration
+  :judgment "op = Nat.bitwise fn;  B-EQN ∧ B-EQB ∧ D-T ∧ D-F ∧ I-T ∧ E-DEF ∧ W-FIX ∧ G-BW (the step of bitwise) ∧ fn i j ≡ op(i,j) for i, j ∈ {false, true};  α C h F from Nat.bitwise._unary fn;  beq, mod, div, add validated"
+  :spec "SPEC §7.3 NATOP-BW")
+
 (defun %t-equation (lhs rhs)
   "The pair (LHS RHS) of terms if both are checked and their types are
 convertible, else NIL."
   (and lhs rhs (defeq-p (cdr lhs) (cdr rhs)) (list (car lhs) (car rhs))))
 
 (defun natop-fuel-equations (op x y)
-  "The equations of div, mod or shiftRight over the fresh variables X and Y
-of type Nat, as pairs of terms.  NIL if a term cannot be built (NATOP-TERM):
+  "The equations of div, mod, shiftRight, gcd or a bitwise operation over
+the fresh variables X and Y of type Nat, as pairs of terms.  NIL if a term cannot be built (NATOP-TERM):
 then the operation is not validated."
   (let* ((one-level (list (level-of-nat 1)))
          ;; NAT-SHAPE holds (NATOP-VALIDATE): Nat : Sort 1, natLit n : Nat.
@@ -678,9 +744,90 @@ then the operation is not validated."
              ;; S-0, S-1: structural recursion on the count.
              (s-0 () (%t-equation (%t-app self x zero) x))
              (s-1 () (%t-equation (%t-app self x (succ y))
-                                  (%t-app (%t-const "Nat.div") (%t-app self x y) (succ (succ zero))))))
+                                  (%t-app (%t-const "Nat.div") (%t-app self x y) (succ (succ zero)))))
+             ;; ADR-027.  dite on a decision DEC; THEN, ELSE: functions of
+             ;; the typed branch hypothesis to the typed branch.
+             (branch (dt body)
+               (let ((v (%t-local "v" (%pi-domain (%t-domain dt))))) (%t-lam v (funcall body v))))
+             (dite-nat (dec then else)
+               (let* ((d1 (dite (%t-decidable-prop dec) dec))
+                      (d2 (%t-app d1 (branch d1 then))))
+                 (%t-app d2 (branch d2 else))))
+             (always (v) (lambda (hyp) (declare (ignore hyp)) v))
+             (dec-eq-nat (a) (%t-app (%t-const "Nat.decEq") a (lit 0)))
+             (dec-eq-true (b) (%t-app (%t-const "Bool.decEq") b bool-true))
+             (t-bool (i) (if (zerop i) bool-false bool-true))
+             (pair (a b)
+               (%t-app (%t-const "PSigma.mk" (list (level-of-nat 1) (level-of-nat 1)))
+                       nat (%t-lam (%t-local "n" (%nat-type)) nat) a b))
+             ;; B-EQN, B-EQB: Nat.decEq and Bool.decEq decide by Nat.beq and b.
+             (b-eqn () (%t-equation (%t-proj0 (%t-app (%t-const "Nat.decEq") x y))
+                                    (%t-app (%t-const "Nat.beq") x y)))
+             (b-eqb () (let ((b (%t-local "b" (mk-const +bool+ '()))))
+                         (%t-equation (%t-proj0 (dec-eq-true b)) b)))
+             ;; E-DEF: the definition of eager (both branches are x).
+             (e-def () (let ((dec (dec-eq-true (%t-app (%t-const "Nat.beq") x x))))
+                         (%t-equation (%t-app (%t-const "WellFounded.Nat.eager") x)
+                                      (%t-app (%t-const "ite" one-level) nat (%t-decidable-prop dec) dec x x))))
+             ;; W-FIX: the wrapper with the fuel eager (succ x).
+             (w-fix (go parts levels)
+               (and go (%t-equation
+                        (%t-app self x y)
+                        (%t-app go (%t-app (%t-const "WellFounded.Nat.eager") (succ x)) (pair x y)
+                                (%t-app (%t-const "WellFounded.Nat.fix._proof_2" (list (first levels)))
+                                        (first parts) (third parts) (pair x y))))))
+             ;; The step: go (succ f) ⟨x,y⟩ p ≡ BODY, where (BODY rec)
+             ;; builds the body from (REC a b lemma), the recursive call on
+             ;; ⟨a,b⟩ with lemma : h ⟨a,b⟩ < h ⟨x,y⟩ (InvImage).
+             (g-fix (go parts levels body)
+               (let ((p (and go (local "p" (%t-app go (succ f) (pair x y))))))
+                 (and p (%t-equation
+                         (%t-app go (succ f) (pair x y) p)
+                         (funcall body (lambda (a b lemma)
+                                         (%t-app go f (pair a b)
+                                                 (%t-app (%t-const "WellFounded.Nat.fix._proof_1" (list (first levels)))
+                                                         (first parts) (third parts) f (pair x y) p (pair a b)
+                                                         lemma))))))))
+             (g-gcd (rec)
+               (dite-nat (dec-eq-nat x) (always y)
+                         (lambda (hn) (funcall rec (%t-app (%t-const "Nat.mod") y x) x
+                                               (%t-app (%t-const "Nat.mod_lt") y x
+                                                       (%t-app (%t-const "Nat.zero_lt_of_ne_zero") x hn))))))
+             (g-bw (fn rec)
+               (flet ((half (v) (%t-app (%t-const "Nat.div") v (lit 2)))
+                      (low-bit (v) (%t-app (%t-const "Nat.beq") (%t-app (%t-const "Nat.mod") v (lit 2)) (lit 1)))
+                      (zero-unless (b v) (dite-nat (dec-eq-true b) (always v) (always (lit 0)))))
+                 (dite-nat (dec-eq-nat x)
+                           (always (zero-unless (%t-app fn bool-false bool-true) y))
+                           (lambda (hx)
+                             (dite-nat (dec-eq-nat y)
+                                       (always (zero-unless (%t-app fn bool-true bool-false) x))
+                                       (always
+                                        (let* ((r (funcall rec (half x) (half y)
+                                                           (%t-app (%t-const "Nat.bitwise_rec_lemma") x hx)))
+                                               (rr (%t-app (%t-const "Nat.add") r r)))
+                                          (dite-nat (dec-eq-true (%t-app fn (low-bit x) (low-bit y)))
+                                                    (always (succ rr)) (always rr)))))))))
+             ;; The truth table of fn is the one of the Lisp function.
+             (rows (fn)
+               (loop for (i j) in '((0 0) (0 1) (1 0) (1 1))
+                     collect (%t-equation (%t-app fn (t-bool i) (t-bool j))
+                                          (t-bool (funcall (natop-fn op) i j)))))
+             (fix-equations (unary fn body)
+               (multiple-value-bind (parts levels) (%fix-parts unary fn)
+                 (let ((go (and parts (apply #'%t-app (%t-const "WellFounded.Nat.fix.go" levels) parts))))
+                   (list (b-eqn) (b-eqb) (d-t) (d-f) (i-t) (e-def)
+                         (w-fix go parts levels) (g-fix go parts levels body))))))
       (with-rule (natop-checked-term)
         (ecase (natop-validation op)
+          (:gcd (with-rule (natop-valid-gcd)
+                  (apply #'eqs (fix-equations "Nat.gcd._unary" nil #'g-gcd))))
+          (:bitwise (with-rule (natop-valid-bitwise)
+                      (let ((fn (first (%t-app-inversion (%checked-value (env-lookup *env* (natop-name op)))
+                                                         "Nat.bitwise" 1))))
+                        (apply #'eqs (append (fix-equations "Nat.bitwise._unary" fn
+                                                            (lambda (rec) (g-bw fn rec)))
+                                             (rows fn))))))
           (:div (with-rule (natop-valid-div)
                   (eqs (b-le) (b-lt) (d-t) (d-f) (w-div) (g-div))))
           (:mod (with-rule (natop-valid-mod)
