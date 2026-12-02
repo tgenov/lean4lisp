@@ -49,9 +49,19 @@ Open:
 - KC fuel counts bignum primitives, not number size: under `--certify` gf3 is a timeout, and KC is much slower than CL on some forged inputs (fuel ratio `*kc-fuel-per-cl-tick*`). Changing it needs an ADR.
 - `make test` grew from 47 s to 111 s.
 
+## WP-NATOP-GCD: merged into `dev` (2026-12-02, not pushed)
+
+NATOP-VALID now also validates `Nat.gcd`, `Nat.land`, `Nat.lor` and `Nat.xor` in both kernels (ADR-027): per-operation wrapper and step equations for `WellFounded.Nat.fix`, with `F` and `h` read from the `_unary` helper by T-APP inversion only if the helper was checked with no assumed extension and `fix` has exactly two universe levels. All 14 R-NATOP operations can now be validated. SOUNDNESS.md R-LIT-8.
+
+Verified: `make test` 93,641 checks, 0 failures (129 s; 111 s before this work, after trimming the KC reader suites); `kc-test`, `kc-diff`, `kc-reader-diff`, traceability; all new mutants killed (no new equivalents). Arena unchanged, 0 wrong verdicts: default 128/94/15/0/1; `--certify` 117/92/0/3/26. TCB: trusted CL 4335 -> 4457 lines; `kernel/*.kc` 3293 -> 3461.
+
+Open:
+- `--certify` on arena `loop-unfolded-once` and `gf3-matrix-product` times out (KC speed; compiled KC also hits host stack at `Nat.gcd._unary.eq_def`). Where KC finishes, it agrees with CL exactly.
+- `prelude-div-mod-thms` lost its compiled and assume runs in the export suite (the natop corpus replays the same preludes).
+
 ## Then (roadmap)
 
-- Re-measure full Init in `validated` mode; validate `gcd` and the bitwise operations (ADR-025, D3).
+- Re-measure full Init in `validated` mode (needs a fresh full-Init export).
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files.
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.
