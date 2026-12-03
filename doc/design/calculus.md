@@ -314,11 +314,11 @@ Every other character outside strings and comments (for example `.`, `'`, `` ` `
 
 **C-12 Depth.** The evaluation machine, the printer, `equal` and the closure scan must not use host recursion whose depth grows with the size of a value or the depth of a KC call. The reader, the desugaring and the static check may recurse on the nesting depth of the source text.
 
-**C-13 define-memo.** `define-memo` has exactly the meaning of `define` (§4). All three paths implement the strategies of ADR-016 in the same way, so that their fuel use is the same:
+**C-13 define-memo.** `define-memo` has exactly the meaning of `define` (§4). All three paths implement the strategies of ADR-016 with the same observable behaviour, so that their fuel use is the same (the compiled path has its own implementation, `kc/strategy.lisp`, ADR-030):
 - S-1 hash-consing: a constructed value gets a canonical node when it is built (best effort; `equal` still compares structurally, but it skips a pair of identical nodes, and the closure scan of C-8 reads a flag stored per node);
 - S-2 memoisation: a call of a `define-memo` function whose arguments contain no closure looks up the complete argument tuple, compared with `equal`, in a table that lives for one run and is emptied when it holds 2 000 000 entries (a memory bound; 500 000 before ADR-029). A hit consumes the one fuel unit of the GLOBAL step and skips the body. A miss evaluates the body and stores its value; an abort is never stored.
 
-So fuel counts the GLOBAL and CALL steps that the memo table did not skip. A value result is the same as without the strategies (§4, "fuel only changes a result into OutOfFuel").
+So fuel counts the GLOBAL and CALL steps that the memo table did not skip. Only the S-2 hit or miss of each call decides fuel: that is, which argument tuples were stored since the table was last emptied, with one counter of stores for all functions. S-1, its hash values and its memory bound are not observable. A value result is the same as without the strategies (§4, "fuel only changes a result into OutOfFuel").
 
 **C-14 JSON step (ADR-024).** An interpreter can give a run one more argument: the *line values* of a file of bytes. This is the only input translation of the certified path; it knows nothing of the export format. The line values are defined exactly as follows. Every interpreter must give the same value for the same bytes.
 

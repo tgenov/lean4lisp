@@ -130,10 +130,50 @@ The last two rows, and the default column of `proj-applied-struct`, are load noi
 
 `make fetch-arena` fails: the upstream tarball changed (sha256 c96cc6f26cba0190e2375228a672fb7babf6c3f73a133282f739494ba3413c35; pinned ec9c09b3042d40723b416b11414edb78e1a1813e71dd0b8920a867afe17d34b8). The pinned copy (sha256 checked) was taken from the `lean4lisp-natop` checkout into `corpus/arena`. The pin in `scripts/fetch-arena.sh` needs a review of the new tarball.
 
+## WP-KC-MEMO: branch `wp-kc-memo` (2026-12-03, not committed)
+
+Goal: a faster compiled KC engine (`--engine kc`) with exactly the fuel of the reference interpreters. ADR-030 (Accepted). Untrusted code only: the interpreters, `kernel/*.kc` and the driver are unchanged.
+
+The profile of WP-KC-INIT put about 85 % of the compiled engine's time in part (g) of `kc/ref/interp.lisp`, which the compiled path reused (an EQ table node -> (hash closure-flag), rehashed after each GC that moves its keys; a memo bucket search with `kc-equal`). The compiled path now has its own S-1/S-2 in `kc/strategy.lisp`:
+
+- A node inside a compiled run is `#(C v1..vk INFO TWIN)`: hash and closure bit are computed once, when the node is built; the fields keep their indices. `cnode-K` looks the node up in an open-addressing table before it allocates, so a hit makes no garbage. The table is emptied at 1,000,000 nodes (S-1 is best effort: equality is EQ, else unequal INFO, else a structural walk).
+- One open-addressing memo table per `define-memo` function, a single store counter, emptied at run start and at `*memo-limit*` (2,000,000), as C-13 says. On a miss the probe position is kept for the store if the table did not change in between.
+- `kc-compiled-run` imports its arguments and exports its result; the export keeps a twin per node, and the twins near the root of a result are found again when the driver passes them back (the KC environment), so both directions cost O(new nodes). It returns the fuel used as a second value.
+
+Fuel and memo behaviour: only the memo hit/miss decisions and the store counter decide fuel (C-13 now says so); the S-1 bound and the hash function only change time. Evidence:
+
+- Per declaration, name, KC fuel and status are identical between the old and the new compiled engine on adr29 (the 2,905-declaration closure of `ByteArray.utf8DecodeChar?_utf8EncodeChar_append`; total 1,116,788,393 KC steps), the first 4,400 declarations of `Init` (2,074,215,867 steps; also with `--reader kc`, 2,270,912,812 steps with the reader runs), the first 1,579 (`init-100k`) and the first 5,593 of the 12,000 prefix; also with S-1 bounds of 500,000 and 4,000,000. Identical fuel per declaration means identical verdicts. The old engine with the info bound lowered from 2,000,000 to 50,000 gave the same fuel on the 802 declarations it reached (it is much slower), so the info bound only changed time.
+- KC reference interpreter: every compiled run of the first 400 declarations of `Init`, re-run on `kc-run` with the same arguments at the fuel F that the compiled run used, gives the same printed result, and at F-1 OutOfFuel: 800 runs (check and env-lookup) with the CL reader, 803 runs with `--reader kc` (also read-header, read-lines, read-items); 0 differences.
+- Tests: `kc-compiled-memo-agrees` (random calls of `kc/test/programs/memo.kc`, memo bounds down to 1, S-1 bounds down to 1 on the compiled path, info bounds down to 10 on the reference: F is exact on both paths), `kc-compiled-memo-store-after-clear` (the kept probe position is not used after a clear), `kc-compiled-values-cross-the-boundary` (layout, sharing and the import map), `kc-compiled-does-not-redefine-reference` (a first draft named its hash function MIX and so replaced the one of part (g) in the image; the test failed on that draft), and `memo.kc` in `make kc-diff` (20 exact fuel boundaries on all three paths). Nine permanent mutants `kc-strategy-*` in `scripts/mutants.py` (no clear at the memo bound, a store counted twice, the closure flag of a node ignored, no structural fallback, the kept probe position used after a clear, a different hash for imported nodes, a memo key of the first argument only, closure arguments memoised, no clear at run start), all killed. An abort that stores nothing has no mutation point: an abort is a THROW past the store, and it ends the run.
+
+Measurements (compiled engine, `meas.lisp` in the session scratchpad; old and new runs concurrent on a loaded 16-core machine, load 15 to 22, so absolute times are pessimistic):
+
+| Input | old: wall, RSS | new: wall, RSS | speedup |
+|---|---|---|---|
+| adr29, 2,905 decls | 1,193 s, 2.7 GB | 283 s, 3.4 GB | 4.2x |
+| of which `utf8DecodeChar?_utf8EncodeChar_append` | 843 s | 167 s | 5.0x |
+| `Init` prefix, 4,400 decls | 2,010 s, 2.9 GB | 432 s, 3.4 GB | 4.7x |
+| `Init` prefix, 12,000 decls | first 5,593 decls: 2,872 s (stopped) | 1,107 s, 4.6 GB (first 5,593: 664 s) | 4.3x on the first 5,593 |
+| `Init` prefix, 1,579 decls (`init-100k`) | 25.9 s, 1.5 GB | 6.3 s, 1.3 GB | 4.1x |
+| `Init` prefix, 4,400 decls, `--reader kc` (not concurrent; total fuel with the reader runs identical, 2,270,912,812) | 1,002 s, 3.1 GB | 284 s, 3.8 GB | 3.5x |
+| level bench (`make kc-bench`), slowdown against the CL kernel | 51x | 8.6x | 6x |
+
+The 12,000 prefix ends UNKNOWN as in WP-KC-INIT: `String.utf8EncodeChar_lt_utf8EncodeChar_of_utf8Size_lt` uses exactly its budget of 10^9 KC steps (OutOfFuel in 71 s; about 25 min before), and its dependents are not checked; the other 11,994 checks are ACCEPTED. The old engine was stopped after 5,593 declarations (fuel identical on all of them); the WP-KC-INIT run, on a less loaded machine, took 2 h 22 min for 12,133 declarations. The release executable (8 GiB heap) checks the 4,400 prefix in 270 s, 3.5 GB RSS, ACCEPTED, and `--engine kc --certify` on `init-100k` gives CERTIFIED (1,579 declarations; executable built before the last two edits, the S-1 bound and the removed fixnum declaration of the fuel).
+
+RSS is higher because an exported value lives twice (internal node and twin), for example the KC environment, and the memo tables keep their size between runs. Profile of the new engine on adr29 (sb-sprof, CPU): memo lookups 37 % with the key comparisons, hash-consing lookups 26 % (both mostly cache misses in large tables), structural comparison of equal nodes that are not EQ 11 % (S-1 is emptied at 1,000,000 nodes; 4,000,000 gave the same time and 0.6 GB more RSS), the kernel bodies most of the rest; garbage collection 64 s of 283 s.
+
+Arena (pinned corpus copied from the wp-kc-hints worktree, 238 tests, `-j 3`, 60 s), compared per test with the dev baseline without hints (`--engine kc` and `--certify`, the latter run there with `-j 4`):
+
+- `--engine kc`: 0 wrong accepts; correct accept 121 -> 126, correct reject 92 -> 92, timeout 25 -> 15, error 0 -> 5; total wall 549 s -> 435 s. Five timeouts became accepts (`perf/app-lam`, `beta-ladder`, `let-ladder`, `prop-struct-projections`, `shared-subterm`). Five timeouts became errors (`perf/proj-applied-struct-bad`, `proj-applied-struct-arg-bad`, `unfold-before-literal`, `-bad`, `-fallback`): heap exhaustion (8 GiB) in `slowA`, exit 3, UNKNOWN. The old engine ends the same way, only later: `unfold-before-literal` with the old executable and no timeout exhausts the heap after 92 s (8.5 GB RSS), exit 3. The compiled engine still has no heap guard (ADR-029).
+- `--certify` (CL engine, then the KC reference interpreter; neither changed here): 0 wrong accepts; accept 117, reject 92 unchanged; `perf/proj-applied-struct` timeout -> error (it now finishes in 42 s: CL engine UNKNOWN [resource], reference ACCEPTED, so CERTIFICATION FAILED, as `perf/discarded-argument-match` in both runs). No correct verdict changed.
+- `make kc-reader-diff`: 238 files, 226 also on the reference interpreter, 0 differences.
+
+Feedback loop (final tree): `make test` 94,339 checks, 0 failures (84 s); `make kc-diff` 636 cases, 0 failures (20 new: `memo.kc`); `make traceability` no diff; `make tcb-size` unchanged (trusted CL 4,472; `kernel/*.kc` 3,473; certified path 4,396); mutants `kc-strategy-*` (9) and `kc-lazy-const-*` (2) killed; the full mutant run was not started here. Not run: `kc-kernel-bench`.
+
 ## Then (roadmap)
 
 - WP-CHEAP-PROJ: cheap projections in the conversion check (whnf-core of a projection without delta on its structure) and comparison of two projections by their structures in lazy delta, as the reference kernel probably does (to check against its source); both kernels, new ADR. Target: the three Arena projection tests of WP-KC-HINTS.
-- KC speed on full Init (WP-KC-INIT: see its section; `--certify` on full Init is impractical); fuel by number size.
+- KC speed on full Init (WP-KC-INIT, WP-KC-HINTS, WP-KC-MEMO: the compiled engine is about 4 to 5 times faster; the reference interpreter, and so `--certify` on full Init, is unchanged and impractical); fuel by number size.
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files: re-measure after WP-KC-INIT (smaller frames, the C-CONST fix).
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.
