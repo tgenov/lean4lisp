@@ -21,8 +21,10 @@
 ;   1. quick checks: C-REFL, C-SORT, binder congruence (final answers);
 ;   2. whnf-core both sides; if either changed, compare the reducts (C-RED);
 ;   3. C-PROOF-IRREL;
-;   4. lazy delta: same head constant first (C-APP + C-CONST), else unfold
-;      the side with the greater height, or both on equal heights (C-RED);
+;   4. lazy delta: same head constant first (C-APP + C-CONST; regular
+;      class only), else unfold by delta-order: an abbreviation first, a
+;      theorem or opaque-hint definition last, else the greater height, or
+;      both (C-RED; ADR-019);
 ;   5. structural comparison of weak-head normal forms (C-SORT, binders,
 ;      fvars, C-CONST, C-PROJ, C-APP), then C-ETA, then C-ETA-STRUCT in both
 ;      directions, then C-UNIT.  Two different fvars or constants fall
@@ -205,15 +207,18 @@
 ;;   pre:  as lazy-delta; nat-step applies to neither side
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-APP, C-CONST, C-RED (R-DELTA)
-;;   uses: delta-info, same-const-equiv?, same-head-const?, levels-equiv?,
-;;         app-congruence?, unfold, defeq, structural
+;;   uses: delta-info, same-const-equiv?, same-head-const?, delta-class,
+;;         levels-equiv?, app-congruence?, delta-order, unfold, defeq,
+;;         structural
 ;; Two occurrences of one constant with no arguments: C-CONST first
 ;; (ADR-017).  A constant with no arguments is its own head, so the
 ;; congruence branch would call defeq on the same pair again, without end
 ;; (full Init, WP-KC-INIT).  With equivalent levels C-CONST answers; with
 ;; other levels the congruence branch does not apply.
-;; Unfold the side with the greater definitional height first; on equal
-;; heights unfold both [PERF].  The order affects only performance.
+;; [PERF] (ADR-019) The same head constant on both sides: argument
+;; congruence before unfolding only in the regular class, as in the
+;; reference kernel (an abbreviation unfolds at once).  Then delta-order
+;; chooses the side to unfold.  The hint affects only performance.
 (define (delta-step s a b)
   (match (delta-info s a)
     ((None)
@@ -226,13 +231,49 @@
        ((Some cb)
         (or (same-const-equiv? a b)                              ; C-CONST
             (or (and (same-head-const? a b)                      ; C-APP + C-CONST
-                     (and (levels-equiv? (head-levels a) (head-levels b))
-                          (app-congruence? s a b)))
-                (let* ((ha (constant-height ca)) (hb (constant-height cb)))
-                  (cond
-                    ((< hb ha) (defeq s (unfold ca a) b))        ; C-RED
-                    ((< ha hb) (defeq s a (unfold cb b)))        ; C-RED
-                    (else (defeq s (unfold ca a) (unfold cb b)))))))))))) ; C-RED
+                     (and (= (delta-class ca) 1)
+                          (and (levels-equiv? (head-levels a) (head-levels b))
+                               (app-congruence? s a b))))
+                (match (delta-order ca cb)
+                  ((GT) (defeq s (unfold ca a) b))               ; C-RED
+                  ((LT) (defeq s a (unfold cb b)))               ; C-RED
+                  ((EQ) (defeq s (unfold ca a) (unfold cb b))))))))))) ; C-RED
+
+;; CONTRACT  delta-class
+;;   pre:  c a constant that delta-info returned (a definition or a theorem)
+;;   post: 2 for a definition with hint (HintAbbrev); 0 for a theorem or a
+;;         definition with hint (HintOpaque); 1 for every other definition
+;;   rule: none [PERF] (ADR-019; the class orders unfolding only:
+;;         delta-info alone decides what unfolds)
+;;   uses: constant-kind, constant-hint
+(define (delta-class c)
+  (match (constant-kind c)
+    ((DefK) (match (constant-hint c)
+              ((HintAbbrev) 2)
+              ((HintOpaque) 0)
+              (_ 1)))
+    (_ 0)))
+
+;; CONTRACT  delta-order
+;;   pre:  ca, cb constants that delta-info returned for the two sides
+;;   post: (GT): unfold the first side; (LT): unfold the second; (EQ): both
+;;   rule: none [PERF] (ADR-019)
+;;   uses: delta-class, constant-height
+;; The order of the reference kernel and of the CL kernel (delta-order,
+;; src/kernel/defeq.lisp): the higher class first; in one class other than
+;; the regular class, both; in the regular class the greater definitional
+;; height first, and both on equal heights.
+(define (delta-order ca cb)
+  (let* ((ka (delta-class ca)) (kb (delta-class cb)))
+    (cond
+      ((< kb ka) (GT))
+      ((< ka kb) (LT))
+      ((not (= ka 1)) (EQ))
+      (else (let* ((ha (constant-height ca)) (hb (constant-height cb)))
+              (cond
+                ((< hb ha) (GT))
+                ((< ha hb) (LT))
+                (else (EQ))))))))
 
 ;; CONTRACT  same-const-equiv?
 ;;   pre:  a, b expressions

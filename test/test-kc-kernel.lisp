@@ -494,6 +494,89 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
                    (and (verdict-name v) (name-to-string (verdict-name v)))
                    (verdict-status v) (verdict-message v))))))))
 
+(defparameter *delta-order-source*
+  "(def ab () A (h a0 a0) (hint abbrev))
+   (def r1 () A (h a0 a0))
+   (def r2 () A (h r1 r1) (hint regular 7))
+   (def op () A (h r2 r2) (hint opaque))
+   (def ab2 () A (h r2 ab) (hint abbrev))
+   (def op2 () A (h a0 a0) (hint opaque))
+   (theorem th () (P a0) (pa a0))"
+  "Constants of every delta class (ADR-019): abbreviations at two heights,
+regular definitions at two heights (r2 with a hint height that differs from
+its computed height), opaque-hint definitions at two heights, a theorem.")
+
+(deftest kc-kernel-delta-order-follows-hints ()
+  ;; ADR-019 in KC (WP-KC-HINTS), white box: for every ordered pair of
+  ;; constants, KC delta-order (compiled and reference) takes the decision
+  ;; of the CL kernel's delta-order: (GT) = :a, (LT) = :b, (EQ) = :both.
+  (let* ((names '("ab" "r1" "r2" "op" "ab2" "op2" "th"))
+         (env (fixture-env)))
+    (check-all (decls *delta-order-source*) :env env)
+    (dolist (engine '(:kc :kc-ref))
+      (let* ((session (lean4lisp::make-kc-session engine))
+             (prog (if (eq engine :kc) (lean4lisp::kc-compiled-program) (lean4lisp::kc-reference-program))))
+        (dolist (d (append (fixture-decls) (decls *delta-order-source*)))
+          (check (eq :accepted (verdict-status (check-one (make-empty-environment) d :engine session)))))
+        (flet ((kc-info (s)
+                 (lean4lisp::kc-env-lookup
+                  session (lean4lisp::kc-session-env session)
+                  (svref (lean4lisp::kc-encode-expr (ex s) (make-hash-table :test 'eq)) 1))))
+          (dolist (x names)
+            (dolist (y names)
+              (let* ((want (lean4lisp.kernel::delta-order (env-lookup env (nm x)) (env-lookup env (nm y))))
+                     (r (if (eq engine :kc)
+                            (lean4lisp.kc:kc-compiled-run prog "delta-order" (list (kc-info x) (kc-info y)))
+                            (lean4lisp.kc:kc-run prog "delta-order" (list (kc-info x) (kc-info y)))))
+                     (got (and (eq (first r) :value)
+                               (cdr (assoc (lean4lisp::kc-ctor-name (second r))
+                                           '(("GT" . :a) ("LT" . :b) ("EQ" . :both)) :test #'equal)))))
+                (check (eq want got) "~A: delta-order ~A ~A: CL ~S, KC ~S" engine x y want r)))))))))
+
+(deftest kc-kernel-lazy-delta-follows-hints ()
+  ;; ADR-019 [PERF], both kernels, KC compiled and reference.  Each theorem
+  ;; is cheap in the reference order and exhausts the fuel in another one.
+  ;; slow x unfolds to a recursor on Nat.sub x 1000000: whnf-core puts the
+  ;; major premise in whnf, and iota expands the literal one Nat.succ at a
+  ;; time.
+  ;; t-cong: the same abbreviation k2 on both sides: no argument
+  ;; congruence (it would compare Nat.sub x 1000000 with Nat.sub x 1000001,
+  ;; the same expansion); both unfold to 0.
+  ;; t-abbrev: the abbreviation fast unfolds first, to slow x; regular slow
+  ;; first would expand.  t-opaque: the regular reg unfolds before the
+  ;; opaque-hint opq.
+  ;; With *use-hints* NIL (height only, congruence for every class) t-cong
+  ;; exhausts the fuel in the CL kernel: the hint makes the difference.
+  (let* ((prelude (loop for src in (list *lit-nat-bool-eq* *lit-add* *lit-ops*) append (decls src)))
+         (src "(def k2 () (-> Nat Nat Nat) (fun ((p Nat) (q Nat)) p) (hint abbrev))
+               (def slow () (-> Nat Nat)
+                 (fun ((z Nat)) ((const Nat.rec 1) (fun ((n Nat)) Nat) Nat.zero
+                                  (fun ((n Nat) (ih Nat)) n) (Nat.sub z 1000000))))
+               (def fast () (-> Nat Nat) (fun ((z Nat)) (slow z)) (hint abbrev))
+               (def opq () (-> Nat Nat) (fun ((z Nat)) (slow z)) (hint opaque))
+               (def reg () (-> Nat Nat) (fun ((z Nat)) (opq z)))
+               (theorem t-cong ()
+                 (pi ((x Nat)) ((const Eq 1) Nat (k2 0 (Nat.sub x 1000000)) (k2 0 (Nat.sub x 1000001))))
+                 (fun ((x Nat)) ((const Eq.refl 1) Nat (k2 0 (Nat.sub x 1000000)))))
+               (theorem t-abbrev ()
+                 (pi ((x Nat)) ((const Eq 1) Nat (slow x) (fast x)))
+                 (fun ((x Nat)) ((const Eq.refl 1) Nat (slow x))))
+               (theorem t-opaque ()
+                 (pi ((x Nat)) ((const Eq 1) Nat (opq x) (reg x)))
+                 (fun ((x Nat)) ((const Eq.refl 1) Nat (opq x))))")
+         (items (append prelude (decls src))))
+    (destructuring-bind (cl &rest others) (run-engines items :engines '(:kc :kc-ref) :fuel 20000)
+      (loop for (engine . vs) in (cons (cons :cl cl) others)
+            do (check (every (lambda (v) (eq (verdict-status v) :accepted)) vs)
+                      "~A: ~S" engine
+                      (mapcar (lambda (v) (list (and (verdict-name v) (name-to-string (verdict-name v)))
+                                                (verdict-status v)))
+                              (last vs 3)))))
+    (let ((off (let ((*use-hints* nil))
+                 (check-all items :env (make-empty-environment) :fuel 20000))))
+      (check (equal (mapcar #'verdict-status (last off 3)) '(:unknown :accepted :accepted))
+             "no hints: ~S" (mapcar #'verdict-status (last off 3))))))
+
 ;;; ------------------------------------------------------------------
 ;;; NATOP-DIV, NATOP-MOD, NATOP-SHR (ADR-025): div, mod and shiftRight;
 ;;; NATOP-GCD, NATOP-BW (ADR-027): gcd, land, lor and xor.

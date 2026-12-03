@@ -350,7 +350,8 @@
 ;;   post: (Some c) if the head of e is a constant whose entry c in E is a
 ;;         definition or a theorem; else (None).  Axioms, opaque, inductive,
 ;;         constructor, recursor and quotient constants never unfold.  The
-;;         reducibility hint is not read.
+;;         reducibility hint is not read here: it orders lazy delta only
+;;         (delta-class, kernel/defeq.kc; ADR-019).
 ;;   rule: R-DELTA (delta scope, SPEC §5.1, §7.3, Q-3)
 ;;   uses: app-head, env-lookup, unfolds?
 (define (delta-info s e)

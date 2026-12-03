@@ -34,7 +34,9 @@
 ;;;;                         the transparency comparison on real input
 ;;;;     --no-whnf-cache     check without the reduction cache (ADR-020)
 ;;;;     --no-hints          order lazy delta by computed height only, without
-;;;;                         the reducibility hints (ADR-019); for comparison
+;;;;                         the reducibility hints (ADR-019); for comparison.
+;;;;                         CL engine only: the KC kernel always reads the
+;;;;                         hints (so --certify still uses them in KC)
 ;;;;   lean4lisp rules       print the registered inference rules
 ;;;;
 ;;;; Exit codes: 0 accepted, 1 rejected, 2 unknown, 3 internal error,
