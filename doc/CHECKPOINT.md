@@ -61,9 +61,17 @@ Open:
 
 Full Init in mode `validated` (2026-12-03, `dev` 1b74df7, export by `leanexport Init` of the v4.36.0 toolchain): ACCEPTED 58,526, REJECTED 0, UNKNOWN 21 (5 resource: the `instRxcHasSize_eq` / `instRxiHasSize_eq` lemmas of `Init.Data.Range.Polymorphic.SInt` for Int16/32/64, heap limit or fuel; 16 depend on them), in 208 s wall (189 s CPU, 7.1 GB RSS). Same accepted count as mode `assume`; no `ext:` is reported.
 
+## WP-INIT-SINT: merged into `dev` (2026-12-03, not pushed)
+
+ADR-028: in lazy delta, a side with a free variable is folded by NAT-REDUCE only when the other side cannot unfold by delta (strategy only, both kernels). It removes the 5 resource declines in `Init.Data.Range.Polymorphic.SInt` (iota expanded 2^16 / 2^32 / 2^64 one `Nat.succ` at a time).
+
+**Full Init is ACCEPTED in both modes: 58,547 declarations, 0 REJECTED, 0 UNKNOWN; mode `validated` 131 s, mode `assume` 132 s, 4.6 GB RSS.** `make test` 92,838 checks, 0 failures (127 s); `kc-diff`, traceability, the new mutants; Arena unchanged (0 wrong verdicts).
+
+Open: compiled KC exhausts the host control stack at `Nat.gcd._unary.eq_def` on full Init, so KC (and `--certify`) is not measured on Init.
+
 ## Then (roadmap)
 
-- The 5 resource declines in `Init.Data.Range.Polymorphic.SInt`.
+- KC on full Init (control stack at `Nat.gcd._unary.eq_def`; fuel by number size).
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files.
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.

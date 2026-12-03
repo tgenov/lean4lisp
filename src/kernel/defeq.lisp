@@ -204,12 +204,27 @@ table from B to the result [PERF]."
          ((proof-irrel-p a1 b1) t)
          (t (lazy-delta-p a1 b1)))))))
 
+(defun %nat-fold-now-p (side other)
+  "[PERF] (ADR-028) Lazy delta tries NAT-REDUCE on SIDE now: SIDE has no
+free variable, or OTHER cannot unfold by delta.
+NAT-REDUCE puts the arguments of SIDE in whnf to find literals.  On an open
+term that whnf can be long and find none: iota expands a large literal one
+Nat.succ at a time (2^16, 2^32, 2^64 in Init.Data.Range.Polymorphic.SInt,
+where the two sides differ only in 16 against Nat.succ 15 under
+BitVec.toNat).  While OTHER can unfold, delta and congruence go first, as
+in the reference kernel, which folds no open term in lazy delta outside
+eagerReduce.  When OTHER is stuck, the open side still folds (ADR-022: the
+omega certificates of Init need it).  The choice changes only cost and
+completeness: NAT-REDUCE and delta both apply rules."
+  (or (not (expr-has-fvar side)) (null (delta-info other))))
+
 (defun lazy-delta-p (a b)
   "A and B are in whnf-core.  Unfold definitions lazily, largest height first.
 Unfolding order affects only performance, never the answer's soundness.
 Before each delta step, R-NATOP and the succ folding of C-NATLIT
 (NAT-REDUCE, literal.lisp) are tried on both sides, as in the reference
-kernel; otherwise delta would unfold Nat.add on two literals.
+kernel; otherwise delta would unfold Nat.add on two literals.  A side with
+a free variable waits while the other side can unfold (%NAT-FOLD-NOW-P).
 
 [PERF] The steps run in a loop, as in the reference kernel (ADR-017): each
 iteration replaces A or B (or both) by a reduct, so A ≡ A₀ and B ≡ B₀ by
@@ -217,7 +232,8 @@ C-RED hold for the current pair at every iteration.  A long unfolding chain
 uses one nesting level, not one level per delta step."
   (with-rule (conv-reduce)
     (loop
-      (let ((ra (nat-reduce a)) (rb (nat-reduce b)))
+      (let ((ra (and (%nat-fold-now-p a b) (nat-reduce a)))
+            (rb (and (%nat-fold-now-p b a) (nat-reduce b))))
         (when (or ra rb)
           (return (defeq-p (or ra a) (or rb b)))))
       (let ((step (lazy-delta-step a b)))

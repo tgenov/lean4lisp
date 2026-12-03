@@ -91,6 +91,13 @@ MUTANTS = [
      "(cdr (first entry))"),
     ("cache-failure-stored-as-success", "src/kernel/defeq.lisp",
      "(%cache-put a b (if result :equal :unequal))", "(%cache-put a b :equal)"),
+    # --- Lazy delta strategy (ADR-028, [PERF]): an open side folds only
+    # when the other side cannot unfold.  Killed by
+    # kc-kernel-lazy-delta-open-natop-order (fuel, and the ADR-022 shape). ---
+    ("lazy-delta-folds-open-terms-early", "src/kernel/defeq.lisp",
+     "(or (not (expr-has-fvar side)) (null (delta-info other))))", "t)"),
+    ("lazy-delta-never-folds-open-terms", "src/kernel/defeq.lisp",
+     "(or (not (expr-has-fvar side)) (null (delta-info other))))", "(not (expr-has-fvar side)))"),
     # --- Inference cache (ADR-018, SOUNDNESS.md R-CACHE-2) ---
     ("infer-cache-ignores-level-params", "src/kernel/infer.lisp",
      "(if (and cache (eq (car cache) *level-params*))", "(if cache"),
@@ -503,7 +510,14 @@ MUTANTS = [
     ("kc-iota-literal-major-not-expanded", "kernel/reduce.kc",
      "((NatLit n) (match (nat-lit-expand (scope-env s) n)", "((NatLit n) (match (None)"),
     ("kc-lazy-delta-no-natop", "kernel/defeq.kc",
-     "(let* ((ra (nat-step s a)) (rb (nat-step s b)))", "(let* ((ra (None)) (rb (None)))"),
+     "(let* ((ra (nat-step-now s a b)) (rb (nat-step-now s b a)))", "(let* ((ra (None)) (rb (None)))"),
+    # ADR-028 [PERF]: an open side folds only when the other side cannot
+    # unfold.  Killed by kc-kernel-lazy-delta-open-natop-order (fuel, and
+    # the ADR-022 shape).
+    ("kc-lazy-delta-folds-open-terms-early", "kernel/defeq.kc",
+     "(match (delta-info s other) ((None) (True)) ((Some c) (False))))", "(True))"),
+    ("kc-lazy-delta-never-folds-open-terms", "kernel/defeq.kc",
+     "(match (delta-info s other) ((None) (True)) ((Some c) (False))))", "(False))"),
     ("kc-whnf-no-natop", "kernel/reduce.kc",
      "    (match (nat-step s e1)\n      ((Some r) (whnf s r))",
      "    (match (None)\n      ((Some r) (whnf s r))"),
