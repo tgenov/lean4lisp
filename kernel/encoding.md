@@ -107,7 +107,7 @@ For these four kinds `value` is `(None)` and `height` is 0. Only `DefK` and `Thm
 
 - `uparams` is a list of names (Δ). `value` is `(None)` for an axiom and `(Some e)` otherwise.
 - `height` is the definitional height (SPECIFICATION.md §7.3): for a definition, 1 + the maximum height of the definitions that occur in the value; 0 for the other kinds.
-- `hint` is recorded only. No rule reads it.
+- `hint` is recorded. No rule reads it. Only the order of lazy delta reads it (`delta-class`, `delta-order` in `kernel/defeq.kc`; ARCHITECTURE.md ADR-019): an abbreviation unfolds first, a theorem or an opaque-hint definition last, else the greater `height`.
 - `assumptions` is the transitive assumption set (SPECIFICATION.md §9.5): the axioms (names) and the extension IDs `(Ext op)`, strictly increasing in `name-compare` order (an `(Ext op)` comes after every name), so it has no duplicates. `(Ext Nat.div)` decodes to the extension ID `ext:Nat.div`. It is not a name, so it is never equal to a Lean constant.
 - `validated` is `(True)` iff `check-declaration` validated the constant by NATOP-VALID (SPECIFICATION.md §7.3). It is kernel data; no input sets it. Only a definition named one of the 14 operations of R-NATOP can have it (add, sub, mul, pow, shiftLeft, beq, ble, div, mod, shiftRight, gcd, land, lor, xor).
 - `(HintInvalid)` stands for an input hint that has none of the valid shapes. The kernel rejects it as malformed. It exists so that the input translation never has to drop or repair an input.

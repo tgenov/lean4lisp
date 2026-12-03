@@ -102,7 +102,8 @@
 ;;   pre:  kind a declaration kind; hint any value
 ;;   post: on return: hint is (NoHint), or kind is DefK and hint is
 ;;         (HintOpaque), (HintAbbrev) or (HintRegular n) with n ≥ 0
-;;   rule: SPEC §7.3 (reducibility hint: shape check; no rule reads it)
+;;   rule: SPEC §7.3 (reducibility hint: shape check; no rule reads it,
+;;         only the order of lazy delta: delta-class, ADR-019)
 ;;   uses: valid-hint?
 (define (check-hint kind hint)
   (cond

@@ -95,8 +95,44 @@ Feedback loop: `make test` 92,365 checks, 0 failures (156 s); `make kc-diff` 616
 
 Not run: the Arena corpus (`corpus/arena` is not in this checkout), so `kc-kernel-bench` and the 14 KC Arena stack errors were not re-measured.
 
+## WP-KC-HINTS: branch `wp-kc-hints` (2026-12-03, not committed)
+
+Goal: the KC kernel's lazy delta follows the reducibility hints, as the CL kernel does (ADR-019; strategy only, no new ADR, see the KC note in ADR-019).
+
+- `kernel/defeq.kc`: `delta-class` (2 abbreviation, 0 theorem or opaque hint, 1 otherwise), `delta-order` ((GT)/(LT)/(EQ), the decisions of the CL `delta-order`), and in `delta-step` the same-head congruence shortcut only in class 1. `kernel/env.kc`: accessor `constant-hint`. Contracts in `reduce.kc` (`delta-info`), `decl.kc` (`check-hint`) and `kernel/encoding.md` no longer say that nothing reads the hint. `--no-hints` is CL only (documented in `src/shell/cli.lisp`).
+- Tests: `kc-kernel-delta-order-follows-hints` (white box: KC `delta-order`, compiled and reference, against CL `delta-order` on the 49 ordered pairs of 7 constants of every class), `kc-kernel-lazy-delta-follows-hints` (CL, KC compiled, KC reference, fuel 20,000: three theorems that are cheap in the reference order and exhaust the fuel in another; with `*use-hints*` NIL the CL kernel gives UNKNOWN on `t-cong`).
+- Mutants (9 new, all killed): `kc-delta-congruence-any-class`, `kc-delta-order-class-swapped`, `kc-delta-order-ignores-class`, `kc-delta-order-height-in-every-class`, `kc-delta-order-height-swapped`, `kc-delta-class-abbrev-regular`, `kc-delta-class-opaque-regular`, `kc-delta-class-theorem-regular`, and in CL `lazy-delta-congruence-any-class`.
+
+Measurements (compiled KC, exact fuel; before = `dev` 57a3171):
+
+| Input | before | after |
+|---|---|---|
+| `_private.Init.Data.String.Lemmas.Decode.0.String.utf8EncodeChar_lt_utf8EncodeChar_of_utf8Size_lt` | UNKNOWN, OutOfFuel (10^9), 473 s | ACCEPTED, 1,557,170 fuel, 0.52 s |
+| its dependency closure (2,429 decls) | UNKNOWN, 1.37 x 10^9 fuel, 674 s | ACCEPTED, 3.65 x 10^8 fuel, 177 s |
+| the same closure, `--engine kc --certify` | not run | KC engine: ACCEPTED; certify phase: no final result recorded |
+| ADR-029 input (2,905 decls) | ACCEPTED, 1,116,788,393 fuel, 1037 s | ACCEPTED, 896,381,961 fuel (-20 %), 753 s |
+| of which `ByteArray.utf8DecodeChar?_utf8EncodeChar_append` | 620.7 M | 401.9 M |
+
+Arena (60 s timeout, loaded machine; KC before and after ran side by side with `-j 3`, `--certify` and default with `-j 4`). Counts: `--engine kc` 121/92/0/0/25 before and after; `--certify` 117/92/0/1/28 before and after; default (CL, unchanged code) 127/94/12/0/5 before, 126/94/10/0/8 after (load). WRONG ACCEPT 0 in every run. Every test whose class changed (time in s):
+
+| Test | kc before | kc after | certify before | certify after | default before | default after |
+|---|---|---|---|---|---|---|
+| perf/proj-cheap-struct | acc 0.7 | timeout | acc 11.2 | timeout | acc 4.5 | acc 8.5 |
+| perf/proj-app-lazy-delta | acc 0.5 | timeout | acc 19.5 | timeout | acc 14.4 | acc 17.7 |
+| perf/proj-applied-struct | acc 0.5 | timeout | timeout | timeout | declined 50.3 | timeout |
+| perf/let-fold | timeout | acc 1.7 | timeout | acc 12.8 | acc 0.1 | acc 0.2 |
+| perf/proj-lazy-struct | timeout | acc 0.2 | timeout | acc 1.7 | acc 0.0 | acc 0.1 |
+| perf/ite-taken-branch | timeout | acc 45.2 | timeout | timeout | acc 1.9 | acc 2.1 |
+| perf/magma-list-deep-n21 | timeout | timeout | timeout | timeout | acc 42.4 | timeout |
+| perf/unfold-before-literal-fallback | timeout | timeout | timeout | timeout | declined 52.0 | timeout |
+
+The last two rows, and the default column of `proj-applied-struct`, are load noise (the CL kernel did not change). The three projection tests are the known trade-off of ADR-019 (KC note, accepted by the user). The CL kernel with hints takes 6.9 s, 11.7 s and 50.6 s (UNKNOWN) on them, against 0.06 s with `--no-hints`. KC is slower, so it times out. Cause: the projection function is an abbreviation, so it unfolds to a projection whose structure R-PROJ puts in whnf with delta.
+
+`make fetch-arena` fails: the upstream tarball changed (sha256 c96cc6f26cba0190e2375228a672fb7babf6c3f73a133282f739494ba3413c35; pinned ec9c09b3042d40723b416b11414edb78e1a1813e71dd0b8920a867afe17d34b8). The pinned copy (sha256 checked) was taken from the `lean4lisp-natop` checkout into `corpus/arena`. The pin in `scripts/fetch-arena.sh` needs a review of the new tarball.
+
 ## Then (roadmap)
 
+- WP-CHEAP-PROJ: cheap projections in the conversion check (whnf-core of a projection without delta on its structure) and comparison of two projections by their structures in lazy delta, as the reference kernel probably does (to check against its source); both kernels, new ADR. Target: the three Arena projection tests of WP-KC-HINTS.
 - KC speed on full Init (WP-KC-INIT: see its section; `--certify` on full Init is impractical); fuel by number size.
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files: re-measure after WP-KC-INIT (smaller frames, the C-CONST fix).

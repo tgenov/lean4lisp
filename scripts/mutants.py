@@ -94,6 +94,10 @@ MUTANTS = [
     # --- Lazy delta strategy (ADR-028, [PERF]): an open side folds only
     # when the other side cannot unfold.  Killed by
     # kc-kernel-lazy-delta-open-natop-order (fuel, and the ADR-022 shape). ---
+    # ADR-019 [PERF]: the same-head congruence shortcut only in the regular
+    # class.  Killed by kc-kernel-lazy-delta-follows-hints (t-cong, fuel).
+    ("lazy-delta-congruence-any-class", "src/kernel/defeq.lisp",
+     "(or (not *use-hints*) (= (delta-class da) 1))", "t"),
     ("lazy-delta-folds-open-terms-early", "src/kernel/defeq.lisp",
      "(or (not (expr-has-fvar side)) (null (delta-info other))))", "t)"),
     ("lazy-delta-never-folds-open-terms", "src/kernel/defeq.lisp",
@@ -525,6 +529,25 @@ MUTANTS = [
      "(match (delta-info s other) ((None) (True)) ((Some c) (False))))", "(True))"),
     ("kc-lazy-delta-never-folds-open-terms", "kernel/defeq.kc",
      "(match (delta-info s other) ((None) (True)) ((Some c) (False))))", "(False))"),
+    # ADR-019 in KC (WP-KC-HINTS) [PERF]: the hint orders lazy delta.
+    # Killed by kc-kernel-delta-order-follows-hints (white box, against the
+    # CL delta-order) and kc-kernel-lazy-delta-follows-hints (fuel).
+    ("kc-delta-congruence-any-class", "kernel/defeq.kc",
+     "(and (= (delta-class ca) 1)", "(and (True)"),
+    ("kc-delta-order-class-swapped", "kernel/defeq.kc",
+     "((< kb ka) (GT))\n      ((< ka kb) (LT))", "((< kb ka) (LT))\n      ((< ka kb) (GT))"),
+    ("kc-delta-order-ignores-class", "kernel/defeq.kc",
+     "((< kb ka) (GT))\n      ((< ka kb) (LT))\n      ((not (= ka 1)) (EQ))\n", ""),
+    ("kc-delta-order-height-in-every-class", "kernel/defeq.kc",
+     "      ((not (= ka 1)) (EQ))\n", ""),
+    ("kc-delta-order-height-swapped", "kernel/defeq.kc",
+     "((< hb ha) (GT))\n                ((< ha hb) (LT))", "((< hb ha) (LT))\n                ((< ha hb) (GT))"),
+    ("kc-delta-class-abbrev-regular", "kernel/defeq.kc",
+     "((HintAbbrev) 2)", "((HintAbbrev) 1)"),
+    ("kc-delta-class-opaque-regular", "kernel/defeq.kc",
+     "((HintOpaque) 0)", "((HintOpaque) 1)"),
+    ("kc-delta-class-theorem-regular", "kernel/defeq.kc",
+     "              (_ 1)))\n    (_ 0)))", "              (_ 1)))\n    (_ 1)))"),
     ("kc-whnf-no-natop", "kernel/reduce.kc",
      "    (match (nat-step s e1)\n      ((Some r) (whnf s r))",
      "    (match (None)\n      ((Some r) (whnf s r))"),
