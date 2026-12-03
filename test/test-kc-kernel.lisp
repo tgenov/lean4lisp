@@ -440,6 +440,40 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
         (diff-decls src (append prelude (decls src)) stats :engines '(:kc :kc-ref) :mode mode)))
     (check (plusp (ds-compared stats)))))
 
+(deftest kc-kernel-lazy-delta-open-natop-order ()
+  ;; ADR-028 [PERF], both kernels.  In lazy delta, R-NATOP on a side with a
+  ;; free variable waits while the other side can unfold.
+  ;; t1: under the binder x, Nat.add (Nat.sub x 1000000) 0 against the same
+  ;; term with the literal written Nat.succ 999999 (the shape of
+  ;; Init.Data.Range.Polymorphic.SInt, Int16.instRxcHasSize_eq: 16 against
+  ;; Nat.succ 15 under BitVec.toNat).  Folding first puts
+  ;; Nat.sub x 1000000 in whnf, and iota expands the literal one Nat.succ
+  ;; at a time (fuel exhausted, UNKNOWN); delta and congruence answer at
+  ;; once.
+  ;; t2: closed sides still fold first.
+  ;; t3: the other side (a literal) cannot unfold, so the open side folds
+  ;; (the shape of ADR-022 and of the omega certificates in
+  ;; Init.Data.Char.Ordinal); without the fold, delta expands 1000000.
+  (let ((prelude (loop for src in (list *lit-nat-bool-eq* *lit-add* *lit-ops*) append (decls src)))
+        (src "(theorem t1 ()
+                (pi ((x Nat)) ((const Eq 1) Nat (Nat.add (Nat.sub x 1000000) 0)
+                                                (Nat.add (Nat.sub x (Nat.succ 999999)) 0)))
+                (fun ((x Nat)) ((const Eq.refl 1) Nat (Nat.add (Nat.sub x 1000000) 0))))
+              (theorem t2 () ((const Eq 1) Nat (Nat.add (Nat.sub 3000000 1000000) 0) 2000000)
+                ((const Eq.refl 1) Nat 2000000))
+              (theorem t3 ()
+                (pi ((x Nat)) ((const Eq 1) Nat (Nat.add (Nat.mul x 0) 1000000) 1000000))
+                (fun ((x Nat)) ((const Eq.refl 1) Nat 1000000)))"))
+    (destructuring-bind (cl &rest others)
+        (run-engines (append prelude (decls src)) :engines '(:kc) :fuel 200000)
+      (dolist (vs (cons cl (mapcar #'cdr others)))
+        (let ((last3 (last vs 3)))
+          (check (= (length last3) 3))
+          (dolist (v last3)
+            (check (eq (verdict-status v) :accepted) "~A: ~A ~A"
+                   (and (verdict-name v) (name-to-string (verdict-name v)))
+                   (verdict-status v) (verdict-message v))))))))
+
 ;;; ------------------------------------------------------------------
 ;;; NATOP-DIV, NATOP-MOD, NATOP-SHR (ADR-025): div, mod and shiftRight;
 ;;; NATOP-GCD, NATOP-BW (ADR-027): gcd, land, lor and xor.

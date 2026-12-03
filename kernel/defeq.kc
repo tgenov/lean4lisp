@@ -167,12 +167,14 @@
 ;;   pre:  a, b well typed in s, and no head step applies to them
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-APP, C-CONST, C-RED (R-DELTA, R-NATOP, C-NATLIT)
-;;   uses: nat-step, delta-step
+;;   uses: nat-step-now, delta-step
 ;; Before each delta step, R-NATOP and the succ folding of C-NATLIT are
 ;; tried on both sides, as in the reference kernel; otherwise delta would
-;; unfold Nat.add on two literals (SPEC §5.3, "Where").
+;; unfold Nat.add on two literals (SPEC §5.3, "Where").  [PERF] A side
+;; with a free variable is tried only when the other side cannot unfold
+;; (nat-step-now, ADR-028).
 (define (lazy-delta s a b)
-  (let* ((ra (nat-step s a)) (rb (nat-step s b)))
+  (let* ((ra (nat-step-now s a b)) (rb (nat-step-now s b a)))
     (match ra
       ((Some a1) (match rb
                    ((Some b1) (defeq s a1 b1))                   ; C-RED
@@ -180,6 +182,24 @@
       ((None) (match rb
                 ((Some b1) (defeq s a b1))                       ; C-RED
                 ((None) (delta-step s a b)))))))
+
+;; CONTRACT  nat-step-now
+;;   pre:  as lazy-delta; side and other are its two terms
+;;   post: (None), or nat-step s side when side has no free variable or
+;;         other cannot unfold by delta
+;;   rule: C-NATLIT, R-NATOP (through nat-step)
+;;   uses: has-fvar?, delta-info, nat-step
+;; [PERF] (ADR-028) nat-step puts the arguments of side in whnf to find
+;; literals.  On an open term that whnf can be long and find none: iota
+;; expands a large literal one Nat.succ at a time (2^16 .. 2^64 in
+;; Init.Data.Range.Polymorphic.SInt).  While the other side can unfold,
+;; delta first; folding an open side stays the fallback (ADR-022).  The
+;; choice affects only cost and completeness: nat-step applies only rules.
+(define (nat-step-now s side other)
+  (if (or (not (has-fvar? side))
+          (match (delta-info s other) ((None) (True)) ((Some c) (False))))
+      (nat-step s side)
+      (None)))
 
 ;; CONTRACT  delta-step
 ;;   pre:  as lazy-delta; nat-step applies to neither side

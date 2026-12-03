@@ -385,7 +385,7 @@ Nat.op a b  ~>  natLit (op(m, n))      (Bool.true or Bool.false for beq, ble)
 
 [LEAN] **The operations** of Lean v4.36.0, from the official checker (doc/research/literals-v4.36.md): `Nat.add`, `Nat.sub` (truncated at 0), `Nat.mul`, `Nat.div` (`x / 0 = 0`), `Nat.mod` (`x % 0 = x`), `Nat.gcd`, `Nat.beq`, `Nat.ble`, `Nat.land`, `Nat.lor`, `Nat.xor`, `Nat.shiftLeft`, `Nat.shiftRight`, `Nat.pow`, plus the succ folding of C-NATLIT. `Nat.log2`, `Nat.pred` and every other constant are not accelerated; they unfold by delta (arena `bugs/nat-log2-not-native-bad`).
 
-**Where.** `whnf` tries R-NATOP and the succ folding after whnf-core and before delta (`nat-step` in `kernel/literal.kc`). Lazy delta (§6.1 step 3) tries them on both sides before each unfolding step, as the reference kernel does [SRC-K] (`nat-reduce` in `literal.lisp`).
+**Where.** `whnf` tries R-NATOP and the succ folding after whnf-core and before delta (`nat-step` in `kernel/literal.kc`). Lazy delta (§6.1 step 3) tries them on both sides before each unfolding step, as the reference kernel does [SRC-K] (`nat-reduce` in `literal.lisp`). [PERF] In lazy delta a side with a free variable is tried only when the other side cannot unfold by delta (`%nat-fold-now-p` in `defeq.lisp`, `nat-step-now` in `kernel/defeq.kc`; ARCHITECTURE.md ADR-028). The reference kernel tries no open side there, except under `eagerReduce`. The order changes only cost and completeness.
 
 **Modes** (CLI `--nat-extension`, kernel variable `*nat-extension*`; it is constant during a run):
 

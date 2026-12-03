@@ -351,6 +351,8 @@ leanchecker: `Init` 118 s, 572 MB. Our `Init` CPU time is about 9.5 times leanch
 
 The 5 resource declines of `Init` (mode `assume`) are `Int16/32/64.instRxcHasSize_eq` and `Int32/64.instRxiHasSize_eq` (`Init.Data.Range.Polymorphic.SInt`): depth limit or fuel while they compute with signed 16-, 32- and 64-bit bounds. In mode `validated`, more declarations decline: `Nat.div`, `Nat.mod`, `Nat.land`, `Nat.shiftRight` and `Nat.gcd` are not validated (NATOP-VALID), so they unfold on numerals up to 2^64 (for example `ByteArray.utf8DecodeChar?` proofs, `UInt*`/`Int*` lemmas).
 
+Update 2026-12-03 (ADR-028): the 5 SInt declines were lazy delta folding open terms. `nat-reduce` put the arguments of `Nat.sub` in whnf on terms with a free variable (`hi`, `lo`); iota then expanded 65536, 2^32 or 2^64 one `Nat.succ` at a time, while the two sides differed only in `16` against `Nat.succ 15`. Lazy delta now folds an open side only when the other side cannot unfold. Full `Init`, mode `validated`: 58,547 ACCEPTED, 0 REJECTED, 0 UNKNOWN, 127 s.
+
 Transparency on real input (verdict lines compared; resource messages ignored): `Init.Prelude`, `Init.Core` and `Init.Data.Nat.Gcd` give identical verdicts with `--no-infer-cache --no-whnf-cache --no-hints` and without them.
 
 ### Arena
