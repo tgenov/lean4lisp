@@ -5,13 +5,14 @@
 ;;;; two reference interpreters.
 ;;;;
 ;;;; It uses the front end of kc/ref/interp.lisp (reader, desugaring, static
-;;;; check) and the same value representation, so the same printer and the
-;;;; same EQUAL serve both Lisp paths.  It translates each checked core node
-;;;; compositionally, one rule per form ([[e]] is the translation of e):
+;;;; check) and, outside a run, the same value representation, so the same
+;;;; printer serves both Lisp paths (inside a run: kc/strategy.lisp).  It
+;;;; translates each checked core node compositionally, one rule per form
+;;;; ([[e]] is the translation of e):
 ;;;;
 ;;;;   [[n]]                    = n
 ;;;;   [[x]]                    = x                (a CL lexical variable)
-;;;;   [[(C e1..ek)]]           = (hc (vector 'C [[e1]] .. [[ek]])), or the quoted
+;;;;   [[(C e1..ek)]]           = (cnode 'C [[e1]] .. [[ek]]), or the quoted
 ;;;;                              canonical value if every ei is constant
 ;;;;   [[(g e1..ek)]]           = (G [[e1]] .. [[ek]])   G = the global function of g;
 ;;;;                              G starts with (TICK): the GLOBAL fuel step
@@ -34,28 +35,39 @@
 ;;;; as the reference interpreter.  Fuel: TICK counts GLOBAL and CALL steps
 ;;;; exactly as C-9 says, so OutOfFuel results are comparable.
 ;;;; Compilation policy: (safety 1) at least, never (safety 0).
-;;;; Strategies (ADR-016): the same as kc/ref/interp.lisp part (g), with its
-;;;; functions HC, HC-VALUE and MEMO-FIND.  A define-memo function g becomes
-;;;;   (G xs) = (TICK), then on a hit the stored value, else [[body]], stored.
+;;;; Strategies (ADR-016, ADR-030): kc/strategy.lisp, with the same observable
+;;;; behaviour as kc/ref/interp.lisp part (g).  Inside a run a constructed
+;;;; value is the internal node of kc/strategy.lisp, so [[(C e1..ek)]] is
+;;;; (cnode 'C [[e1]] .. [[ek]]); the run boundary imports the arguments and
+;;;; exports the result.  A define-memo function g (memo table I) becomes
+;;;;   (G xs) = (TICK), then, if no argument has a closure, on a hit the
+;;;;   stored value, else [[body]], stored (MEMO-FORM).
 
 (in-package #:lean4lisp.kc)
 
 (export '(kc-compile-program kc-compiled-run kc-compiled-run-text kc-call-with-large-stack))
 
 (defstruct (cfn (:include closure)) fn)
-(defstruct (cprog (:constructor make-cprog (table fns))) table fns)
+(defstruct (cprog (:constructor make-cprog (table fns mstate))) table fns mstate)
 
 (defvar *fuel* 0)
-(defvar +true+ (hc (tag "True")))
-(defvar +false+ (hc (tag "False")))
+(defvar +true+ (internal-constant (tag "True")))
+(defvar +false+ (internal-constant (tag "False")))
+(defvar +type-error+ (internal-constant (tag "TypeError")))
+(defvar +match-failure+ (internal-constant (tag "MatchFailure")))
+(defvar +out-of-fuel+ (internal-constant (tag "OutOfFuel")))
+(defvar +nil+ (internal-constant (tag "Nil")))
+(defvar +cons+ (kc-sym "Cons"))
 
 (defun kc-abort (tg payload) (throw 'kc-abort (list :abort tg payload)))
-(defun tick () (if (<= *fuel* 0) (throw 'kc-abort (out-of-fuel)) (decf *fuel*)))
-(defun type-abort (&rest vals) (kc-abort (tag "TypeError") (kc-list vals)))
+(declaim (inline tick))
+(defun tick () (if (<= *fuel* 0) (throw 'kc-abort (list :abort +out-of-fuel+ 0)) (decf *fuel*)))
+(defun type-abort (&rest vals)
+  (kc-abort +type-error+ (reduce (lambda (x acc) (cnode +cons+ x acc)) vals :from-end t :initial-value +nil+)))
 (defun kc-call (f args)
   (if (and (cfn-p f) (= (length (closure-params f)) (length args)))
       (apply (cfn-fn f) args)
-      (kc-abort (tag "TypeError") f)))
+      (kc-abort +type-error+ f)))
 
 (defun p+ (a b) (if (and (integerp a) (integerp b)) (+ a b) (type-abort a b)))
 (defun p- (a b) (if (and (integerp a) (integerp b)) (- a b) (type-abort a b)))
@@ -66,7 +78,7 @@
 (defun pmod (a b) (if (and (integerp a) (integerp b) (/= b 0)) (mod a b) (type-abort a b)))
 (defun pint? (a) (if (integerp a) +true+ +false+))
 (defun pequal (a b)
-  (if (or (has-closure a) (has-closure b)) (type-abort a b) (if (kc-equal a b) +true+ +false+)))
+  (if (or (has-closure-p a) (has-closure-p b)) (type-abort a b) (if (cequal a b) +true+ +false+)))
 
 (defparameter *native-prims*
   '(("+" . p+) ("-" . p-) ("*" . p*) ("<" . p<) ("=" . p=) ("div" . pdiv) ("mod" . pmod)
@@ -88,8 +100,8 @@
         (:int (second node))
         (:var (second node))
         (:con (if (constant-node-p node)       ; a constant value: KC values have no identity
-                  `',(hc-value (constant-node-value node))
-                  `(hc (vector ',(second node) ,@(mapcar #'tr args)))))
+                  `',(internal-constant (constant-node-value node))
+                  `(cnode ',(second node) ,@(mapcar #'tr args))))
         (:global `(,(cdr (assoc (second node) fnames)) ,@(mapcar #'tr args)))
         (:prim `(,(cdr (assoc (symbol-name (second node)) *native-prims* :test #'string=))
                  ,@(mapcar #'tr args)))
@@ -112,7 +124,7 @@
                                         (declare (ignorable ,@(second c)))
                                         ,(tr (third c))))))
                               (cddr node))
-                    (t (kc-abort (tag "MatchFailure") ,v))))))))))
+                    (t (kc-abort +match-failure+ ,v))))))))))
 
 (defun kc-compile-program (pathnames)
   "Load and check PATHNAMES with the reference front end, then compile every
@@ -127,7 +139,10 @@ call through G; SBCL still compiles a call in tail position as a tail call."
   (let* ((table (kc-load-program pathnames)) (globals '()) (fnames '()))
     (maphash (lambda (g info) (when (eq (car info) :global) (push (cons g info) globals))) table)
     (dolist (g globals) (push (cons (car g) (make-symbol (symbol-name (car g)))) fnames))
-    (let ((fns (make-hash-table :test 'equal)))
+    (let* ((fns (make-hash-table :test 'equal))
+           (nmemo (count-if #'fifth globals))
+           (ms (make-mstate (coerce (loop repeat nmemo collect (make-otab)) 'simple-vector)))
+           (i -1))
       (sb-ext:restrict-compiler-policy 'safety 1)
       (loop for (g nil params body memo) in globals
             for fname = (cdr (assoc g fnames))
@@ -137,27 +152,35 @@ call through G; SBCL still compiles a call in tail position as a tail call."
                                    (ignorable ,@params))
                           (tick)
                           ,(if memo
-                               `(multiple-value-bind (hit h) (memo-find ',g (list ,@params))
-                                  (if hit
-                                      (cddr hit)
-                                      (let ((v ,(translate body fnames)))
-                                        (when h (memo-store ',g (list ,@params) h v))
-                                        v)))
+                               (memo-form ms (incf i) params (translate body fnames))
                                (translate body fnames)))
             do (setf (fdefinition fname)
                      ;; Style warnings: G calls globals not defined yet.
                      (handler-bind ((style-warning #'muffle-warning)) (compile nil form)))
                (setf (gethash (symbol-name g) fns) (fdefinition fname)))
-      (make-cprog table fns))))
+      (make-cprog table fns ms))))
+
+(defun memo-form (ms i params body)
+  "The body of define-memo function number I (C-13, kc/strategy.lisp)."
+  (let ((key (if (= (length params) 1) (first params) `(list ,@params))))
+    `(flet ((body () ,body))
+       (if (or ,@(mapcar (lambda (x) `(has-closure-p ,x)) params))
+           (body)
+           (let* ((key ,key) (h (memo-key-hash key)))
+             (multiple-value-bind (v hit slots empty) (memo-get ',ms ,i key h)
+               (if hit v (memo-put ',ms ,i key h (body) slots empty))))))))
 
 (defun kc-compiled-run (cprog name args &key (fuel *default-fuel*))
-  "Call global function NAME on ARGS.  Same result format as KC-RUN."
+  "Call global function NAME on ARGS.  Same result format as KC-RUN; second
+value: the fuel used.  The arguments are imported and the result is
+exported (kc/strategy.lisp)."
   (let ((def (entry (cprog-table cprog) (find-symbol name *src*))))
     (unless (and (eq (car def) :global) (= (length (second def)) (length args)))
       (fail "bad entry call ~A/~D" name (length args)))
-    (memo-clear)
-    (let ((*fuel* fuel) (args (mapcar #'hc-value args)))
-      (catch 'kc-abort (list :value (apply (gethash name (cprog-fns cprog)) args))))))
+    (mstate-clear (cprog-mstate cprog))
+    (let* ((*fuel* fuel) (args (import-values args))
+           (r (catch 'kc-abort (list :value (apply (gethash name (cprog-fns cprog)) args)))))
+      (values (export-result r) (- fuel *fuel*)))))
 
 (defun kc-compiled-run-text (pathnames name args-text &key (fuel *default-fuel*) json)
   (kc-run-text pathnames name args-text :fuel fuel :load #'kc-compile-program

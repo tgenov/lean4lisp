@@ -89,7 +89,7 @@ There is no third-party Lisp library. Nix (if used) and CI pin the build environ
 
 Certification also compares the axioms and the extension IDs of each declaration, as sets. So the lists that the output prints under CERTIFIED are those of the reference run too, whichever reader the engine run used.
 
-For a CERTIFIED result, you trust these items. You do **not** trust the CL kernel in `src/kernel/`, the KC compiler `kc/compile.lisp`, or SBCL's optimiser for the meaning of ACCEPTED:
+For a CERTIFIED result, you trust these items. You do **not** trust the CL kernel in `src/kernel/`, the KC compiler `kc/compile.lisp` (with `kc/strategy.lisp`), or SBCL's optimiser for the meaning of ACCEPTED:
 
 | # | Item | Size (`make tcb-size`) |
 |---|---|---|

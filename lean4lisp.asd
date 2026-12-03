@@ -6,7 +6,8 @@
 ;;;;                        export readers, KC bridge, verdicts, CLI).  It loads
 ;;;;                        lean4lisp/kc, so the CLI can run the KC kernel.
 ;;;;   lean4lisp/kc      -- KC: reference interpreter (kc/ref/interp.lisp) and
-;;;;                        the accelerated compiler (kc/compile.lisp, not trusted).
+;;;;                        the accelerated compiler (kc/compile.lisp and
+;;;;                        kc/strategy.lisp, not trusted).
 ;;;;   lean4lisp/test    -- test suite (not trusted; it is the feedback loop).
 ;;;;
 ;;;; No third-party dependencies.  See SOUNDNESS.md, "Trusted computing base".
@@ -68,6 +69,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
   :serial t
   :pathname "kc/"
   :components ((:file "ref/interp")
+               (:file "strategy")
                (:file "compile")))
 
 (defsystem "lean4lisp/test"

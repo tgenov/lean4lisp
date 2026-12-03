@@ -64,6 +64,100 @@
       (check (string= ref (if (= fuel 11) "(value 0)" "(abort (OutOfFuel) 0)"))))))
 
 ;;; ------------------------------------------------------------------
+;;; S-1 and S-2 of the compiled path (kc/strategy.lisp, ADR-030).
+
+(deftest kc-compiled-memo-agrees ()
+  ;; C-13: the compiled path has its own hash-consing and memo tables, with
+  ;; the observable behaviour of interp.lisp part (g).  For random calls of
+  ;; kc/test/programs/memo.kc, small memo bounds (the memo is emptied many
+  ;; times in a run; fib then makes exponentially many calls, so its
+  ;; argument is small) and tiny hash-consing bounds on both paths (equal
+  ;; arguments are then often not EQ), the fuel F that the compiled run
+  ;; reports is exact on both paths: the result at F is the same, and at
+  ;; F-1 both paths give OutOfFuel.
+  (let* ((files (list (kc-path "kc/test/programs/memo.kc")))
+         (ref (lean4lisp.kc:kc-load-program files))
+         (comp (lean4lisp.kc:kc-compile-program files))
+         (oof "(abort (OutOfFuel) 0)"))
+    (flet ((show (r) (lean4lisp.kc:kc-result-string r)))
+      (for-all (g :cases 60)
+        (let* ((call (rand-elt g '(("fib" 15) ("sizes" 5) ("closures" 6) ("closure-pairs" 6)
+                                   ("closure-twice" 6) ("twice" 9) ("second-differs" 9)
+                                   ("zeros" nil) ("lists" 12))))
+               (args (and (second call) (list (rand-below g (1+ (second call))))))
+               (lean4lisp.kc::*memo-limit* (rand-elt g '(1 2 3 5 8 40 2000000)))
+               (lean4lisp.kc::*node-limit* (rand-elt g '(1 4 4000000)))
+               (lean4lisp.kc::*info-limit* (rand-elt g '(10 2000000))))
+          (multiple-value-bind (r fuel) (lean4lisp.kc:kc-compiled-run comp (first call) args :fuel 100000000)
+            (let ((want (show r)) (where (format nil "~A ~A memo bound ~D node bound ~D info bound ~D"
+                                                 (first call) args lean4lisp.kc::*memo-limit*
+                                                 lean4lisp.kc::*node-limit* lean4lisp.kc::*info-limit*)))
+              (check (string= (show (lean4lisp.kc:kc-run ref (first call) args :fuel fuel)) want)
+                     "~A: reference at fuel ~D" where fuel)
+              (check (string= (show (lean4lisp.kc:kc-compiled-run comp (first call) args :fuel fuel)) want)
+                     "~A: compiled at fuel ~D" where fuel)
+              (check (string= (show (lean4lisp.kc:kc-run ref (first call) args :fuel (1- fuel))) oof)
+                     "~A: reference at fuel ~D" where (1- fuel))
+              (check (string= (show (lean4lisp.kc:kc-compiled-run comp (first call) args :fuel (1- fuel))) oof)
+                     "~A: compiled at fuel ~D" where (1- fuel)))))))))
+
+(deftest kc-compiled-memo-store-after-clear ()
+  ;; kc/strategy.lisp: a miss keeps the probe position for the store of the
+  ;; same key; if the tables were emptied in between (the body filled the
+  ;; memo to its bound), the store must probe again.  Keys 5 and 69 collide
+  ;; in a table of 64 slots (the hash of a fixnum key is the fixnum).
+  (let ((ms (lean4lisp.kc::make-mstate (vector (lean4lisp.kc::make-otab)))))
+    (flet ((mget (k) (lean4lisp.kc::memo-get ms 0 k (lean4lisp.kc::memo-key-hash k)))
+           (mput (k v slots empty) (lean4lisp.kc::memo-put ms 0 k (lean4lisp.kc::memo-key-hash k) v slots empty)))
+      (multiple-value-bind (v hit slots empty) (mget 5)
+        (declare (ignore v hit))
+        (mput 5 :five slots empty))
+      (multiple-value-bind (v hit slots empty) (mget 69)
+        (declare (ignore v))
+        (check (not hit))
+        (lean4lisp.kc::mstate-clear ms)
+        (mput 69 :sixty-nine slots empty))
+      (check (equal (multiple-value-list (mget 69)) '(:sixty-nine t)) "a key stored after a clear is found")
+      (check (not (nth-value 1 (mget 5))) "the clear removed the other key"))))
+
+(deftest kc-compiled-does-not-redefine-reference ()
+  ;; kc/strategy.lisp and kc/compile.lisp are in the package of
+  ;; kc/ref/interp.lisp.  A definition there with the name of one in
+  ;; interp.lisp would silently replace the trusted one in the image (a
+  ;; draft of ADR-030 redefined MIX, the hash function of part (g)).
+  (flet ((names (rel)
+           (let ((out '()))
+             (dolist (l (file-lines (asdf:system-relative-pathname "lean4lisp" rel)) out)
+               (dolist (d '("(defun " "(defmacro " "(defvar " "(defparameter " "(defstruct ("))
+                 (when (eql 0 (search d l))
+                   (push (subseq l (length d) (position-if (lambda (c) (find c " ()")) l :start (length d)))
+                         out)))))))
+    (let ((ref (names "kc/ref/interp.lisp")))
+      (check (member "mix" ref :test #'string-equal))
+      (dolist (f '("kc/strategy.lisp" "kc/compile.lisp"))
+        (dolist (n (names f))
+          (check (not (member n ref :test #'string-equal)) "~A redefines ~A of interp.lisp" f n))))))
+
+(deftest kc-compiled-values-cross-the-boundary ()
+  ;; ADR-030: inside a compiled run a node carries two more slots; the run
+  ;; boundary converts.  A result has the layout of interp.lisp, keeps its
+  ;; sharing, and the same result given back is found again (import map),
+  ;; also inside a new node, as the driver does with the KC environment.
+  (let* ((comp (lean4lisp.kc:kc-compile-program (list (kc-path "kc/test/programs/memo.kc"))))
+         (r (lean4lisp.kc:kc-compiled-run comp "full" (list 3)))
+         (tree (second r)))
+    (check (eq (first r) :value))
+    (check (string= (with-output-to-string (s) (lean4lisp.kc:kc-print-value tree s))
+                    "(Node (Node (Node (Leaf) (Leaf)) (Node (Leaf) (Leaf))) (Node (Node (Leaf) (Leaf)) (Node (Leaf) (Leaf))))"))
+    (check (= (length tree) 3))
+    (check (eq (svref tree 1) (svref tree 2)) "sharing is kept")
+    (let ((wrapped (kc-con "Node" tree (kc-con "Leaf"))))
+      (multiple-value-bind (r2 fuel) (lean4lisp.kc:kc-compiled-run comp "size" (list wrapped))
+        (check (equal (second r2) 17))
+        (check (= fuel 9) "size of a shared tree: ~D steps" fuel)
+        (check (eq (second (lean4lisp.kc:kc-compiled-run comp "size" (list tree))) 15))))))
+
+;;; ------------------------------------------------------------------
 ;;; Level port: CL level structs -> KC values (calculus.md §6 names).
 
 (defun kc-con (name &rest fields) (coerce (cons (lean4lisp.kc:kc-sym name) fields) 'simple-vector))
