@@ -31,25 +31,26 @@ make fetch-arena          # or: scripts/fetch-arena.sh
 
 | Item | Value |
 |---|---|
-| Tarball | `https://arena.lean-lang.org/lean-arena-tests.tar.gz`, 8 788 623 bytes |
-| Tarball sha256 | `ec9c09b3042d40723b416b11414edb78e1a1813e71dd0b8920a867afe17d34b8` |
-| Metadata | `https://arena.lean-lang.org/results.json`, 10 130 867 bytes |
-| Metadata sha256 | `a9b6a7ce9e30bb8a2099b4d6a11422056d6fd4ba3dd4a3f28b42507c035f64f2` |
-| Upstream build | 2026-11-30 20:12 UTC, arena revision `e38a7d3f`, workflow run 46499567223 |
+| Tarball | `https://arena.lean-lang.org/lean-arena-tests.tar.gz`, 8 788 564 bytes |
+| Metadata | `https://arena.lean-lang.org/results.json`, 10 130 317 bytes |
+| Pin | corpus digest `5a6c139b6b44774a6a4ae7f23840a6aa70c82f840fc79bfecfef5bb260b2704e` (238 test files) |
+| Upstream builds with this content | 2026-11-30 20:12 UTC, arena revision `e38a7d3f`, run 46499567223 (tarball sha256 `ec9c09b3…`, `results.json` sha256 `a9b6a7ce…`); 2026-12-03 12:33 UTC, revision `215fcdc4`, run 47097305903 (tarball sha256 `c96cc6f2…`, `results.json` sha256 `c790a5a9…`) |
 | Destination | `corpus/arena/` (gitignored). Do not commit it. |
 
 The script:
 
 1. downloads both files into a new temporary directory;
-2. stops if a sha256 is not equal to the pinned value;
-3. stops if a tar member is not a regular file or a directory, or if its name is not a safe path under `good/` or `bad/`;
-4. extracts into an empty `corpus/arena/`;
+2. stops if a tar member is not a regular file or a directory, or if its name is not a safe path under `good/` or `bad/`;
+3. extracts into the temporary directory;
+4. stops if the corpus digest is not equal to the pinned value;
 5. checks the sha256 and the expected outcome of each test file against `results.json`;
-6. writes `corpus/arena/SHA256` and prints it.
+6. only then replaces `corpus/arena/`, writes `corpus/arena/SHA256` (the sha256 of the two downloads) and prints it.
 
-On a second run, it only verifies `corpus/arena/SHA256`. Use `FORCE=1` to download again.
+On a second run, it verifies `corpus/arena/SHA256` and the corpus digest. Use `FORCE=1` to download again.
 
-CAUTION: the live URLs are not stable. The arena rebuilds them on each push. When upstream changes, the sha256 check fails. Then examine the new files and update the pins in `scripts/fetch-arena.sh`. The closed round `https://arena.lean-lang.org/round/2026-09/lean-arena-tests.tar.gz` (also GitHub release `round-2026-09`) does not change, but it is an older and smaller set (219 tests in that round; tarball 3.3 MB). To use it, set `ARENA_TARBALL_URL`, `ARENA_TARBALL_SHA256`, `ARENA_RESULTS_URL` and `ARENA_RESULTS_SHA256`.
+The pin is on the content, not on the bytes of the download. The corpus digest is the sha256 of the lines `<sha256>  <path>`, one for each file under `good/` and `bad/`, sorted by path; in the corpus directory, `find good bad -type f | LC_ALL=C sort | xargs sha256sum | sha256sum` gives it. The directory is the expected outcome, so the digest also pins the expected verdicts.
+
+CAUTION: the live URLs are not stable. The arena rebuilds them on each push, and their bytes change also when no test changes. On 2026-12-03 the tarball sha256 changed (`ec9c09b3…` to `c96cc6f2…`), but the 238 test files were identical byte for byte; only the tar mtimes changed. `results.json` changed in commit URLs, four checker versions (`gruszka`, `pestka`, `pestka-wasm`, `rpylean`) and two `rpylean` results; its 278 tests (names, outcomes, sha256, timeouts) did not change, and neither did the `official` results. When the digest check fails, the tests changed: compare the new tests with the pinned corpus (added, removed, changed, expected verdicts), run the Arena on them, then update the pin in `scripts/fetch-arena.sh`. Upstream has no immutable URL for the live set. Its only release is the closed round `https://arena.lean-lang.org/round/2026-09/lean-arena-tests.tar.gz` (GitHub release `round-2026-09`), an older and smaller set (219 tests in that round; tarball 3.3 MB). The site is built by a workflow (no `gh-pages` history), and the workflow artifacts (`test-tarball`) need a login and expire. To use the round, set `ARENA_TARBALL_URL`, `ARENA_RESULTS_URL` and `ARENA_CORPUS_DIGEST`; `ARENA_TARBALL_SHA256` and `ARENA_RESULTS_SHA256` add optional byte pins.
 
 The downloaded files are untrusted data. The scripts only read them, with `python3 -I`. They never execute them.
 

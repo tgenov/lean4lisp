@@ -128,7 +128,7 @@ Arena (60 s timeout, loaded machine; KC before and after ran side by side with `
 
 The last two rows, and the default column of `proj-applied-struct`, are load noise (the CL kernel did not change). The three projection tests are the known trade-off of ADR-019 (KC note, accepted by the user). The CL kernel with hints takes 6.9 s, 11.7 s and 50.6 s (UNKNOWN) on them, against 0.06 s with `--no-hints`. KC is slower, so it times out. Cause: the projection function is an abbreviation, so it unfolds to a projection whose structure R-PROJ puts in whnf with delta.
 
-`make fetch-arena` fails: the upstream tarball changed (sha256 c96cc6f26cba0190e2375228a672fb7babf6c3f73a133282f739494ba3413c35; pinned ec9c09b3042d40723b416b11414edb78e1a1813e71dd0b8920a867afe17d34b8). The pinned copy (sha256 checked) was taken from the `lean4lisp-natop` checkout into `corpus/arena`. The pin in `scripts/fetch-arena.sh` needs a review of the new tarball.
+`make fetch-arena` failed here because the upstream tarball bytes changed; fixed in Cleanups below (the tests did not change).
 
 ## WP-KC-MEMO: branch `wp-kc-memo` (2026-12-03, not committed)
 
@@ -169,6 +169,11 @@ Arena (pinned corpus copied from the wp-kc-hints worktree, 238 tests, `-j 3`, 60
 - `make kc-reader-diff`: 238 files, 226 also on the reference interpreter, 0 differences.
 
 Feedback loop (final tree): `make test` 94,339 checks, 0 failures (84 s); `make kc-diff` 636 cases, 0 failures (20 new: `memo.kc`); `make traceability` no diff; `make tcb-size` unchanged (trusted CL 4,472; `kernel/*.kc` 3,473; certified path 4,396); mutants `kc-strategy-*` (9) and `kc-lazy-const-*` (2) killed; the full mutant run was not started here. Not run: `kc-kernel-bench`.
+
+## Cleanups: branch `wp-cleanup` (2026-12-03, not committed)
+
+- `make fetch-arena`: the arena rebuilt the live tarball (arena revision 215fcdc4, 2026-12-03) with the same 238 test files byte for byte; only tar mtimes, commit URLs in `results.json`, four checker versions and two `rpylean` results changed. No test was added, removed or changed, and no expected outcome changed (all 278 tests in `results.json`). Upstream has no immutable URL for the live set (only the release `round-2026-09`; the site is built by a workflow, and workflow artifacts expire). `scripts/fetch-arena.sh` now pins a corpus digest (sha256 of the sorted `<sha256>  <path>` lines of `good/` and `bad/`, so the expected verdicts are in it), checks it in a temporary directory before it replaces `corpus/arena/`, and also checks it on a re-run. Byte pins are optional (`ARENA_TARBALL_SHA256`, `ARENA_RESULTS_SHA256`). The Arena baselines stay valid: the corpus is the same.
+- `infer-cache-not-reset-on-stage` was in EQUIVALENT but is killed deterministically (about 90 s alone, seeds 1 and 7, not a timeout) by `nested-prop-block-eliminates-into-prop` and `kc-kernel-m3-corpus-agrees`: the nested translation stages the original block in `ext3`, a sibling of the translated block's `ext2`, so the ENV-2 argument ("the environment only grows") does not hold without the reset. Moved to MUTANTS; SOUNDNESS.md R-CACHE-2 names it. The old justification ("a type derived in E stays valid in every extension of E") missed the sibling extension; when the mutant became killable was not determined.
 
 ## Then (roadmap)
 

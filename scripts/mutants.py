@@ -105,6 +105,15 @@ MUTANTS = [
     # --- Inference cache (ADR-018, SOUNDNESS.md R-CACHE-2) ---
     ("infer-cache-ignores-level-params", "src/kernel/infer.lisp",
      "(if (and cache (eq (car cache) *level-params*))", "(if cache"),
+    # Not equivalent (it was listed as one; a full run reported it killed):
+    # the nested translation stages the original block in ext3, a sibling
+    # of the translated block's ext2, not an extension of it.  A table kept
+    # across the stage returns types derived in ext2 (a field of type
+    # N.aux_1 instead of And N N) for the same EQ terms in ext3.  Killed
+    # deterministically by nested-prop-block-eliminates-into-prop and
+    # kc-kernel-m3-corpus-agrees.
+    ("infer-cache-not-reset-on-stage", "src/kernel/inductive.lisp",
+     "        *infer-cache* (and *infer-cache* (cons *level-params* (make-hash-table :test 'eq)))\n", "        *infer-cache* *infer-cache*\n"),
     # --- Reduction cache and structural hash (ADR-020, R-CACHE-3, E-2) ---
     ("whnf-cache-wrong-entry", "src/kernel/reduce.lisp",
      "(multiple-value-bind (,val ,hit) (gethash ,e ,table)",
@@ -1011,9 +1020,6 @@ EQUIVALENT = [
     ("whnf-cache-ignores-level-params", "src/kernel/reduce.lisp",
      "(if (and ,cache (eq (first ,cache) *level-params*))", "(if ,cache",
      "a reduct does not depend on the universe parameters Δ: reduction never checks level scope; the owner test is defence in depth"),
-    ("infer-cache-not-reset-on-stage", "src/kernel/inductive.lisp",
-     "        *infer-cache* (and *infer-cache* (cons *level-params* (make-hash-table :test 'eq)))\n", "        *infer-cache* *infer-cache*\n",
-     "the infer cache stores only normal returns, and a type derived in E stays valid in every extension of E (ENV-2); the reset is defence in depth"),
     ("kc-ind-mutual-params-not-compared", "kernel/inductive.kc",
      "(if (defeq s d r)", "(if (True)",
      "the self-check of the generated recursor applies I_j to the parameters of the first type and rejects the same inputs"),
