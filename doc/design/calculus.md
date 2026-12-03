@@ -316,7 +316,7 @@ Every other character outside strings and comments (for example `.`, `'`, `` ` `
 
 **C-13 define-memo.** `define-memo` has exactly the meaning of `define` (§4). All three paths implement the strategies of ADR-016 in the same way, so that their fuel use is the same:
 - S-1 hash-consing: a constructed value gets a canonical node when it is built (best effort; `equal` still compares structurally, but it skips a pair of identical nodes, and the closure scan of C-8 reads a flag stored per node);
-- S-2 memoisation: a call of a `define-memo` function whose arguments contain no closure looks up the complete argument tuple, compared with `equal`, in a table that lives for one run and is emptied when it holds 500 000 entries (a memory bound). A hit consumes the one fuel unit of the GLOBAL step and skips the body. A miss evaluates the body and stores its value; an abort is never stored.
+- S-2 memoisation: a call of a `define-memo` function whose arguments contain no closure looks up the complete argument tuple, compared with `equal`, in a table that lives for one run and is emptied when it holds 2 000 000 entries (a memory bound; 500 000 before ADR-029). A hit consumes the one fuel unit of the GLOBAL step and skips the body. A miss evaluates the body and stores its value; an abort is never stored.
 
 So fuel counts the GLOBAL and CALL steps that the memo table did not skip. A value result is the same as without the strategies (§4, "fuel only changes a result into OutOfFuel").
 

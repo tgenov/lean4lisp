@@ -440,6 +440,26 @@ each (:sources list-of-strings) or (:items list-of-items), in order."
         (diff-decls src (append prelude (decls src)) stats :engines '(:kc :kc-ref) :mode mode)))
     (check (plusp (ds-compared stats)))))
 
+(deftest kc-kernel-lazy-delta-same-constant-equivalent-levels ()
+  ;; ADR-017 in KC (WP-KC-INIT).  Two occurrences of one definition, with
+  ;; no arguments and with levels that are equivalent but not syntactically
+  ;; equal (idT.{max v v} against idT.{v}).  Without the C-CONST branch of
+  ;; delta-step, app-congruence? called defeq on the same pair again: an
+  ;; unbounded recursion (host stack exhaustion, or OutOfFuel with small
+  ;; frames).  Full Init: Std.IterM.toArray.go (InvImage),
+  ;; Nat.gcd._unary.eq_def (PSigma.casesOn).  t2: inequivalent levels are
+  ;; still unequal (the branch checks the levels).
+  (let ((src "(def idT (u) (Sort (succ u)) (Sort u))
+              (def t1 (v) (pi ((y (const idT v))) (const idT (max v v)))
+                (fun ((y (const idT v))) y))
+              (def t2 (v) (pi ((y (const idT v))) (const idT (succ v)))
+                (fun ((y (const idT v))) y))"))
+    (destructuring-bind (cl &rest others)
+        (run-engines (decls src) :engines '(:kc :kc-ref) :fuel 20000)
+      (dolist (vs (cons cl (mapcar #'cdr others)))
+        (check (equal (mapcar #'verdict-status vs) '(:accepted :accepted :rejected))
+               "~S" (mapcar (lambda (v) (list (verdict-status v) (verdict-message v))) vs))))))
+
 (deftest kc-kernel-lazy-delta-open-natop-order ()
   ;; ADR-028 [PERF], both kernels.  In lazy delta, R-NATOP on a side with a
   ;; free variable waits while the other side can unfold.

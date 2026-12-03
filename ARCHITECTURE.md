@@ -390,6 +390,7 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Consequences:**
   - `Init.Data.Nat.Gcd` is ACCEPTED (7630 declarations). The depth limit now bounds the nesting of terms and of sub-derivations, not the length of a reduction chain.
   - Test: `defeq-same-constant-equivalent-levels` (fails at the depth limit without the C-CONST branch). Mutant: `lazy-const-ignores-levels`.
+  - KC (added 2026-12-03, WP-KC-INIT; the port had missed it): `delta-step` in `kernel/defeq.kc` tries C-CONST (`same-const-equiv?`) before the congruence branch. Without it, compiled KC recursed without end on full Init (`Std.IterM.toArray.go`: `InvImage`; `Nat.gcd._unary.eq_def`: `PSigma.casesOn`) and exhausted the host control stack. Test: `kc-kernel-lazy-delta-same-constant-equivalent-levels` (CL, KC compiled, KC reference). Mutants: `kc-lazy-const-ignores-levels`, `kc-lazy-const-branch-missing`.
 
 ### ADR-018 Inference cache, lazy memo tables, one constant scan, GC tuning, incremental output
 
@@ -556,9 +557,20 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
 - **Consequences:**
   - Full `Init`, mode `validated`: 58,547 ACCEPTED, 0 REJECTED, 0 UNKNOWN (before: 58,526 / 0 / 21), 127 s (before 208 s).
   - `Init.Data.Char.Ordinal` (the ADR-022 regression) stays ACCEPTED in modes `validated` and `assume`.
-  - The two kernels keep the same strategy. `--engine kc` cannot yet reach the SInt declarations: it ends on `Nat.gcd._unary.eq_def` with a control-stack exhaustion, before and after this change.
+  - The two kernels keep the same strategy. `--engine kc` could not reach the SInt declarations then: it ended in a control-stack exhaustion (the missing C-CONST branch of ADR-017 in KC, fixed by WP-KC-INIT).
   - Test: `kc-kernel-lazy-delta-open-natop-order` (both kernels, fuel 200 000: the SInt shape, a closed fold, and the ADR-022 shape where the other side is a literal). Mutants: `lazy-delta-folds-open-terms-early`, `lazy-delta-never-folds-open-terms` and their `kc-` versions.
 - **Alternative not taken:** Lean's guard plus an eager mode for `eagerReduce _ _` arguments in T-APP. It is closer to the reference kernel but special-cases a constant name in a typing rule, and KC would need the mode in its scope (and its memo keys, `kernel/encoding.md`). The rule above gives the same results on Init without it.
+
+### ADR-029 S-2 memo bound of 2 000 000 entries (KC, WP-KC-INIT)
+
+- **Status:** Accepted (2026-12-03, approved by the user).
+- **Context:** On full `Init`, after the C-CONST fix (ADR-017 in KC), `--engine kc` gave OutOfFuel (10^9 KC steps, about 8 min) on `ByteArray.utf8DecodeChar?_utf8EncodeChar_append`, and 22 more declarations by dependency in the first 15 000. The CL kernel needs 1 to 3 × 10^6 ticks there, and more than 10^7 without its reduction cache (`--no-whnf-cache`). The S-2 memo table (calculus.md C-13) was emptied at 500 000 entries; this declaration fills it many times, so `whnf`, `infer` and `instantiate-at` recompute what they had stored. With 10 times the fuel the compiled engine did not finish in 40 min.
+- **Measured** (prefix of `Init` up to that declaration, 4393 declarations, compiled engine; the two first runs concurrent, so their times are noisy): memo bound 500 000: OutOfFuel; 2 000 000: ACCEPTED, 763 s, 2.9 GB RSS; 10 000 000: ACCEPTED, 509 s, 3.8 GB; 10 000 000 with the info bound also raised to 20 000 000: 377 s, 7.3 GB.
+- **Decision:** the memo bound is 2 000 000 entries in `kc/ref/interp.lisp` (`*memo-limit*`, also used by the compiled path) and `kc/ref/interp.py` (`MEMO_LIMIT`). The info bound stays 2 000 000.
+- **Soundness argument:** S-2 is invisible to values (C-13): a hit returns the value that the body computed for an equal argument tuple, and an abort is never stored. The bound only decides when the table is emptied. It changes fuel use (a hit skips the body), so it changes which declarations end as UNKNOWN [resource], never an ACCEPTED or REJECTED verdict. The three paths keep the same bound, so `make kc-diff` still compares fuel exactly. No new trusted assumption.
+- **Consequences:** more memory per declaration (the table lives for one run, R-KC-4). The compiled engine has no heap guard of its own, so a larger table can turn an OutOfFuel into a heap exhaustion (exit 3 for the whole file) on some input; the full-`Init` run below is the measurement.
+- **Limits:** the bound does not rescue every declaration. `String.utf8EncodeChar_lt_utf8EncodeChar_of_utf8Size_lt` (`Init.Data.String.Lemmas.Decode`) is OutOfFuel with the bound 2 000 000 (about 25 min) and had no verdict after 45 min with 10 000 000 (full `Init` run with 10 000 000: the first 11 294 declarations ACCEPTED in about 70 min, 4.2 GB RSS, then stopped). The CL kernel accepts it within 3 × 10^5 ticks, also with either cache off (not with all three of `--no-hints`, `--no-whnf-cache`, `--no-infer-cache`). That is the KC step cost (doc/CHECKPOINT.md, WP-KC-INIT), not the memo bound.
+- **Alternative not taken:** raise `*kc-fuel-per-cl-tick*`. It does not help here (10 times the fuel did not finish), and it is a trust-policy parameter.
 
 ## 4. Mathematical semantics versus evaluation strategy
 

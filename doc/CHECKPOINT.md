@@ -69,11 +69,37 @@ ADR-028: in lazy delta, a side with a free variable is folded by NAT-REDUCE only
 
 Open: compiled KC exhausts the host control stack at `Nat.gcd._unary.eq_def` on full Init, so KC (and `--certify`) is not measured on Init.
 
+## WP-KC-INIT: branch `wp-kc-init` (2026-12-03, not committed)
+
+Goal: `--engine kc` on full Init. Three findings, in the order they appeared:
+
+1. **Root cause of the stack exhaustion: a KC strategy defect, not a deep term.** `delta-step` (`kernel/defeq.kc`) lacked the C-CONST branch of ADR-017. For two occurrences of one constant with no arguments and equivalent, not equal, levels (`InvImage` in `Std.IterM.toArray.go`, the first casualty at declaration 478; `PSigma.casesOn` in `Nat.gcd._unary.eq_def`), the same-head branch called `app-congruence?`, which called `defeq` on the same pair again, without end. The CL kernel needs fewer than 50 depth levels on that declaration. Fix: `same-const-equiv?` (C-CONST) before the congruence branch, as in the CL kernel. Test `kc-kernel-lazy-delta-same-constant-equivalent-levels` (CL, KC compiled, KC reference; it failed with OutOfFuel on both KC paths before the fix). Mutants `kc-lazy-const-ignores-levels`, `kc-lazy-const-branch-missing` (both killed).
+2. **Frame size of compiled KC (hardening, `kc/compile.lisp`, not trusted).** All KC globals were one LABELS form, one SBCL component, and SBCL gives each function of a component the frame of the largest: 3,944 bytes per KC call. Each global is now compiled on its own (`sb-int:named-lambda` of an uninterned symbol, full calls; tail calls stay tail calls). Test `kc-compiled-frames-are-per-function`: 40 bytes per call against 1,616 bytes with LABELS. Speed unchanged (level bench 44x against 46x of CL). With small frames the endless recursion of finding 1 ended as OutOfFuel for one declaration, not a fatal exit 3 for the whole file. The compiled engine still has no depth limit (SOUNDNESS.md R-KC-2).
+3. **S-2 memo bound (ADR-029, Accepted).** After the fix, `ByteArray.utf8DecodeChar?_utf8EncodeChar_append` gave OutOfFuel (10^9 KC steps; 22 more by dependency in the first 15,000). The CL kernel needs 1 to 3 x 10^6 ticks, over 10^7 with `--no-whnf-cache`; KC with 10 times the fuel did not finish in 40 min. Cause: the memo table was emptied at 500,000 entries. The bound is now 2,000,000 in both reference interpreters (and so in the compiled path); `kc-diff` still compares fuel exactly.
+
+Measurements (16 cores, SBCL 2.6.11):
+
+| Input | cl | kc | kc --certify |
+|---|---|---|---|
+| Init prefix, 100k lines, 1,579 decls | 0.7 s | 14.7 s | 127 s, CERTIFIED |
+| Init prefix, 4,300 decls (memo bound 500,000) | 8.7 s | 487 s | 2,789 s, CERTIFIED |
+| Full Init, 58,547 decls | 128 s, 4.6 GB, ACCEPTED | partial: 12,133 decls in 2 h 22 min, 3.2 GB (run still going) | not run (see below) |
+
+Full Init with `--engine kc` (final build, memo bound 2,000,000; started 08:20): no crash. After 2 h 22 min, 12,133 of 58,547 declarations: 12,126 ACCEPTED, 0 REJECTED, 7 UNKNOWN: one resource root, `_private.Init.Data.String.Lemmas.Decode.0.String.utf8EncodeChar_lt_utf8EncodeChar_of_utf8Size_lt` (OutOfFuel, about 25 min), and 6 by dependency. Every verdict so far agrees with the CL kernel up to that root. At this rate the full run takes about 10 h or more; it was left running (output `kc-init-4.out` in the session scratchpad). The earlier run with memo bound 10,000,000 (stopped) accepted the first 11,294 declarations in about 70 min, 4.2 GB, and had no verdict on the same root after 45 min.
+
+The remaining root is KC step cost, not a missing rule: the CL kernel accepts it within 3 x 10^5 ticks, also without hints and with either cache off (but not with all three off). On the reduced input (its dependency closure, 2,429 declarations, 7 min) KC calls `infer` 1.7 x 10^7 times, `defeq` 1.1 x 10^7, `whnf` 9 x 10^6, `instantiate-at` 9.5 x 10^6, and the environment lookups 1.5 x 10^8 `int-compare` / 7 x 10^7 `codepoints-compare` / 6 x 10^7 `name-compare` before OutOfFuel at 10^9 steps. A trial that replaced the recursive `defeq` call after each unfolding by a loop step without C-PROOF-IRREL (the ADR-017 loop of the CL kernel) made the run faster (272 s against 433 s) but still OutOfFuel, so it was not kept. Next steps need the user: the fuel model (`*kc-fuel-per-cl-tick*`, which counts each KC call, including term walks and tree lookups) or an inference cache shared across contexts in KC.
+
+`--certify` on full Init was not run: on the 4,300 prefix the reference interpreter took about 4.7 times the compiled engine, so full Init would take roughly 5 times the compiled run, about 2 days at the rate above. The bottleneck is the speed of the KC kernel itself (profile of the utf8 declaration: hash-consing `info`/`kc-equal` and the memo lookups of `instantiate-at`, `whnf` and `infer` take most of the time), not the reader.
+
+Feedback loop: `make test` 92,365 checks, 0 failures (156 s); `make kc-diff` 616 cases, 0 failures; `make traceability` no diff; staleness check of all 429 mutant patterns: none stale; mutants of the touched files (`kernel/defeq.kc`, both interpreters, `kc-driver.lisp`; 30, including the 2 new ones) all killed; the full mutant run (429) was not finished here (started in 4 shards, stopped when the code was briefly changed). TCB: trusted CL 4472 (unchanged); `kernel/*.kc` 3466 -> 3473; certified path 4389 -> 4396; interpreters unchanged in lines (one constant each).
+
+Not run: the Arena corpus (`corpus/arena` is not in this checkout), so `kc-kernel-bench` and the 14 KC Arena stack errors were not re-measured.
+
 ## Then (roadmap)
 
-- KC on full Init (control stack at `Nat.gcd._unary.eq_def`; fuel by number size).
+- KC speed on full Init (WP-KC-INIT: see its section; `--certify` on full Init is impractical); fuel by number size.
 - Hash-consed cache keys for the perf tests that still decline.
-- KC stack depth on the 9 Arena error files.
+- KC stack depth on the 9 Arena error files: re-measure after WP-KC-INIT (smaller frames, the C-CONST fix).
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.
 - Std and Mathlib runs (the plan is in doc/research/arena-corpus.md).
 - Discharge the CORRECTNESS.md obligations (doc/proofs/O-*.md).
