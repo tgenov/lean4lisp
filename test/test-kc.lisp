@@ -28,6 +28,34 @@
       (check (string= ref (fourth c)) "~A ~A: reference ~A, want ~A" (first c) (second c) ref (fourth c))
       (check (string= comp (fourth c)) "~A ~A: compiled ~A, want ~A" (first c) (second c) comp (fourth c)))))
 
+(deftest kc-compiled-frames-are-per-function ()
+  ;; WP-KC-INIT: the compiled path gives each global function its own frame
+  ;; size.  With every global in one LABELS form (one SBCL component), every
+  ;; function had the frame of the largest one: about 3.9 KB per call in
+  ;; the kernel.  Here a small non-tail recursion (rec) shares the program
+  ;; with a function that keeps 200 values live across calls (big); the
+  ;; leaf calls a host closure that records the stack pointer.  The bytes
+  ;; per level of rec must stay small (measured 2026-12-03, SBCL 2.6.11:
+  ;; 40 bytes; 1616 bytes with one LABELS form).
+  (let* ((n 200)
+         (src (format nil "(define (id x) x)~%(define (rec n f) (if (= n 0) (call f 0) (+ 1 (rec (- n 1) f))))~%(define (big) ~{(let x~D (id ~:*~D) ~}(list~{ x~D~})~A)~%"
+                      (loop for i below n collect i) (loop for i below n collect i)
+                      (make-string n :initial-element #\))))
+         (sp 0)
+         (probe (lean4lisp.kc::make-cfn :params '(x)
+                                        :fn (lambda (x) (declare (ignore x))
+                                              (setf sp (sb-sys:sap-int (sb-vm::current-sp))) 0))))
+    (uiop:with-temporary-file (:pathname path :type "kc" :stream out)
+      (write-string src out)
+      (finish-output out)
+      (let* ((comp (lean4lisp.kc:kc-compile-program (list (namestring path))))
+             (depth (lambda (k)
+                      (check (equal (lean4lisp.kc:kc-compiled-run comp "rec" (list k probe)) (list :value k)))
+                      sp))
+             (bytes (/ (- (funcall depth 0) (funcall depth 1000)) 1000.0)))
+        (check (eq (first (lean4lisp.kc:kc-compiled-run comp "big" '())) :value))
+        (check (< 0 bytes 512) "~,1F bytes of control stack per call" bytes)))))
+
 (deftest kc-fuel-boundary ()
   ;; C-9: (loop 10) needs exactly 11 units on both paths.
   (dolist (fuel '(10 11))

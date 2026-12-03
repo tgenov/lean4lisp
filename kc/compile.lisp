@@ -13,7 +13,7 @@
 ;;;;   [[x]]                    = x                (a CL lexical variable)
 ;;;;   [[(C e1..ek)]]           = (hc (vector 'C [[e1]] .. [[ek]])), or the quoted
 ;;;;                              canonical value if every ei is constant
-;;;;   [[(g e1..ek)]]           = (G [[e1]] .. [[ek]])   G = the LABELS function of g;
+;;;;   [[(g e1..ek)]]           = (G [[e1]] .. [[ek]])   G = the global function of g;
 ;;;;                              G starts with (TICK): the GLOBAL fuel step
 ;;;;   [[(p e1..ek)]]           = (P [[e1]] .. [[ek]])   P = native primitive with the
 ;;;;                              type checks of §3; a failure throws the abort
@@ -81,7 +81,7 @@
       (coerce (cons (second node) (mapcar #'constant-node-value (cddr node))) 'simple-vector)))
 
 (defun translate (node fnames)
-  "The CL form for core NODE.  FNAMES maps a global symbol to its LABELS name."
+  "The CL form for core NODE.  FNAMES maps a global symbol to the symbol of its compiled function."
   (flet ((tr (x) (translate x fnames)))
     (let ((args (cddr node)))
       (case (car node)
@@ -116,31 +116,38 @@
 
 (defun kc-compile-program (pathnames)
   "Load and check PATHNAMES with the reference front end, then compile every
-global function.  Return a compiled program."
+global function.  Return a compiled program.
+Each global function g is compiled on its own, as the global function of a
+fresh uninterned symbol G, so it is its own SBCL component.  SBCL gives every
+function of one component the frame size of the largest one; with all KC
+globals in one LABELS form every KC call took about 3.9 KB of control stack
+(WP-KC-INIT: a KC recursion without end then exhausted the 1 GiB stack, a
+fatal error for the whole file, before the fuel ran out).  A call is a full
+call through G; SBCL still compiles a call in tail position as a tail call."
   (let* ((table (kc-load-program pathnames)) (globals '()) (fnames '()))
     (maphash (lambda (g info) (when (eq (car info) :global) (push (cons g info) globals))) table)
-    (dolist (g globals) (push (cons (car g) (gensym (symbol-name (car g)))) fnames))
-    (let* ((defs (loop for (g nil params body memo) in globals
-                       collect `(,(cdr (assoc g fnames)) ,params (declare (ignorable ,@params))
-                                 (tick)
-                                 ,(if memo
-                                      `(multiple-value-bind (hit h) (memo-find ',g (list ,@params))
-                                         (if hit
-                                             (cddr hit)
-                                             (let ((v ,(translate body fnames)))
-                                               (when h (memo-store ',g (list ,@params) h v))
-                                               v)))
-                                      (translate body fnames)))))
-           (form `(lambda ()
-                    (declare (optimize (safety 1) (speed 1) (debug 0))
-                             (sb-ext:muffle-conditions sb-ext:compiler-note))
-                    (labels ,defs
-                      (list ,@(loop for (g) in globals
-                                    collect `(cons ,(symbol-name g) #',(cdr (assoc g fnames))))))))
-           (fns (make-hash-table :test 'equal)))
+    (dolist (g globals) (push (cons (car g) (make-symbol (symbol-name (car g)))) fnames))
+    (let ((fns (make-hash-table :test 'equal)))
       (sb-ext:restrict-compiler-policy 'safety 1)
-      (dolist (entry (funcall (handler-bind ((style-warning #'muffle-warning)) (compile nil form))))
-        (setf (gethash (car entry) fns) (cdr entry)))
+      (loop for (g nil params body memo) in globals
+            for fname = (cdr (assoc g fnames))
+            for form = `(sb-int:named-lambda ,fname ,params
+                          (declare (optimize (safety 1) (speed 1) (debug 0))
+                                   (sb-ext:muffle-conditions sb-ext:compiler-note)
+                                   (ignorable ,@params))
+                          (tick)
+                          ,(if memo
+                               `(multiple-value-bind (hit h) (memo-find ',g (list ,@params))
+                                  (if hit
+                                      (cddr hit)
+                                      (let ((v ,(translate body fnames)))
+                                        (when h (memo-store ',g (list ,@params) h v))
+                                        v)))
+                               (translate body fnames)))
+            do (setf (fdefinition fname)
+                     ;; Style warnings: G calls globals not defined yet.
+                     (handler-bind ((style-warning #'muffle-warning)) (compile nil form)))
+               (setf (gethash (symbol-name g) fns) (fdefinition fname)))
       (make-cprog table fns))))
 
 (defun kc-compiled-run (cprog name args &key (fuel *default-fuel*))

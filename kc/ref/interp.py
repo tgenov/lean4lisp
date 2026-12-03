@@ -370,7 +370,7 @@ def show(v):
 
 # ---- (g) Strategies S-1 and S-2 (documented in the header): start ----
 INFO, HC, MEMO = {}, {}, {}             # id(x) -> (hash, closure-p, x); hash -> node; hash -> entries
-INFO_LIMIT, MEMO_LIMIT, MASK = 2000000, 500000, (1 << 61) - 1
+INFO_LIMIT, MEMO_LIMIT, MASK = 2000000, 2000000, (1 << 61) - 1
 MEMO_COUNT = [0]                        # the number of entries in MEMO
 def mix(h, x): return hash((h, x)) & MASK
 def code(x): return hash(x) if type(x) in (int, str) else info(x)[0]

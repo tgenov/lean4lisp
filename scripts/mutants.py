@@ -330,6 +330,13 @@ MUTANTS = [
      "((Sort v) (level-equiv u v))                ; C-SORT", "((Sort v) (True))"),
     ("kc-defeq-const-ignores-name", "kernel/defeq.kc",
      "(or (and (equal n m) (levels-equiv? ls ms))", "(or (levels-equiv? ls ms)"),
+    # ADR-017 in KC (WP-KC-INIT): C-CONST for two constants with no
+    # arguments in delta-step.  Killed by
+    # kc-kernel-lazy-delta-same-constant-equivalent-levels.
+    ("kc-lazy-const-ignores-levels", "kernel/defeq.kc",
+     "((Const m ms) (and (equal n m) (levels-equiv? ls ms)))", "((Const m ms) (equal n m))"),
+    ("kc-lazy-const-branch-missing", "kernel/defeq.kc",
+     "(or (same-const-equiv? a b)", "(or (False)"),
     ("kc-defeq-binder-skips-domain", "kernel/defeq.kc",
      "(and (defeq s da db)", "(and (True)"),
     ("kc-defeq-app-skips-args", "kernel/defeq.kc",

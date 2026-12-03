@@ -384,7 +384,7 @@ JSON, if not NIL, is a file path: its line values (C-14) are one more, last argu
 (defvar *memo* (make-hash-table :test 'eql) "S-2: hash -> list of (g args . value).")
 (defvar *memo-count* 0 "S-2: the number of entries in *MEMO*.")
 (defparameter *info-limit* 2000000)
-(defparameter *memo-limit* 500000)
+(defparameter *memo-limit* 2000000)
 (defun mix (h x) (sxhash (cons h x)))
 (defun code (x) (if (or (integerp x) (symbolp x)) (sxhash x) (car (info x))))
 (defun parts (y) (if (simple-vector-p y) (remove-if #'integerp (coerce (subseq y 1) 'list)) '()))

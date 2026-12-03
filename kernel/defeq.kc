@@ -205,8 +205,13 @@
 ;;   pre:  as lazy-delta; nat-step applies to neither side
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-APP, C-CONST, C-RED (R-DELTA)
-;;   uses: delta-info, same-head-const?, levels-equiv?, app-congruence?,
-;;         unfold, defeq, structural
+;;   uses: delta-info, same-const-equiv?, same-head-const?, levels-equiv?,
+;;         app-congruence?, unfold, defeq, structural
+;; Two occurrences of one constant with no arguments: C-CONST first
+;; (ADR-017).  A constant with no arguments is its own head, so the
+;; congruence branch would call defeq on the same pair again, without end
+;; (full Init, WP-KC-INIT).  With equivalent levels C-CONST answers; with
+;; other levels the congruence branch does not apply.
 ;; Unfold the side with the greater definitional height first; on equal
 ;; heights unfold both [PERF].  The order affects only performance.
 (define (delta-step s a b)
@@ -219,14 +224,28 @@
      (match (delta-info s b)
        ((None) (defeq s (unfold ca a) b))                        ; C-RED
        ((Some cb)
-        (or (and (same-head-const? a b)                          ; C-APP + C-CONST
-                 (and (levels-equiv? (head-levels a) (head-levels b))
-                      (app-congruence? s a b)))
-            (let* ((ha (constant-height ca)) (hb (constant-height cb)))
-              (cond
-                ((< hb ha) (defeq s (unfold ca a) b))            ; C-RED
-                ((< ha hb) (defeq s a (unfold cb b)))            ; C-RED
-                (else (defeq s (unfold ca a) (unfold cb b))))))))))) ; C-RED
+        (or (same-const-equiv? a b)                              ; C-CONST
+            (or (and (same-head-const? a b)                      ; C-APP + C-CONST
+                     (and (levels-equiv? (head-levels a) (head-levels b))
+                          (app-congruence? s a b)))
+                (let* ((ha (constant-height ca)) (hb (constant-height cb)))
+                  (cond
+                    ((< hb ha) (defeq s (unfold ca a) b))        ; C-RED
+                    ((< ha hb) (defeq s a (unfold cb b)))        ; C-RED
+                    (else (defeq s (unfold ca a) (unfold cb b)))))))))))) ; C-RED
+
+;; CONTRACT  same-const-equiv?
+;;   pre:  a, b expressions
+;;   post: (True) iff a = c.{ls} and b = c.{ms} are constants with no
+;;         arguments, the same name, and pairwise equivalent levels
+;;   rule: C-CONST
+;;   uses: levels-equiv?
+(define (same-const-equiv? a b)
+  (match a
+    ((Const n ls) (match b
+                    ((Const m ms) (and (equal n m) (levels-equiv? ls ms)))
+                    (_ (False))))
+    (_ (False))))
 
 ;; CONTRACT  structural
 ;;   pre:  a, b well typed in s and in weak-head normal form
