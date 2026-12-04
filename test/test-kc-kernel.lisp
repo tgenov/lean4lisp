@@ -210,7 +210,7 @@ Return the KC result and the KC value of the constant."
 
 (defparameter *m3-test-prefixes*
   '("INDUCTIVE-" "IOTA-" "PROJ-" "STRUCTURE-" "UNIT-ETA" "R-IND-" "R-K-" "R-PROP-" "QUOT-"
-    "DECL-THEOREMS-UNFOLD" "NESTED-" "R-NEST-" "LITERAL-" "R-LIT-"))
+    "DECL-THEOREMS-UNFOLD" "NESTED-" "R-NEST-" "LITERAL-" "R-LIT-" "R-PROJ-"))
 
 (defun empty-environment-p (env)
   (and (zerop (lean4lisp.kernel::env-size env)) (null (lean4lisp.kernel::environment-parent env))))
@@ -576,6 +576,40 @@ its computed height), opaque-hint definitions at two heights, a theorem.")
                  (check-all items :env (make-empty-environment) :fuel 20000))))
       (check (equal (mapcar #'verdict-status (last off 3)) '(:unknown :accepted :accepted))
              "no hints: ~S" (mapcar #'verdict-status (last off 3))))))
+
+(deftest kc-kernel-iota-k-before-whnf ()
+  ;; ADR-032 [PERF], both kernels, KC compiled and reference: R-IOTA-K runs
+  ;; on the major premise before its whnf, as the reference kernel
+  ;; (inductive.h).  slowp is a proof of 0 = 0 whose whnf runs Nat.rec on
+  ;; 1000000 (one Nat.succ per step, beyond the fuel); K replaces it by
+  ;; Eq.refl from its type alone.  Found on Std.Time (decide +kernel over
+  ;; Rat: Nat.eq_of_beq_eq_true on 10^9 under Eq.rec).  The index check of
+  ;; K (R-K-5) still runs: t-bad, whose major premise has type 0 = 1, is
+  ;; not reduced by K and stays UNKNOWN or REJECTED, never ACCEPTED.
+  (let* ((prelude (decls *lit-nat-bool-eq*))
+         (src "(def slowp () ((const Eq 1) Nat 0 0)
+                 ((const Nat.rec 0) (fun ((n Nat)) ((const Eq 1) Nat 0 0)) ((const Eq.refl 1) Nat 0)
+                                    (fun ((n Nat) (ih ((const Eq 1) Nat 0 0))) ih) 1000000))
+               (theorem t-k () ((const Eq 1) Nat
+                                ((const Eq.rec 1 1) Nat 0 (fun ((b Nat) (h ((const Eq 1) Nat 0 b))) Nat) 5 0 slowp)
+                                5)
+                 ((const Eq.refl 1) Nat 5))")
+         (items (append prelude (decls src))))
+    (destructuring-bind (cl &rest others) (run-engines items :engines '(:kc :kc-ref) :fuel 20000)
+      (loop for (engine . vs) in (cons (cons :cl cl) others)
+            do (check (every (lambda (v) (eq (verdict-status v) :accepted)) vs)
+                      "~A: ~S" engine
+                      (mapcar (lambda (v) (list (and (verdict-name v) (name-to-string (verdict-name v)))
+                                                (verdict-status v)))
+                              (last vs 2)))))
+    (let* ((bad "(axiom h01 () ((const Eq 1) Nat 0 1))
+                 (theorem t-bad () ((const Eq 1) Nat
+                                    ((const Eq.rec 1 1) Nat 0 (fun ((b Nat) (h ((const Eq 1) Nat 0 b))) Nat) 5 1 h01)
+                                    5)
+                   ((const Eq.refl 1) Nat 5))")
+           (vs (check-all (append prelude (decls bad)) :env (make-empty-environment) :fuel 20000)))
+      (check (not (eq (verdict-status (car (last vs))) :accepted))
+             "t-bad: ~S" (verdict-status (car (last vs)))))))
 
 ;;; ------------------------------------------------------------------
 ;;; NATOP-DIV, NATOP-MOD, NATOP-SHR (ADR-025): div, mod and shiftRight;

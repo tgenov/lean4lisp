@@ -187,11 +187,12 @@
 ;; CONTRACT  infer-proj
 ;;   pre:  (Proj sn i x) satisfies ENC-3 in s
 ;;   post: on result T: Γ ⊢ proj sn i x : T
-;;   rule: T-PROJ      Γ ⊢ e : T,  whnf(T) = S.{ls} ps,  S structure-like,
+;;   rule: T-PROJ      Γ ⊢ e : T,  whnf(T) = S.{ls} ps,  S one constructor,
+;;                     no indices (the block may be recursive, ADR-033),
 ;;                     i < n,  c.{ls} ps : Π (b₀ : F₀) … (bₙ₋₁ : Fₙ₋₁), S ps
 ;;                     ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]
 ;;         with the prop restriction (SPEC §4.9 step 5, SOUNDNESS.md R-PROP-1)
-;;   uses: infer, whnf, app-head, app-args, structure-like?, length,
+;;   uses: infer, whnf, app-head, app-args, projectable?, length,
 ;;         inductive-prop?, proposition?, instantiate-levels, zip-pairs,
 ;;         constant-type, constant-uparams, ctor-num-fields, proj-args,
 ;;         proj-fields
@@ -201,7 +202,7 @@
     (match (app-head st)
       ((Const n ls)
        (if (equal n sn)
-           (match (structure-like? (scope-env s) sn)
+           (match (projectable? (scope-env s) sn)
              ((Some pair)
               (match pair
                 ((MkPair ind cinfo)
@@ -219,7 +220,7 @@
                               (ctype (instantiate-levels (constant-type cinfo)
                                                          (zip-pairs (constant-uparams cinfo) ls))))
                          (proj-fields s sn x is-prop 0 i (proj-args s ctype args))))))))))
-             ((None) (abort (Reject) "projection: the type is not a structure-like inductive type")))
+             ((None) (abort (Reject) "projection: the type is not a structure (one constructor, no indices)")))
            (abort (Reject) "projection of a term whose type is not the structure")))
       (_ (abort (Reject) "projection of a term whose type is not the structure")))))
 

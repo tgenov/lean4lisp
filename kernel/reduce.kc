@@ -132,8 +132,10 @@
 ;;         is the position of the major premise; pre = np + nmotives +
 ;;         nminors; args are the arguments of c.{ls}
 ;;   post: (Some e') with c.{ls} args ~> e' by R-IOTA, where the major
-;;         premise is first reduced with whnf, then replaced by R-IOTA-K
-;;         (kflag) or R-IOTA-ETA (not a constructor application);
+;;         premise is first replaced by R-IOTA-K (kflag; on the premise as
+;;         it is, before its whnf, as the reference kernel: ADR-032), then
+;;         reduced with whnf, then replaced by R-IOTA-ETA (not a
+;;         constructor application);
 ;;         e' = rhs_c'[ls/us] a_0 … a_{pre-1} fields a_{mi+1} …, with the
 ;;         generated rule rhs of the constructor c' of the major premise.
 ;;         The fields start after the parameters of the CONSTRUCTOR c' (its
@@ -148,14 +150,15 @@
 ;;         instantiate-levels, zip-pairs, take, drop
 (define (iota-step s c ls args induct np mi pre rules kflag)
   (if (< mi (length args))
-      (let* ((w (whnf-expanded s (nth args mi)))
+      (let* ((m (nth args mi))
+             (mk (if kflag (k-major s induct np m) m))
+             (w (whnf-expanded s mk))
              (m0 (match w
                    ((NatLit n) (match (nat-lit-expand (scope-env s) n)
                                  ((Some e) e)
                                  ((None) w)))
                    (_ w)))
-             (m1 (if kflag (k-major s induct np m0) m0))
-             (major (eta-major s induct m1)))
+             (major (eta-major s induct m0)))
         (match (app-head major)
           ((Const cn cls)
            (match (find-rule cn rules)
@@ -222,7 +225,7 @@
 
 ;; CONTRACT  k-major
 ;;   pre:  the recursor is K-like (I-K) for the inductive type induct with
-;;         np parameters; major is well typed in s and in whnf
+;;         np parameters; major is well typed in s (not necessarily in whnf)
 ;;   post: k = c.{ls'} ps' if whnf(infer major) = induct.{ls'} ps' is, the
 ;;         type has exactly one constructor c, and infer k ≡ infer major
 ;;         (the index check); else major.  infer checks fully.

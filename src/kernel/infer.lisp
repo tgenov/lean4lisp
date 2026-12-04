@@ -143,9 +143,9 @@
          (sn (name-to-string sname)))
     (unless (and (const-p head) (eq (const-name head) sname))
       (reject "projection ~A.~D of a term whose type is not ~A" sn idx sn))
-    (multiple-value-bind (iv cinfo) (structure-like-val *env* sname)
+    (multiple-value-bind (iv cinfo) (projectable-val *env* sname)
       (unless iv
-        (reject "projection ~A.~D: ~A is not a structure-like inductive type" sn idx sn))
+        (reject "projection ~A.~D: ~A is not a structure (one constructor, no indices)" sn idx sn))
       (let ((p (inductive-val-num-params iv))
             (nf (constructor-val-num-fields (constant-extra cinfo)))
             (ls (const-levels head)))
@@ -185,7 +185,7 @@
 
 (defrule infer-proj
     (:kind :infer :form (proj sname idx struct)
-     :judgment "Γ ⊢ e : S.{ls} ps,  S structure-like,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs)"
+     :judgment "Γ ⊢ e : S.{ls} ps,  S has one constructor and no indices,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs)"
      :spec "SPEC §4.9 T-PROJ")
   :premises
   ((infer struct => struct-type)
