@@ -69,7 +69,7 @@ ADR-028: in lazy delta, a side with a free variable is folded by NAT-REDUCE only
 
 Open: compiled KC exhausts the host control stack at `Nat.gcd._unary.eq_def` on full Init, so KC (and `--certify`) is not measured on Init.
 
-## WP-KC-INIT: branch `wp-kc-init` (2026-12-03, not committed)
+## WP-KC-INIT: merged into `dev` (2026-12-03, not pushed)
 
 Goal: `--engine kc` on full Init. Three findings, in the order they appeared:
 
@@ -95,7 +95,7 @@ Feedback loop: `make test` 92,365 checks, 0 failures (156 s); `make kc-diff` 616
 
 Not run: the Arena corpus (`corpus/arena` is not in this checkout), so `kc-kernel-bench` and the 14 KC Arena stack errors were not re-measured.
 
-## WP-KC-HINTS: branch `wp-kc-hints` (2026-12-03, not committed)
+## WP-KC-HINTS: merged into `dev` (2026-12-03, not pushed)
 
 Goal: the KC kernel's lazy delta follows the reducibility hints, as the CL kernel does (ADR-019; strategy only, no new ADR, see the KC note in ADR-019).
 
@@ -130,7 +130,7 @@ The last two rows, and the default column of `proj-applied-struct`, are load noi
 
 `make fetch-arena` failed here because the upstream tarball bytes changed; fixed in Cleanups below (the tests did not change).
 
-## WP-KC-MEMO: branch `wp-kc-memo` (2026-12-03, not committed)
+## WP-KC-MEMO: merged into `dev` (2026-12-03, not pushed)
 
 Goal: a faster compiled KC engine (`--engine kc`) with exactly the fuel of the reference interpreters. ADR-030 (Accepted). Untrusted code only: the interpreters, `kernel/*.kc` and the driver are unchanged.
 
@@ -170,15 +170,24 @@ Arena (pinned corpus copied from the wp-kc-hints worktree, 238 tests, `-j 3`, 60
 
 Feedback loop (final tree): `make test` 94,339 checks, 0 failures (84 s); `make kc-diff` 636 cases, 0 failures (20 new: `memo.kc`); `make traceability` no diff; `make tcb-size` unchanged (trusted CL 4,472; `kernel/*.kc` 3,473; certified path 4,396); mutants `kc-strategy-*` (9) and `kc-lazy-const-*` (2) killed; the full mutant run was not started here. Not run: `kc-kernel-bench`.
 
-## Cleanups: branch `wp-cleanup` (2026-12-03, not committed)
+## Cleanups: merged into `dev` (2026-12-03, not pushed)
 
 - `make fetch-arena`: the arena rebuilt the live tarball (arena revision 215fcdc4, 2026-12-03) with the same 238 test files byte for byte; only tar mtimes, commit URLs in `results.json`, four checker versions and two `rpylean` results changed. No test was added, removed or changed, and no expected outcome changed (all 278 tests in `results.json`). Upstream has no immutable URL for the live set (only the release `round-2026-09`; the site is built by a workflow, and workflow artifacts expire). `scripts/fetch-arena.sh` now pins a corpus digest (sha256 of the sorted `<sha256>  <path>` lines of `good/` and `bad/`, so the expected verdicts are in it), checks it in a temporary directory before it replaces `corpus/arena/`, and also checks it on a re-run. Byte pins are optional (`ARENA_TARBALL_SHA256`, `ARENA_RESULTS_SHA256`). The Arena baselines stay valid: the corpus is the same.
 - `infer-cache-not-reset-on-stage` was in EQUIVALENT but is killed deterministically (about 90 s alone, seeds 1 and 7, not a timeout) by `nested-prop-block-eliminates-into-prop` and `kc-kernel-m3-corpus-agrees`: the nested translation stages the original block in `ext3`, a sibling of the translated block's `ext2`, so the ENV-2 argument ("the environment only grows") does not hold without the reset. Moved to MUTANTS; SOUNDNESS.md R-CACHE-2 names it. The old justification ("a type derived in E stays valid in every extension of E") missed the sibling extension; when the mutant became killable was not determined.
 
+## Full Init on both kernels (2026-12-03, dev bb2f253)
+
+- CL: ACCEPTED, 58,547 declarations, about 131 s (160 to 170 s on a loaded machine), 4.6 GB.
+- `--engine kc` (WP-KC-INIT + WP-KC-HINTS + WP-KC-MEMO): ACCEPTED, 58,547 declarations, 0 REJECTED, 0 UNKNOWN, 36 min 47 s wall, 5.4 GB max RSS (loaded machine). Before WP-KC-INIT: stack exhaustion after 26 s.
+- `--certify` on full Init: not measured; the reference interpreter has none of the WP-KC-MEMO speed-up.
+
+## WP-CHEAP-PROJ: parked on branch `wp-cheapproj` (2026-12-04, not merged; user decision)
+
+A port of the reference kernel's cheap projections (v4.36.0 `cheap_proj`, `try_unfold_proj_app`, `lazy_delta_proj_reduction`) to both kernels, ADR-031 (Proposed, only on the branch; three deviations: a structure-like guard, a widened ADR-028 fold guard, a CL cache path for projection-free cheap results). Arena WRONG ACCEPT 0; `perf/proj-cheap-struct` decided at once in all modes (CL 8.5 s -> 0.0 s; KC and `--certify` timeout -> accept); `perf/proj-app-lazy-delta` and `perf/proj-applied-struct` stay slow, as in the reference kernel (lean4#16613); CL default 126/94/10/8 -> 128/94/15/1; full Init unchanged (CL and KC both still ACCEPTED, no faster). Cost: trusted CL 4,472 -> 4,600 (+128), `kernel/*.kc` +63. Not merged: auditability comes before performance, and the gain is mostly one Arena test. Revisit if Std or Mathlib needs it; the branch holds the code, tests, 28 mutants, ADR-031 with the quoted reference lines, and the measurements in its own CHECKPOINT section.
+
 ## Then (roadmap)
 
-- WP-CHEAP-PROJ: cheap projections in the conversion check (whnf-core of a projection without delta on its structure) and comparison of two projections by their structures in lazy delta, as the reference kernel probably does (to check against its source); both kernels, new ADR. Target: the three Arena projection tests of WP-KC-HINTS.
-- KC speed on full Init (WP-KC-INIT, WP-KC-HINTS, WP-KC-MEMO: the compiled engine is about 4 to 5 times faster; the reference interpreter, and so `--certify` on full Init, is unchanged and impractical); fuel by number size.
+- `--certify` on full Init: the reference interpreter is unchanged and impractical there (the compiled engine now takes about 37 min); fuel by number size.
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files: re-measure after WP-KC-INIT (smaller frames, the C-CONST fix).
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.
