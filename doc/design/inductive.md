@@ -144,11 +144,11 @@ On success, the environment receives the generated objects, not the exported one
 
 In `whnf-core`, consider an application whose head is `I.rec.{ls}` with args a. Let `major-idx = p + nmotives + nminors + nindices`. If `|a| > major-idx`:
 
-1. Compute `w := whnf(a[major-idx])`.
-2. If the rec is K-like:
+1. If the rec is K-like (before the whnf of the major premise, as the reference kernel; ADR-032):
    - Build `k := c params` from the args of `whnf(infer(major))`, with c the unique constructor.
-   - If `infer(k) ≡ infer(major)`, set `w := k`.
+   - If `infer(k) ≡ infer(major)`, replace the major premise by k.
    - [MATH] Without this index check, K-iota is unsound (R-K-5).
+2. Compute `w := whnf(major)`.
 3. If w is a structure-like non-Prop value that is not a constructor application, use structure eta: `w := c params (proj I 0 w) … (proj I (n-1) w)`.
 4. If w is `c' params' fields` with c' a constructor of this block and exactly `p + nfields(c')` args:
    - Let `rhs := rule(c').rhs[us := ls]`.
@@ -168,7 +168,7 @@ Literal majors (Nat literal → `Nat.succ`/`Nat.zero` form) come in milestone M2
 **T-PROJ.** For `proj S i e`:
 
 1. Compute `whnf(infer e) = S.{ls} params`. The head must be S.
-2. S must be structure-like.
+2. S must be projectable: one constructor and zero indices; the block may be recursive (ADR-033). The eta rules below still need structure-like.
 3. Require `i < numFields`.
 4. Instantiate the ctor type with ls and params.
 5. Walk the fields. Field j < i is replaced by `proj S j e`.

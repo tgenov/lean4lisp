@@ -331,7 +331,7 @@ accepted."
                  ;; Projections (SPECIFICATION.md §4.9).
                  ("arena/proj-of-imax-prop.ndjson" "imaxProjBool" "not a proof")
                  ("arena/proj-of-param-prop.ndjson" "obs" "not a proof")
-                 ("arena/proj-non-structure.ndjson" "bad" "not a structure-like")))
+                 ("arena/proj-non-structure.ndjson" "bad" "is not a structure")))
     (destructuring-bind (file name rule) row
       (let ((v (find name (file-verdicts file)
                      :key (lambda (v) (and (verdict-name v) (name-to-string (verdict-name v))))

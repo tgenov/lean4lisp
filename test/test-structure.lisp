@@ -15,7 +15,8 @@
    (inductive () 0 ((SA Type ((SA.mk (-> Nat Nat SA)))) (SB Type ((SB.mk (-> Nat SB))))))
    (inductive () 0 ((RA Type ((RA.mk (-> Nat RB RA)))) (RB Type ((RB.mk (-> Nat RB))))))
    (inductive () 0 ((IUnit (-> Nat Type) ((IUnit.mk (IUnit Nat.zero))))))
-   (inductive () 0 ((ISing (-> Nat Type) ((ISing.mk (pi ((h True)) (ISing Nat.zero)))))))")
+   (inductive () 0 ((ISing (-> Nat Type) ((ISing.mk (pi ((h True)) (ISing Nat.zero)))))))
+   (inductive () 0 ((NT Type ((NT.mk (-> Nat (Wrap NT) NT))))))")
 
 ;;; Propositions with data fields (arena tutorial/089 .. 097, bugs/proj-of-*).
 (defparameter *ind-prop-structs*
@@ -25,7 +26,8 @@
    (inductive () 0 ((PDep Prop ((PDep.mk (pi ((n Nat) (h (IsNat n)) (k True)) PDep))))))
    (inductive () 0 ((PImax (Sort (imax 1 0)) ((PImax.mk (pi ((n Nat)) PImax))))))
    (inductive () 1 ((PBox (-> Type Prop) ((PBox.mk (pi ((a Type) (v a)) (PBox a)))))))
-   (inductive () 0 ((QD Prop ((QD.mk QD))) (QI (Sort (imax 1 0)) ((QI.mk (-> Nat QI))))))")
+   (inductive () 0 ((QD Prop ((QD.mk QD))) (QI (Sort (imax 1 0)) ((QI.mk (-> Nat QI))))))
+   (inductive () 0 ((PR Prop ((PR.mk (pi ((n Nat) (r PR)) PR))))))")
 
 (defun struct-env ()
   (ind-env *ind-nat* *ind-eq* *ind-misc* *ind-vec* *ind-acc* *nat-defs* *ind-structs* *ind-prop-structs*))
@@ -47,21 +49,63 @@
     (ind-rejects env "(def bad () (pi ((s Sg)) ((const Vec 0) Nat Nat.zero)) (fun ((s Sg)) (proj Sg 1 s)))"
                  "type mismatch")
     ;; Out of range (087), not a structure (088, bugs/proj-non-structure),
-    ;; a recursive or indexed type, the wrong structure name.
+    ;; an indexed type, the wrong structure name.  A recursive type is
+    ;; projectable (ADR-033, r-proj-1-projections-out-of-recursive-structures).
     (ind-rejects env "(def bad () (-> Pt Nat) (fun ((p Pt)) (proj Pt 2 p)))" "only 2 fields")
     (ind-rejects env "(def bad () (-> Two Two) (fun ((p Two)) (proj Two 0 p)))" "not a structure")
     (ind-rejects env "(def bad () (-> Nat Nat) (fun ((p Nat)) (proj Nat 0 p)))" "not a structure")
-    (ind-rejects env "(def bad () (-> Inf Inf) (fun ((p Inf)) (proj Inf 0 p)))" "not a structure")
-    ;; A member of a non-recursive mutual block is structure-like, as in
-    ;; Lean (fixture lean-m3.ndjson, saFst); a member of a recursive block
-    ;; is not (isRec is block-wide).
+    ;; A member of a non-recursive mutual block is projectable, as in Lean
+    ;; (fixture lean-m3.ndjson, saFst).
     (accepted-in env "(def saFst () (-> SA Nat) (fun ((s SA)) (proj SA 0 s)))")
-    (ind-rejects env "(def bad () (-> RB Nat) (fun ((s RB)) (proj RB 0 s)))" "not a structure")
     (ind-rejects env "(def bad () (-> (ISing Nat.zero) True) (fun ((p (ISing Nat.zero))) (proj ISing 0 p)))"
                  "not a structure")
     (ind-rejects env "(def bad () (-> Pt Nat) (fun ((p Pt)) (proj Sg 0 p)))" "whose type is not")
     ;; The structure argument is checked (other/proj-of-prop).
     (ind-rejects env "(def bad () Nat (proj Pt 0 (Pt.mk Nat.zero True.intro)))" "type mismatch")))
+
+;;; SOUNDNESS.md R-PROJ-1, ADR-033: T-PROJ on a type with one constructor and
+;;; no indices whose block is recursive (directly, mutually or nested), as
+;;; the reference kernel (infer_proj has no isRec test; Lean, Lake and
+;;; Mathlib declare such structures, e.g. Lean.Language.SnapshotTree).  The
+;;; Prop restriction still applies, and the eta rules still need a
+;;; non-recursive block.
+(deftest r-proj-1-projections-out-of-recursive-structures ()
+  (let ((env (struct-env)))
+    (accepted-in env "(def infFst () (-> Inf Inf) (fun ((p Inf)) (proj Inf 0 p)))")
+    (accepted-in env "(def rbFst () (-> RB Nat) (fun ((s RB)) (proj RB 0 s)))")
+    (accepted-in env "(def raSnd () (-> RA RB) (fun ((s RA)) (proj RA 1 s)))")
+    (ind-rejects env "(def bad () (-> RB Nat) (fun ((s RB)) (proj RB 1 s)))" "only 1 fields")
+    ;; Nested: NT.mk : Nat → Wrap NT → NT.
+    (accepted-in env "(def ntFst () (-> NT Nat) (fun ((s NT)) (proj NT 0 s)))")
+    (accepted-in env "(def ntSnd () (-> NT (Wrap NT)) (fun ((s NT)) (proj NT 1 s)))")
+    (ind-rejects env "(def bad () (-> NT NT) (fun ((s NT)) (proj NT 1 s)))" "type mismatch")
+    (ind-rejects env "(def bad () (-> NT Nat) (fun ((s NT)) (proj NT 2 s)))" "only 2 fields")
+    ;; R-PROJ on a constructor application.
+    (accepted-in env "(theorem t () (pi ((r RB)) ((const Eq 1) Nat (proj RA 0 (RA.mk two r)) two))
+                        (fun ((r RB)) ((const Eq.refl 1) Nat two)))")
+    (accepted-in env "(theorem t2 () (pi ((w (Wrap NT))) ((const Eq 1) (Wrap NT) (proj NT 1 (NT.mk two w)) w))
+                        (fun ((w (Wrap NT))) ((const Eq.refl 1) (Wrap NT) w)))")
+    (ind-rejects env "(theorem bad () (pi ((r RB)) ((const Eq 1) Nat (proj RA 0 (RA.mk two r)) four))
+                        (fun ((r RB)) ((const Eq.refl 1) Nat four)))" "type mismatch")
+    ;; No structure eta for a recursive block (C-ETA-STRUCT), as the
+    ;; reference kernel (is_non_rec_structure).
+    (ind-rejects env "(theorem bad () (pi ((r RA)) ((const Eq 1) RA r (RA.mk (proj RA 0 r) (proj RA 1 r))))
+                        (fun ((r RA)) ((const Eq.refl 1) RA r)))" "type mismatch")
+    (ind-rejects env "(theorem bad () (pi ((r RB)) ((const Eq 1) RB r (RB.mk (proj RB 0 r))))
+                        (fun ((r RB)) ((const Eq.refl 1) RB r)))" "type mismatch")
+    (ind-rejects env "(theorem bad () (pi ((r NT)) ((const Eq 1) NT r (NT.mk (proj NT 0 r) (proj NT 1 r))))
+                        (fun ((r NT)) ((const Eq.refl 1) NT r)))" "type mismatch")
+    ;; Structure eta still holds for a member of a non-recursive mutual block.
+    (accepted-in env "(theorem t3 () (pi ((p SA)) ((const Eq 1) SA p (SA.mk (proj SA 0 p) (proj SA 1 p))))
+                        (fun ((p SA)) ((const Eq.refl 1) SA p)))")
+    ;; The Prop restriction (R-PROP-1) on a recursive proposition: data no,
+    ;; proof yes.
+    (ind-rejects env "(def bad () (-> PR Nat) (fun ((p PR)) (proj PR 0 p)))" "not a proof")
+    (accepted-in env "(theorem prSnd () (-> PR PR) (fun ((p PR)) (proj PR 1 p)))")
+    ;; Still not for an indexed type or several constructors.
+    (ind-rejects env "(def bad () (-> (ISing Nat.zero) True) (fun ((p (ISing Nat.zero))) (proj ISing 0 p)))"
+                 "not a structure")
+    (ind-rejects env "(def bad () (-> Two Two) (fun ((p Two)) (proj Two 0 p)))" "not a structure")))
 
 (deftest proj-reduction ()
   (let ((env (struct-env)))

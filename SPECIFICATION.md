@@ -312,10 +312,12 @@ Tests: `r-lit-2-literal-typing-needs-shape`, `r-lit-3-expansion-axioms-are-track
 
 [MATH] `proj S i e` is morally an application of the recursor of S [L4L §3.1]. Projection index i counts non-parameter fields from 0.
 
-**Structure-like.** S is structure-like when its block is not recursive (isRec is a property of the whole block, §7.7), S has zero indices, and S has exactly one constructor (`structure-like-val` in `env.lisp`). A member of a non-recursive mutual block can be structure-like. [LEAN] Lean v4.36.0 accepts a projection out of such a member (fixture `test/data/export/inductive/lean-m3.ndjson`, `saFst`).
+**Projectable.** S is projectable when S has zero indices and exactly one constructor (`projectable-val` in `env.lisp`). Its block may be recursive, directly, mutually or nested (ADR-033, SOUNDNESS.md R-PROJ-1). [LEAN] The reference kernel (v4.36.0 `infer_proj`) has no recursion test either; it allows indices (`nparams + nindices` arguments), we do not (a false REJECTED at worst). Lean, Lake and Mathlib project out of recursive structures, for example `Lean.Language.SnapshotTree`.
+
+**Structure-like.** S is structure-like when it is projectable and its block is not recursive (isRec is a property of the whole block, §7.7) (`structure-like-val` in `env.lisp`). The eta rules C-ETA-STRUCT, C-UNIT and R-IOTA-ETA need it, as the reference kernel's `is_non_rec_structure`. A member of a non-recursive mutual block can be structure-like. [LEAN] Lean v4.36.0 accepts a projection out of such a member (fixture `test/data/export/inductive/lean-m3.ndjson`, `saFst`).
 
 ```
-Γ ⊢ e : T     whnf(T) = S.{ls} ps     S structure-like     i < n
+Γ ⊢ e : T     whnf(T) = S.{ls} ps     S projectable     i < n
 c.{ls} ps : Π (b₀ : F₀) … (bₙ₋₁ : Fₙ₋₁), S ps
 ────────────────────────────────────────────────────────────────
 Γ ⊢ proj S i e : Fᵢ[proj S 0 e / b₀, …, proj S (i-1) e / bᵢ₋₁]
@@ -332,7 +334,7 @@ Steps (`proj-field-type` in `infer.lisp`):
    - every earlier field j < i on which the later field types depend must be a proof, even if field i does not use it (arena `093_projProp5`, `094_projProp6`). A non-dependent earlier data field is allowed (`091_projProp3`).
    The declared result level does not depend on reduction. So a structure whose instances are propositions only up to a conversion that the algorithm may not find (arena `bugs/proj-of-subst-prop`, `bugs/proj-of-stuck-prop`) is still treated as a proposition.
 
-Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
+Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`, `r-proj-1-projections-out-of-recursive-structures`.
 
 ---
 
@@ -347,18 +349,18 @@ Tests: `proj-typing`, `r-prop-1-projections-out-of-propositions`.
 | R-ZETA-FVAR | `x  ~>  v` | `(x : A := v) ∈ Γ` |
 | R-DELTA | `c.{ls}  ~>  v[ls/us]` | `(def c.{us} : T := v) ∈ E` or `(theorem c.{us} : T := v) ∈ E` |
 | R-IOTA | `I.rec.{ls} ps ms fs is m extra  ~>  rhs_c[ls/us] ps ms fs bs extra` | `I.rec` is a generated recursor (§7.7), `whnf(m) = c ps' bs`, c has a rule in `I.rec`, `|ps'|` is the parameter count of the constructor c, and `|bs| = nfields(c)`. The major premise m is at position `p + nmotives + nminors + nindices`. For the recursor `I.rec_k` of a nested block, c is a constructor of the nested inductive J, so `|ps'|` can differ from p (§7.7.1). |
-| R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
+| R-IOTA-K | for a K-like `I.rec`: `m ~> c.{ls'} ps'` before R-IOTA, tried on m before its whnf (ADR-032) | `whnf(type(m)) = I.{ls'} ps' is`, c is the only constructor of I, and `type(c.{ls'} ps') ≡ type(m)` [MATH] |
 | R-IOTA-ETA | for `I.rec` with I structure-like: `m ~> c.{ls} ps (proj I 0 m) … (proj I (n-1) m)` before R-IOTA | m is not a constructor application, `whnf(type(m)) = I.{ls} ps`, and `I.{ls} ps` is not a proposition (the conservative test of §4.9 step 5) [MATH; R-META] |
 | R-PROJ | `proj S i e  ~>  bᵢ` | `whnf(e) = c ps b₀ … bₙ₋₁`, c is the constructor of S, fully applied |
 | R-QUOT | `Quot.lift α r β f h q extra  ~>  f a extra` and `Quot.ind α r β h q extra  ~>  h a extra` | the head is a constant of kind `:quot` (§7.6), and `whnf(q) = Quot.mk α' r' a` with exactly 3 arguments |
 
 [MATH] Each rule preserves typing. Subject reduction holds for beta, zeta and delta under the paper's typing judgment [L4L]. Test: `prop-type-preservation-under-whnf`.
 
-`whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-QUOT and R-IOTA (with R-IOTA-K and R-IOTA-ETA) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*].
+`whnf-core` applies R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-QUOT and R-IOTA (with R-IOTA-K and R-IOTA-ETA) at the head. `whnf` adds R-DELTA. Both are in `src/kernel/reduce.lisp`. R-IOTA reduces the major premise with `whnf`, so with delta [BOOK *Reduction*]. For a K-like recursor, R-IOTA-K is tried first, on the major premise as it is, as the reference kernel does (`inductive.h`, `to_cnstr_when_K` before `whnf`); a proof whose whnf is a long computation is then never evaluated (ADR-032; `Std.Time`, `decide +kernel`).
 
 **Iota.** The rule rhs is the generated one (§7.7), never a claimed one. The parameters, motives and minors come from the recursor application, the fields from the major premise. A literal major premise is first replaced by its expansion (C-NATLIT: one step, `Nat.zero` or `Nat.succ (natLit (n-1))`; C-STRLIT: the whnf of the expansion). R-PROJ does the same for a string literal. Structure eta on the major premise (R-IOTA-ETA) applies only to structure-like types that are not propositions (R-PROP-1; arena `075_typeSingletonRecReduction`, `125_accRecNoEta`).
 
-**K.** [MATH] R-IOTA-K replaces a major premise only after the conversion check of the two types, which includes the indices. Without it, a hypothesis `h : Eq a b` would reduce as `Eq.refl a` (SOUNDNESS.md R-K-5; arena `tutorial/100_ruleKbad`, `bugs/k-rec-conv`). `infer-type` checks fully (R-PI-1). Tests: `r-k-5-k-iota-checks-indices`, `iota-nat-rec`, `iota-extra-arguments-and-list-rec`.
+**K.** [MATH] R-IOTA-K replaces a major premise only after the conversion check of the two types, which includes the indices. Without it, a hypothesis `h : Eq a b` would reduce as `Eq.refl a` (SOUNDNESS.md R-K-5; arena `tutorial/100_ruleKbad`, `bugs/k-rec-conv`). `infer-type` checks fully (R-PI-1). Tests: `r-k-5-k-iota-checks-indices`, `iota-nat-rec`, `iota-extra-arguments-and-list-rec`, `kc-kernel-iota-k-before-whnf`.
 
 **Delta scope.** R-DELTA applies to definitions and theorems.
 

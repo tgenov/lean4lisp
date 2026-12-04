@@ -18,7 +18,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `infer-let` | SPEC §4.7 T-LET | Γ ⊢ A : Sort u,  Γ ⊢ v : A',  Γ ⊢ A ≡ A',  Γ, x:A:=v ⊢ b : B   ⟹   Γ ⊢ (let x:A := v; b) : B[v/x] | `src/kernel/infer.lisp` `RULE/INFER-LET` |
 | `infer-nat-lit` | SPEC §4.8 T-NATLIT | NAT-SHAPE(E)   ⟹   Γ ⊢ natLit n : Nat | `src/kernel/infer.lisp` `RULE/INFER-NAT-LIT` |
 | `infer-pi` | SPEC §4.4 T-PI | Γ ⊢ A : Sort u,   Γ, x:A ⊢ B : Sort v   ⟹   Γ ⊢ (Πx:A. B) : Sort (imax u v) | `src/kernel/infer.lisp` `RULE/INFER-PI` |
-| `infer-proj` | SPEC §4.9 T-PROJ | Γ ⊢ e : S.{ls} ps,  S structure-like,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs) | `src/kernel/infer.lisp` `RULE/INFER-PROJ` |
+| `infer-proj` | SPEC §4.9 T-PROJ | Γ ⊢ e : S.{ls} ps,  S has one constructor and no indices,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs) | `src/kernel/infer.lisp` `RULE/INFER-PROJ` |
 | `infer-sort` | SPEC §4.1 T-SORT | params(u) ⊆ Δ   ⟹   Γ ⊢ Sort u : Sort (succ u) | `src/kernel/infer.lisp` `RULE/INFER-SORT` |
 | `infer-str-lit` | SPEC §4.8 T-STRLIT | STR-SHAPE(E)   ⟹   Γ ⊢ strLit s : String | `src/kernel/infer.lisp` `RULE/INFER-STR-LIT` |
 

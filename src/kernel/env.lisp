@@ -88,22 +88,30 @@
   (rules nil :type list :read-only t)      ; RECURSOR-RULEs, constructor order
   (k nil :type boolean :read-only t))
 
-(defun structure-like-val (env name)
-  "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9): its
-block is not recursive, it has zero indices and exactly one constructor,
-return its INDUCTIVE-VAL and the CONSTANT-INFO of the constructor.  Else NIL.
-While a block is staged (inductive.lisp), its constructors are not yet in
-the environment; then the answer is NIL, which only disables rules."
+(defun projectable-val (env name)
+  "If NAME is a projectable inductive type (SPECIFICATION.md §4.9, T-PROJ):
+it has zero indices and exactly one constructor, return its INDUCTIVE-VAL and
+the CONSTANT-INFO of the constructor.  Else NIL.  The block may be recursive
+(ADR-033).  While a block is staged (inductive.lisp), its constructors are
+not yet in the environment; then the answer is NIL."
   (let ((info (env-lookup env name)))
     (when (and info (eq (constant-kind info) :inductive))
       (let ((iv (constant-extra info)))
         (when (and (inductive-val-p iv)
-                   (not (inductive-val-is-rec iv))
                    (zerop (inductive-val-num-indices iv))
                    (= (length (inductive-val-ctors iv)) 1))
           (let ((cinfo (env-lookup env (first (inductive-val-ctors iv)))))
             (when (and cinfo (eq (constant-kind cinfo) :constructor))
               (values iv cinfo))))))))
+
+(defun structure-like-val (env name)
+  "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9):
+projectable and its block is not recursive, return its INDUCTIVE-VAL and the
+CONSTANT-INFO of the constructor.  Else NIL, which only disables rules (the
+eta rules C-ETA-STRUCT, C-UNIT and R-IOTA-ETA)."
+  (multiple-value-bind (iv cinfo) (projectable-val env name)
+    (when (and iv (not (inductive-val-is-rec iv)))
+      (values iv cinfo))))
 
 (defun inductive-prop-p (env name levels)
   "True when the inductive type NAME, at the universe LEVELS, is a family of

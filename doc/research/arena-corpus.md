@@ -376,7 +376,27 @@ Before the stage, the top items were: garbage collection (`__bzero`, `__ulock_wa
 
 ### Std and Mathlib
 
-Not done in this stage. Plan: `leanexport Std > corpus/modules/Std.ndjson` with the v4.36.0 toolchain (Std is in the toolchain, 584 MB in the arena); run it the same way as `Init`. A Mathlib module needs a Lake project that pins Mathlib to a commit for Lean v4.36.0, `lake exe cache get`, then `lake env leanexport Mathlib.X.Y`. The current CPU time per declaration (about 19 ms on `Init`, dominated by GC system time) makes Mathlib-size inputs impractical before hash-consing (ADR-010) and GC work.
+Measured 2026-12-04 (WP-STD; doc/CHECKPOINT.md has the details and ARCHITECTURE.md ADR-032, ADR-033 the fixes).
+
+How the inputs were made:
+
+- `Std`: `leanexport Std` of the v4.36.0 toolchain (as `Init`): 558 MB, 96,627 declarations, 24 s. It contains `Init`.
+- Mathlib: a Lake project outside the repository (`lakefile.toml` with `require mathlib` at `rev = "v4.36.0"`, the mathlib4 tag of commit fc4f59e5; `lean-toolchain` `leanprover/lean4:v4.36.0`). `lake update` builds the cache tool and runs `cache get` (9,117 `.ltar` files from cache.mathlib.org; `.lake` is 7.4 GB). Then `lake env leanexport Mathlib.X.Y > X.ndjson`; the toolchain's `leanexport` must be on `PATH`. The export of a module contains its whole import closure (Init, Std, Lean, Lake, Batteries, Qq, Aesop, …). `Mathlib.Logic.Basic` does not exist at this commit. `leanexport M -- D1 D2 …` exports only the closure of the named declarations, which gives small repro files.
+
+| Input | Size | Declarations | ACCEPTED | REJECTED | UNKNOWN (roots) | Wall | Max RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `Std`, before WP-STD | 558 MB | 96,627 | 96,220 | 0 | 407 (23) | 10:49 | 8.0 GB |
+| `Std` | | | 96,411 | 0 | 216 (2) | 4:37 | 5.1 GB |
+| `Mathlib.Algebra.Group.Defs`, before WP-STD | 512 MB | 113,762 | 113,510 | 25 | 227 (21) | 10:15 | 7.3 GB |
+| `Mathlib.Algebra.Group.Defs` | | | 113,749 | 0 | 13 (1) | 4:07 (loaded) | 4.8 GB |
+| `Mathlib.Data.Real.Basic` | 818 MB | 190,668 | 190,655 | 0 | 13 (1) | 7:14 (loaded) | 4.7 GB |
+
+Mode `assume` on Std gives the same counts (no extension reported). The roots before WP-STD: 21 `Std.Time` unit-conversion proofs (`decide +kernel` over `Rat`; ADR-032: K before the whnf of the major premise), and 25 projections of recursive structures from Lean, Lake and Mathlib (ADR-033). The roots after it are fuel limits (10^7 per declaration), all ACCEPTED with `--fuel 100000000`:
+
+- `Std.Tactic.BVDecide.BVExpr.bitblast.blastAdd.go._unary.eq_def` and `mkOverflowBit.go._unary.eq_def` (Std only; 214 by dependency for the two). The parked cheap projections (branch `wp-cheapproj`) accept these two but leave 4 other BVDecide roots near the bound.
+- `_private.Batteries.Data.Char.Basic.0.Char.any._proof_1` (Mathlib; 12 by dependency): `Nat.add (c + 57343) 1 ≡ Nat.add c 57344` with c free; argument congruence puts `c + 57343` in whnf, and the succ fold walks its 57,343 `Nat.succ` levels. By reading, the reference kernel's `whnf` does the same (`reduce_nat` has no free-variable guard), without fuel.
+
+`--engine kc` on Std: 96,570 ACCEPTED, 0 REJECTED, 57 UNKNOWN (3 OutOfFuel roots in BVDecide), 1 h 42 min (loaded), 7.8 GB; no decided disagreement with the CL kernel. Full Mathlib (6.3 GB, 721,845 declarations; scratch build with a 40 GB heap, 2 h cap): 248,737 ACCEPTED, 0 REJECTED, 15,529 UNKNOWN (215 fuel roots) on the first 264,266 declarations (37 %; the rest not checked). The sampled root is ACCEPTED with `--fuel 100000000`.
 
 ## Our checker before the NDJSON reader (historical)
 

@@ -320,7 +320,14 @@ reduct, or NIL if no iota step applies."
              (mi (recursor-major-index rv)))
         (when (> (length args) mi)
           (with-rule (iota)
-            (let ((major (whnf (nth mi args))))
+            (let ((major (nth mi args)))
+              ;; R-IOTA-K first, on the major premise as it is, as the
+              ;; reference kernel does (inductive.h: to_cnstr_when_K, then
+              ;; whnf).  The whnf of a proof of a K-like type can be a long
+              ;; computation that K makes unnecessary (ADR-032).
+              (when (recursor-val-k rv)
+                (setf major (%k-major rv major)))
+              (setf major (whnf major))
               ;; C-NATLIT, C-STRLIT: a literal major premise is its
               ;; expansion (literal.lisp).  NIL (no shape) leaves it stuck.
               (cond ((nat-lit-p major)
@@ -328,8 +335,6 @@ reduct, or NIL if no iota step applies."
                     ((str-lit-p major)
                      (let ((x (str-lit-expand major)))
                        (when x (setf major (whnf x))))))
-              (when (recursor-val-k rv)
-                (setf major (%k-major rv major)))
               (unless (constructor-app-p major)
                 (setf major (%struct-eta-major rv major)))
               ;; The fields start after the parameters of the CONSTRUCTOR.
