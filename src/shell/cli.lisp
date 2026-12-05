@@ -12,7 +12,8 @@
 ;;;;     --nat-extension M   trust mode of the accelerated Nat operations:
 ;;;;                         validated (default), assume or off
 ;;;;                         (doc/design/literals.md §4)
-;;;;     --fuel N            reduction fuel per declaration (CL kernel steps; a
+;;;;     --fuel N            reduction fuel per declaration (CL kernel steps,
+;;;;                         default +DEFAULT-FUEL+ = 10^8, ADR-034; a
 ;;;;                         KC engine gets N * *KC-FUEL-PER-CL-TICK* KC steps)
 ;;;;     --engine E          the kernel: cl (CL kernel, default), kc (KC kernel,
 ;;;;                         compiled), kc-ref (KC kernel on the reference

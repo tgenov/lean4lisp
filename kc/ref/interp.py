@@ -55,7 +55,7 @@ import threading
 import time
 from functools import reduce
 
-DEFAULT_FUEL = 1000000000                       # C-9
+DEFAULT_FUEL = 10000000000                      # C-9 (10^10, ADR-034)
 BUILTIN = """(data Bool (False) (True)) (data List (Nil) (Cons head tail))
              (data Fault (TypeError) (MatchFailure) (OutOfFuel))"""
 PRIMS = {"+": 2, "-": 2, "*": 2, "div": 2, "mod": 2, "<": 2, "=": 2, "equal": 2, "int?": 1}

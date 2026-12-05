@@ -410,3 +410,16 @@ Mode `assume` on Std gives the same counts (no extension reported). The roots be
 | error | 238 |
 
 All 238 tests are `error` (exit 4), not `declined`. The arena scores an error like a decline, but it is better to give exit 2 for a construct that is not supported. When the NDJSON reader is added, examine the exit code for an unsupported construct.
+
+## WP-FUEL: default fuel 10^8 (2026-12-05, ADR-034)
+
+Arena, 60 s, CL `-j 4` and KC `-j 3` side by side (accept/reject/declined/error/timeout): CL 126/94/13/0/1 -> 128/94/8/0/4, KC 125/92/0/6/11 -> 126/92/0/6/10; WRONG ACCEPT 0 in all four runs. CL newly decided: `perf/fueled-chain`, `perf/grind-ring-5`, `perf/shared-subterm` (correct accept). Declines that became timeouts because they run longer before UNKNOWN: `perf/ite-taken-branch-bad` (alone 36 s -> 370 s, still UNKNOWN), `perf/discarded-argument-match` (13 s -> 114 s, UNKNOWN). `perf/short-circuit-and` timed out under load; alone it is ACCEPTED in 39 s with both binaries. Time of all `bad/` tests: CL 104 s -> 146 s; KC 272 s -> 268 s.
+
+| Input | ACCEPTED | REJECTED | UNKNOWN | Wall (loaded) | Max RSS |
+|---|---:|---:|---:|---:|---:|
+| `Init` | 58,547 | 0 | 0 | 4:15 | 4.65 GB |
+| `Std` | 96,627 | 0 | 0 | 10:52 | 5.6 GB |
+| `Mathlib.Algebra.Group.Defs` | 113,762 | 0 | 0 | 7:46 | 4.7 GB |
+| `Mathlib.Data.Real.Basic` | 190,668 | 0 | 0 | 9:57 | 5.0 GB |
+
+`--engine kc` on Std: capped at 5 h after 42 % (40,395 ACCEPTED, 0 REJECTED, 39 UNKNOWN; the same 3 BVDecide OutOfFuel roots now at 10^10 KC steps), 7.7 GB; no decided disagreement with CL. Full Mathlib: doc/CHECKPOINT.md (WP-FUEL).

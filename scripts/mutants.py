@@ -1026,6 +1026,21 @@ MUTANTS = [
      "(if (or ,@(mapcar (lambda (x) `(has-closure-p ,x)) params))", "(if nil"),
     ("kc-strategy-no-run-start-clear", "kc/compile.lisp",
      "    (mstate-clear (cprog-mstate cprog))\n", "    nil\n"),
+    # ADR-034: the default fuel agrees on every path
+    # (test default-fuel-agrees-across-engines).
+    ("default-fuel-cl-differs", "src/kernel/reduce.lisp",
+     "(defconstant +default-fuel+ 100000000 ", "(defconstant +default-fuel+ 10000000 "),
+    ("default-fuel-kc-ref-differs", "kc/ref/interp.lisp",
+     "(defparameter *default-fuel* 10000000000 ", "(defparameter *default-fuel* 1000000000 "),
+    ("default-fuel-kc-compiled-differs", "kc/compile.lisp",
+     "(defun kc-compiled-run (cprog name args &key (fuel *default-fuel*))",
+     "(defun kc-compiled-run (cprog name args &key (fuel 1000000000))"),
+    ("default-fuel-kc-py-differs", "kc/ref/interp.py",
+     "DEFAULT_FUEL = 10000000000 ", "DEFAULT_FUEL = 1000000000 "),
+    ("default-fuel-kc-diff-differs", "kc/test/diff.py",
+     "DEFAULT_FUEL = 10000000000 ", "DEFAULT_FUEL = 1000000000 "),
+    ("default-fuel-tick-ratio-differs", "src/shell/kc-driver.lisp",
+     "(defparameter *kc-fuel-per-cl-tick* 100\n", "(defparameter *kc-fuel-per-cl-tick* 10\n"),
 ]
 
 # Equivalent mutants: defence-in-depth checks that no test input can
