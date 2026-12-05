@@ -50,7 +50,10 @@
 (defstruct (cfn (:include closure)) fn)
 (defstruct (cprog (:constructor make-cprog (table fns mstate))) table fns mstate)
 
-(defvar *fuel* 0)
+(declaim (type fixnum *fuel*))
+(defvar *fuel* 0 "The fuel left in the current run.  A fixnum: KC-COMPILED-RUN caps a
+larger budget at MOST-POSITIVE-FIXNUM (more than 4 x 10^18 steps, which no
+run reaches), so TICK uses fixnum arithmetic.")
 (defvar +true+ (internal-constant (tag "True")))
 (defvar +false+ (internal-constant (tag "False")))
 (defvar +type-error+ (internal-constant (tag "TypeError")))
@@ -74,6 +77,20 @@
 (defun p* (a b) (if (and (integerp a) (integerp b)) (* a b) (type-abort a b)))
 (defun p< (a b) (if (and (integerp a) (integerp b)) (if (< a b) +true+ +false+) (type-abort a b)))
 (defun p= (a b) (if (and (integerp a) (integerp b)) (if (= a b) +true+ +false+) (type-abort a b)))
+;; [PERF] Open-coded fixnum cases of the primitives above (WP-KC-STEP): the
+;; same value for fixnum arguments, else the full primitive.  The kernel's
+;; integers (de Bruijn indices, code points, name components, levels) are
+;; almost always fixnums.
+(defmacro define-fixnum-prim (name full op &key test)
+  `(progn (declaim (inline ,name))
+          (defun ,name (a b)
+            (if (and (typep a 'fixnum) (typep b 'fixnum))
+                ,(if test `(if (,op a b) +true+ +false+) `(,op a b))
+                (,full a b)))))
+(define-fixnum-prim p+/fx p+ +)
+(define-fixnum-prim p-/fx p- -)
+(define-fixnum-prim p</fx p< < :test t)
+(define-fixnum-prim p=/fx p= = :test t)
 (defun pdiv (a b) (if (and (integerp a) (integerp b) (/= b 0)) (values (floor a b)) (type-abort a b)))
 (defun pmod (a b) (if (and (integerp a) (integerp b) (/= b 0)) (mod a b) (type-abort a b)))
 (defun pint? (a) (if (integerp a) +true+ +false+))
@@ -81,7 +98,7 @@
   (if (or (has-closure-p a) (has-closure-p b)) (type-abort a b) (if (cequal a b) +true+ +false+)))
 
 (defparameter *native-prims*
-  '(("+" . p+) ("-" . p-) ("*" . p*) ("<" . p<) ("=" . p=) ("div" . pdiv) ("mod" . pmod)
+  '(("+" . p+/fx) ("-" . p-/fx) ("*" . p*) ("<" . p</fx) ("=" . p=/fx) ("div" . pdiv) ("mod" . pmod)
     ("int?" . pint?) ("equal" . pequal)))
 
 (defun constant-node-p (node)
@@ -161,14 +178,22 @@ call through G; SBCL still compiles a call in tail position as a tail call."
       (make-cprog table fns ms))))
 
 (defun memo-form (ms i params body)
-  "The body of define-memo function number I (C-13, kc/strategy.lisp)."
+  "The body of define-memo function number I (C-13, kc/strategy.lisp).  With
+at most 6 parameters the lookup reads the arguments (MEMO-GET-ARGS-K), and
+only a miss builds the key."
   (let ((key (if (= (length params) 1) (first params) `(list ,@params))))
     `(flet ((body () ,body))
        (if (or ,@(mapcar (lambda (x) `(has-closure-p ,x)) params))
            (body)
-           (let* ((key ,key) (h (memo-key-hash key)))
-             (multiple-value-bind (v hit slots empty) (memo-get ',ms ,i key h)
-               (if hit v (memo-put ',ms ,i key h (body) slots empty))))))))
+           ,(if (<= (length params) 6)
+                `(let ((h (memo-args-hash ,@params)))
+                   (multiple-value-bind (v hit slots empty)
+                       (,(intern (format nil "MEMO-GET-ARGS-~D" (length params)) "LEAN4LISP.KC")
+                        ',ms ,i h ,@params)
+                     (if hit v (memo-put ',ms ,i ,key h (body) slots empty))))
+                `(let* ((key ,key) (h (memo-key-hash key)))
+                   (multiple-value-bind (v hit slots empty) (memo-get ',ms ,i key h)
+                     (if hit v (memo-put ',ms ,i key h (body) slots empty)))))))))
 
 (defun kc-compiled-run (cprog name args &key (fuel *default-fuel*))
   "Call global function NAME on ARGS.  Same result format as KC-RUN; second
@@ -178,9 +203,9 @@ exported (kc/strategy.lisp)."
     (unless (and (eq (car def) :global) (= (length (second def)) (length args)))
       (fail "bad entry call ~A/~D" name (length args)))
     (mstate-clear (cprog-mstate cprog))
-    (let* ((*fuel* fuel) (args (import-values args))
+    (let* ((budget (min fuel most-positive-fixnum)) (*fuel* budget) (args (import-values args))
            (r (catch 'kc-abort (list :value (apply (gethash name (cprog-fns cprog)) args)))))
-      (values (export-result r) (- fuel *fuel*)))))
+      (values (export-result r) (- budget *fuel*)))))
 
 (defun kc-compiled-run-text (pathnames name args-text &key (fuel *default-fuel*) json)
   (kc-run-text pathnames name args-text :fuel fuel :load #'kc-compile-program

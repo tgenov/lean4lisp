@@ -1026,6 +1026,25 @@ MUTANTS = [
      "(if (or ,@(mapcar (lambda (x) `(has-closure-p ,x)) params))", "(if nil"),
     ("kc-strategy-no-run-start-clear", "kc/compile.lisp",
      "    (mstate-clear (cprog-mstate cprog))\n", "    nil\n"),
+    # WP-KC-STEP: S-1 generations, the allocation-free memo lookup, the
+    # open-coded fixnum primitives and the fixnum fuel of the compiled path.
+    ("kc-strategy-old-node-not-compared", "kc/strategy.lisp",
+     "(when (node-same k v) (setf n k) t))", "(progn (setf n k) t))"),
+    ("kc-strategy-old-node-not-moved", "kc/strategy.lisp",
+     "(old *nodes-old*) (n v))", "(old nil) (n v))"),
+    ("kc-strategy-exported-nodes-not-kept", "kc/strategy.lisp",
+     "(when (and h (twin n))", "(when nil"),
+    ("kc-strategy-kept-node-not-compared", "kc/strategy.lisp",
+     "((and (= (node-hash k) h) (node-same k v)) (return k))", "((= (node-hash k) h) (return k))"),
+    ("kc-strategy-memo-args-first-only", "kc/strategy.lisp",
+     "collect `(cequal (pop key) ,a)",
+     "collect (if (eq a (first as)) `(cequal (pop key) ,a) `(progn (pop key) t))"),
+    ("kc-prim-fixnum-less-is-less-equal", "kc/compile.lisp",
+     "(define-fixnum-prim p</fx p< < :test t)", "(define-fixnum-prim p</fx p< <= :test t)"),
+    ("kc-prim-fixnum-minus-adds", "kc/compile.lisp",
+     "(define-fixnum-prim p-/fx p- -)", "(define-fixnum-prim p-/fx p- +)"),
+    ("kc-fuel-cap-too-low", "kc/compile.lisp",
+     "(budget (min fuel most-positive-fixnum))", "(budget (min fuel 1000000))"),
     # ADR-034: the default fuel agrees on every path
     # (test default-fuel-agrees-across-engines).
     ("default-fuel-cl-differs", "src/kernel/reduce.lisp",

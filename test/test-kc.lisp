@@ -141,6 +141,29 @@
       (check (equal (multiple-value-list (mget 69)) '(:sixty-nine t)) "a key stored after a clear is found")
       (check (not (nth-value 1 (mget 5))) "the clear removed the other key"))))
 
+(deftest kc-compiled-memo-args-compare-every-argument ()
+  ;; kc/strategy.lisp MEMO-GET-ARGS-K (WP-KC-STEP) reads the arguments, not
+  ;; a key list, and must find exactly the entry that MEMO-GET finds for the
+  ;; key.  Fixnums that differ by 2^60 have the same hash, so the argument
+  ;; tuples below collide in every position: only a comparison of each
+  ;; argument tells them apart.
+  (let ((ms (lean4lisp.kc::make-mstate (vector (lean4lisp.kc::make-otab))))
+        (big (expt 2 60)))
+    (flet ((mput (k v)
+             (multiple-value-bind (old hit slots empty)
+                 (lean4lisp.kc::memo-get ms 0 k (lean4lisp.kc::memo-key-hash k))
+               (declare (ignore old hit))
+               (lean4lisp.kc::memo-put ms 0 k (lean4lisp.kc::memo-key-hash k) v slots empty)))
+           (mget (a b c)
+             (multiple-value-list
+              (lean4lisp.kc::memo-get-args-3 ms 0 (lean4lisp.kc::memo-key-hash (list a b c)) a b c))))
+      (mput (list 1 2 3) :stored)
+      (check (equal (subseq (mget 1 2 3) 0 2) '(:stored t)) "the stored tuple is found")
+      (check (= (lean4lisp.kc::memo-key-hash (list 1 2 3)) (lean4lisp.kc::memo-key-hash (list 1 2 (+ 3 big))))
+             "the hashes collide")
+      (dolist (args (list (list (+ 1 big) 2 3) (list 1 (+ 2 big) 3) (list 1 2 (+ 3 big))))
+        (check (not (second (apply #'mget args))) "~S is not the stored tuple" args)))))
+
 (deftest kc-compiled-does-not-redefine-reference ()
   ;; kc/strategy.lisp and kc/compile.lisp are in the package of
   ;; kc/ref/interp.lisp.  A definition there with the name of one in
@@ -177,6 +200,112 @@
         (check (equal (second r2) 17))
         (check (= fuel 9) "size of a shared tree: ~D steps" fuel)
         (check (eq (second (lean4lisp.kc:kc-compiled-run comp "size" (list tree))) 15))))))
+
+(deftest kc-compiled-node-generations-transparent ()
+  ;; Transparency of the S-1 generations and the kept table (ADR-035): a
+  ;; session of runs in which earlier runs export constructed values (trees
+  ;; and lists of kc/test/programs/memo.kc, so the kept table fills) and
+  ;; later runs build equal values again or receive the exported ones back,
+  ;; under tiny S-1 bounds (a switch every few nodes).  The fuel F of each
+  ;; compiled run is exact against the reference: the same result at F on
+  ;; both paths, OutOfFuel at F-1 on both.
+  (let* ((files (list (kc-path "kc/test/programs/memo.kc")))
+         (ref (lean4lisp.kc:kc-load-program files))
+         (comp (lean4lisp.kc:kc-compile-program files))
+         (oof "(abort (OutOfFuel) 0)"))
+    (flet ((show (r) (lean4lisp.kc:kc-result-string r)))
+      (for-all (g :cases 30)
+        (let ((lean4lisp.kc::*nodes* (lean4lisp.kc::make-otab))
+              (lean4lisp.kc::*nodes-old* nil)
+              (lean4lisp.kc::*nodes-kept* (lean4lisp.kc::make-ktab))
+              (lean4lisp.kc::*node-limit* (rand-elt g '(1 2 4 1000000)))
+              (lean4lisp.kc::*memo-limit* (rand-elt g '(3 40 2000000)))
+              (exported '()))
+          (dotimes (k 8)
+            (let* ((call (case (rand-below g 5)
+                           (0 (list "full" (rand-below g 5)))
+                           (1 (list "range" (rand-below g 8)))
+                           (2 (list "sizes" (rand-below g 5)))
+                           (3 (list "lists" (rand-below g 8)))
+                           (t (if exported
+                                  (list "size-or-count" (rand-elt g exported))
+                                  (list "full" 3)))))
+                   (fn (first call)) (arg (second call)))
+              ;; An exported tree goes back to "size", an exported list to "count-down".
+              (when (equal fn "size-or-count")
+                (setf fn (if (equal (lean4lisp::kc-ctor-name arg) "Cons") "count-down"
+                             (if (member (lean4lisp::kc-ctor-name arg) '("Node" "Leaf") :test #'equal) "size" "fib"))))
+              (multiple-value-bind (r fuel) (lean4lisp.kc:kc-compiled-run comp fn (list arg) :fuel 100000000)
+                (let ((want (show r)) (where (format nil "~A, node bound ~D, memo bound ~D" fn
+                                                     lean4lisp.kc::*node-limit* lean4lisp.kc::*memo-limit*)))
+                  (when (and (eq (first r) :value) (simple-vector-p (second r)))
+                    (push (second r) exported))
+                  (check (string= (show (lean4lisp.kc:kc-run ref fn (list arg) :fuel fuel)) want)
+                         "~A: reference at fuel ~D" where fuel)
+                  (check (string= (show (lean4lisp.kc:kc-compiled-run comp fn (list arg) :fuel fuel)) want)
+                         "~A: compiled again at fuel ~D" where fuel)
+                  (check (string= (show (lean4lisp.kc:kc-run ref fn (list arg) :fuel (1- fuel))) oof)
+                         "~A: reference at fuel ~D" where (1- fuel))
+                  (check (string= (show (lean4lisp.kc:kc-compiled-run comp fn (list arg) :fuel (1- fuel))) oof)
+                         "~A: compiled at fuel ~D" where (1- fuel)))))))))))
+
+(deftest kc-compiled-node-generations ()
+  ;; S-1 of the compiled path (kc/strategy.lisp, WP-KC-STEP): at the bound
+  ;; the node table starts a new generation that keeps the exported nodes,
+  ;; and a node of the previous generation is moved into the new one.  S-1
+  ;; is best effort, so the property that matters for results is that every
+  ;; node returned has the requested constructor and fields; the two others
+  ;; are the speed-up (a term of the KC environment built again in a later
+  ;; run, and a node built again just after a switch, are the same node).
+  (let ((lean4lisp.kc::*nodes* (lean4lisp.kc::make-otab))
+        (lean4lisp.kc::*nodes-old* nil)
+        (lean4lisp.kc::*nodes-kept* (lean4lisp.kc::make-ktab))
+        (pair (lean4lisp.kc:kc-sym "P")) (node (lean4lisp.kc:kc-sym "Node")) (leaf (lean4lisp.kc:kc-sym "Leaf")))
+    (let* ((comp (lean4lisp.kc:kc-compile-program (list (kc-path "kc/test/programs/memo.kc"))))
+           (tree (second (lean4lisp.kc:kc-compiled-run comp "full" (list 4))))
+           (internal (lean4lisp.kc::imported tree))
+           (lean4lisp.kc::*node-limit* 3)
+           (generations 0))
+      (labels ((fresh (i)
+                 (let ((n (lean4lisp.kc::cnode-2 pair i (- i))))
+                   (check (and (eq (svref n 0) pair) (eql (svref n 1) i) (eql (svref n 2) (- i)))
+                          "node for (P ~D ~D): ~S" i (- i) n)
+                   n))
+               (switch ()
+                 ;; fresh nodes until the next generation starts
+                 (let ((before lean4lisp.kc::*nodes*))
+                   (loop for i from (* 1000 (incf generations)) until (not (eq before lean4lisp.kc::*nodes*))
+                         do (fresh i))))
+               (build (d)
+                 (if (= d 0)
+                     (lean4lisp.kc::cnode-0 leaf)
+                     (let ((sub (build (1- d)))) (lean4lisp.kc::cnode-2 node sub sub)))))
+        (check internal "the exported tree has an internal node")
+        (dotimes (k 5) (switch))
+        (check (eq (build 4) internal) "an exported term built again after 5 generations is the same node")
+        (let ((a (fresh 7)))
+          (switch)
+          (check (eq (fresh 7) a) "a node built again after one switch is the same node")
+          (switch) (switch)
+          (fresh 7))
+        ;; Fixnums that differ by 2^60 have the same hash, so these two
+        ;; nodes collide: the old generation must compare the fields.
+        (let ((x (lean4lisp.kc::cnode-2 pair 1 2)) (big (+ 1 (expt 2 60))))
+          (switch)
+          (let ((y (lean4lisp.kc::cnode-2 pair big 2)))
+            (check (= (lean4lisp.kc::node-info x) (lean4lisp.kc::node-info y)) "the hashes collide")
+            (check (and (not (eq x y)) (eql (svref y 1) big)) "a colliding node of the old generation is not taken")))
+        ;; The same for an exported node, which is in the kept table.
+        (let* ((list (lean4lisp.kc::imported (second (lean4lisp.kc:kc-compiled-run comp "range" (list 3)))))
+               (cons-sym (svref list 0))
+               (big (+ 3 (expt 2 60))))
+          (switch)
+          (check (eq (lean4lisp.kc::cnode-2 cons-sym 3 (svref list 2)) list) "the exported list is found")
+          (let ((y (lean4lisp.kc::cnode-2 cons-sym big (svref list 2))))
+            (check (= (lean4lisp.kc::node-info list) (lean4lisp.kc::node-info y)) "the hashes collide")
+            (check (and (not (eq y list)) (eql (svref y 1) big)) "a colliding kept node is not taken")))
+        (check (>= (lean4lisp.kc::ktab-count lean4lisp.kc::*nodes-kept*) 5) "kept ~D exported nodes"
+               (lean4lisp.kc::ktab-count lean4lisp.kc::*nodes-kept*))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Level port: CL level structs -> KC values (calculus.md §6 names).
