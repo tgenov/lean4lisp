@@ -217,6 +217,38 @@ Full Mathlib (`lake env leanexport Mathlib`: 6.3 GB, 721,845 declarations, 7 min
 
 Feedback loop: `make test` 94,787 checks, 0 failures (final tree); `make kc-diff` 636 cases, 0 failures; `make traceability`: `doc/TRACEABILITY.md` changes in one line (the T-PROJ judgment), regenerated; `make tcb-size`: trusted CL 4,472 -> 4,480 (+8), `kernel/*.kc` 3,473 -> 3,503 (+30), certified path 4,396 -> 4,426. Arena (60 s, loaded machine): CL `-j 4` WRONG ACCEPT 0, 128/94/15/0/1 (unchanged); `--engine kc` `-j 3` WRONG ACCEPT 0, 125/92/0/6/15 (WP-KC-MEMO: 126/92/0/5/15; the difference is `perf/app-lam`, 54 to 57 s with the dev binary and 55 to 68 s with this one against the 60 s limit, so load). Init side by side on the loaded machine: dev 193 s, WP-STD 202 s, both ACCEPTED. Mutants (all killed, or the documented equivalents `kc-proj-prop-by-level-only` and `kc-eta-struct-for-propositions`): `iota-k*` (6, 2 new), `structure-like*` (5), `projectable*` and `proj-needs-non-recursive` (4 new), `iota-eta*` (4; the pattern of `kc-iota-eta-disabled` was updated), `eta-struct*`, `unit-eta*`, `*is-rec*` (4); the staleness check of all 453 patterns finds none stale. The full mutant run was not done.
 
+## WP-FUEL: default fuel 10^8, big-heap build, full Mathlib (2026-12-05, worktree `wp-fuel`, not merged)
+
+Approved by the user: ADR-034 (default fuel 10^7 -> 10^8 per declaration; KC machine default 10^9 -> 10^10 = 10^8 x `*kc-fuel-per-cl-tick*`), a Makefile knob `EXE_HEAP` (MiB, default 8192; `make exe EXE_HEAP=49152` for Mathlib-sized inputs), and a full Mathlib run.
+
+Changes: `src/kernel/reduce.lisp` (`+default-fuel+`), `kc/ref/interp.lisp` (`*default-fuel*`, also the compiled default), `kc/ref/interp.py`, `kc/test/diff.py`, docstrings and help (`kc-driver.lisp`, `cli.lisp`), calculus.md C-9, ARCHITECTURE.md (ADR-008 text, ADR-034), Makefile and README.md (`EXE_HEAP`). Test `default-fuel-agrees-across-engines` (CL 10^8; CL x ratio = KC reference default; the compiled `&key` default is that variable; `DEFAULT_FUEL` of interp.py and diff.py). Mutants `default-fuel-cl-differs`, `-kc-ref-differs`, `-kc-compiled-differs`, `-kc-py-differs`, `-kc-diff-differs`, `-tick-ratio-differs`.
+
+Feedback loop: `make test` 94,935 checks, 0 failures (87 s; baseline 95,850 checks in 84 s, the count varies with the random seed); `make traceability`: no diff; `make tcb-size`: unchanged (trusted CL 4,480, `kernel/*.kc` 3,503, certified 4,426: a constant changed, no line added); `make kc-diff`: 636 cases + 300 random, 0 failures (177 s). `make mutants` (full, 8 shards in parallel via `L4L_MUTANT_SHARD`, about 2 h 45 min): all 448 killed, including the 6 new `default-fuel-*`; 0 surviving or stale; the 11 documented equivalents unchanged.
+
+Arena (60 s, `-j 4` CL and `-j 3` KC side by side, before = dev 97f0e6e binary, after = this tree; classes accept/reject/declined/error/timeout):
+
+| Engine | WRONG ACCEPT | Before | After |
+|---|---:|---|---|
+| CL | 0 / 0 | 126/94/13/0/1 | 128/94/8/0/4 |
+| `--engine kc` | 0 / 0 | 125/92/0/6/11 | 126/92/0/6/10 |
+
+CL: newly decided `perf/fueled-chain` (8.7 s), `perf/grind-ring-5` (50 s), `perf/shared-subterm` (6.6 s), all correct accepts. Decline -> timeout (they now run longer before UNKNOWN): `perf/ite-taken-branch-bad` (alone: 36 s -> 370 s, still UNKNOWN, exit 2), `perf/discarded-argument-match` (13 s -> 114 s, UNKNOWN). `perf/short-circuit-and` timed out at 60 s in the loaded run; alone it is ACCEPTED in 39.4 s with both binaries (load). Time of all `bad/` tests: 104 s -> 146 s (CL), 272 s -> 268 s (KC; its loops already hit the 60 s limit). KC: `perf/app-lam` 60.4 s timeout -> 58.7 s accept (load); otherwise the same classes.
+
+Modules (CL, this tree, 8 GiB binary; loaded: 8 mutant shards and Std KC in parallel):
+
+| Input | ACCEPTED | REJECTED | UNKNOWN | Wall | Max RSS | Before (WP-STD) |
+|---|---:|---:|---:|---:|---:|---|
+| Init | 58,547 | 0 | 0 | 4:15 | 4.65 GB | 58,547 accepted, 2:58 loaded |
+| Std | 96,627 | 0 | 0 | 10:52 | 5.6 GB | 216 UNKNOWN (2 roots), 4:37 |
+| Mathlib.Algebra.Group.Defs | 113,762 | 0 | 0 | 7:46 | 4.7 GB | 13 UNKNOWN (1 root), 4:07 |
+| Mathlib.Data.Real.Basic | 190,668 | 0 | 0 | 9:57 | 5.0 GB | 13 UNKNOWN (1 root), 7:14 |
+
+The two BVDecide roots and `Char.any._proof_1` are gone: Std and both Mathlib modules are fully ACCEPTED. The wall times are not comparable with WP-STD (machine more loaded: load average about 13 on 16 cores).
+
+`--engine kc` on Std (8 GiB binary, capped at 5 h; loaded by the mutant shards for the first 2 h 40 min, then by the Mathlib run): stopped at the cap after 40,434 of 96,627 declarations (42 %): 40,395 ACCEPTED, 0 REJECTED, 39 UNKNOWN, peak RSS 7.7 GB. The UNKNOWN roots are the same three OutOfFuel roots as at 10^9 (WP-STD): `bitblast.goCache._mutual.eq_def` (alone between 2 and 2.5 h at 10^10 KC steps, from the progress samples), `blastAdd.go_denote_eq._unary`, `BVPred.bitblast.eq_1`. So the two CL fuel roots are gone on CL, but on KC 10 times the fuel does not decide these three, and each costs 10 times longer: Std with `--engine kc` no longer finishes in about 2 h (it was 1 h 42 min). No decided disagreement with the CL run (all 40,395 KC ACCEPTED are ACCEPTED by CL). The KC step cost on these declarations (WP-KC-INIT) is the limit, not the fuel bound.
+
+Full Mathlib (`Mathlib.ndjson`, 6.3 GB, 721,845 declarations; CL, mode `validated`, fuel 10^8, binary built with `make exe EXE_HEAP=49152`; 10 h cap; started 03:52 after the mutants, with Std KC still running for the first 2 h 20 min). INTERIM at 2 h 20 min (06:13): 114,874 verdicts (16 %): 112,715 ACCEPTED, 0 REJECTED, 2,159 UNKNOWN from 27 roots: 25 `[resource] reduction fuel exhausted` (8 INFER-APP, 5 CONV-REDUCE, 4 DELTA, 3 PROJ-REDUCE, 2 CONV-PROJ, 1 each INFER-PROJ, CONV-PROOF-IRREL, CONV-BINDER) and 2 `[resource] level`/split-limit roots; peak VmHWM 45 GB (while reading; 21 GB RSS while checking). The rate is lower than the WP-STD 10^7 run (264,266 in 2 h), because each fuel root now costs up to 10 times more; the 10 h cap will probably stop the run before the end. Logs: scratchpad `fuel/mathlib-cl.{ndjson,time,rss,status}`. Final numbers: TO BE FILLED when the run ends.
+
 ## Then (roadmap)
 
 - `--certify` on full Init: the reference interpreter is unchanged and impractical there (the compiled engine now takes about 37 min); fuel by number size.
@@ -228,7 +260,7 @@ Feedback loop: `make test` 94,787 checks, 0 failures (final tree); `make kc-diff
 
 ## Resume notes
 
-- SBCL needs `--dynamic-space-size 4096`; the executable build uses 8192. The Makefile and scripts set this.
+- SBCL needs `--dynamic-space-size 4096`; the executable build uses 8192 (`make exe EXE_HEAP=49152` for full Mathlib). The Makefile and scripts set this.
 - Commits are signed through 1Password. If signing fails, stop and unlock 1Password.
 - Get the Arena corpus with `make fetch-arena`.
 - The 14 KC Arena errors (host stack exhaustion, UNKNOWN) on SBCL 2.6.11 are 5 more than the 9 recorded on the earlier machine.

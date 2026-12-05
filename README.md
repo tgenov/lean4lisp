@@ -80,7 +80,8 @@ You need SBCL. You can also run `nix develop` to get it.
 
 ```sh
 make test                                     # full test suite
-make exe                                      # build build/lean4lisp
+make exe                                      # build build/lean4lisp (8 GiB heap)
+make exe EXE_HEAP=49152                       # same, 48 GiB heap (full Mathlib)
 ./build/lean4lisp check examples/accept-basics.l4l
 ./build/lean4lisp check --no-axioms examples/accept-basics.l4l
 ./build/lean4lisp rules                       # list the inference rules

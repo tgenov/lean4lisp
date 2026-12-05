@@ -306,7 +306,7 @@ Every other character outside strings and comments (for example `.`, `'`, `` ` `
 
 **C-8 equal.** `(equal a b)` first scans both a and b completely. If either contains a closure at any depth, the result is `abort((TypeError), (list a b))`. Otherwise, the result is `(True)` if a and b are the same value, and `(False)` if not. An integer is never equal to a constructed value.
 
-**C-9 Fuel accounting.** A run with fuel n can do exactly n GLOBAL and CALL steps. The step is charged after all arguments are evaluated (so an abort in an argument comes first) and before the body is entered. When a step is due and the remaining fuel is 0, the result is `abort((OutOfFuel), 0)`. For `call`, the machine first checks the closure and its arity (CALLERR). CALLERR does not consume fuel. The entry call of a run is a GLOBAL step, so it consumes 1 unit. The default fuel is 1 000 000 000.
+**C-9 Fuel accounting.** A run with fuel n can do exactly n GLOBAL and CALL steps. The step is charged after all arguments are evaluated (so an abort in an argument comes first) and before the body is entered. When a step is due and the remaining fuel is 0, the result is `abort((OutOfFuel), 0)`. For `call`, the machine first checks the closure and its arity (CALLERR). CALLERR does not consume fuel. The entry call of a run is a GLOBAL step, so it consumes 1 unit. The default fuel is 10 000 000 000 (10^10; 10^9 before ADR-034), the default CL fuel 10^8 times `*kc-fuel-per-cl-tick*` (100).
 
 **C-10 Entry call.** A run calls one global function g with argument values. If g is not a global function (or it is a primitive), or the number of arguments is not its arity, the run is rejected before evaluation, in the same way as a program that fails the static check.
 

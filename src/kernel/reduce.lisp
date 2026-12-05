@@ -22,7 +22,7 @@
 
 (in-package #:lean4lisp.kernel)
 
-(defconstant +default-fuel+ 10000000)
+(defconstant +default-fuel+ 100000000 "Per declaration, 10^8 (ADR-034).")
 
 (defvar *fuel* +default-fuel+
   "Remaining reduction and conversion steps for the current declaration.")

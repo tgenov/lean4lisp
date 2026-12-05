@@ -56,6 +56,27 @@
         (check (eq (first (lean4lisp.kc:kc-compiled-run comp "big" '())) :value))
         (check (< 0 bytes 512) "~,1F bytes of control stack per call" bytes)))))
 
+(deftest default-fuel-agrees-across-engines ()
+  ;; ADR-034: the default per-declaration fuel is the same on every path.
+  ;; CL kernel 10^8 steps; a KC engine gets *KC-FUEL-PER-CL-TICK* KC steps
+  ;; per CL step, so the KC machine default (C-9) is the product, in the
+  ;; reference interpreter kc/ref/interp.lisp, the compiled path (its &key
+  ;; default is that variable), kc/ref/interp.py and kc/test/diff.py
+  ;; (`make kc-diff` compares fuel exactly).
+  (check (= +default-fuel+ (expt 10 8)) "CL default ~D" +default-fuel+)
+  (check (= (* +default-fuel+ lean4lisp::*kc-fuel-per-cl-tick*) lean4lisp.kc:*default-fuel*)
+         "CL ~D * ~D /= KC ~D" +default-fuel+ lean4lisp::*kc-fuel-per-cl-tick* lean4lisp.kc:*default-fuel*)
+  (require :sb-introspect)
+  (let ((ll (funcall (find-symbol "FUNCTION-LAMBDA-LIST" "SB-INTROSPECT") #'lean4lisp.kc:kc-compiled-run)))
+    (check (member '(lean4lisp.kc::fuel lean4lisp.kc:*default-fuel*) (member '&key ll) :test #'equal)
+           "compiled default ~S" ll))
+  (dolist (rel '("kc/ref/interp.py" "kc/test/diff.py"))
+    (let ((value (with-open-file (in (kc-path rel))
+                   (loop for line = (read-line in nil) while line
+                         when (and (> (length line) 15) (string= "DEFAULT_FUEL = " line :end2 15))
+                           return (parse-integer line :start 15 :junk-allowed t)))))
+      (check (eql value lean4lisp.kc:*default-fuel*) "~A: DEFAULT_FUEL ~A" rel value))))
+
 (deftest kc-fuel-boundary ()
   ;; C-9: (loop 10) needs exactly 11 units on both paths.
   (dolist (fuel '(10 11))

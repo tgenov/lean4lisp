@@ -34,7 +34,7 @@
 (defparameter *kc-fuel-per-cl-tick* 100
   "KC fuel counts KC calls (calculus.md §4).  The CL fuel unit of --fuel is
 one kernel step.  A KC run gets this many KC steps per CL unit, so the
-default CL fuel 10^7 gives the default KC fuel 10^9 (C-9).")
+default CL fuel 10^8 gives the default KC fuel 10^10 (C-9, ADR-034).")
 
 (defvar *kc-reference-program* nil "The checked KC kernel program (reference interpreter).")
 (defvar *kc-compiled-program* nil "The compiled KC kernel program.")

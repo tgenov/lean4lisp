@@ -6,6 +6,13 @@
 # out of heap while compiling the KC kernel with its default).
 SBCL ?= sbcl --dynamic-space-size 4096
 
+# Heap of the saved executable in MiB (make exe).  Build configuration only:
+# the heap changes when a check stops with UNKNOWN [resource] (the heap budget
+# is 1/4 and 1/2 of it, ADR-021), never a decided verdict.  Mathlib-sized
+# inputs need more (full Mathlib: about 19 GB while reading), for example
+# make exe EXE_HEAP=49152.
+EXE_HEAP ?= 8192
+
 .PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench kc-kernel-bench kc-reader-diff
 
 all: test
@@ -18,7 +25,7 @@ test:
 
 exe:
 	# The saved image keeps this heap size (Init needs more than 4 GiB).
-	sbcl --dynamic-space-size 8192 --script scripts/build-exe.lisp
+	sbcl --dynamic-space-size $(EXE_HEAP) --script scripts/build-exe.lisp
 
 rules: exe
 	./build/lean4lisp rules

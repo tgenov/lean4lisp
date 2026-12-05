@@ -56,7 +56,7 @@
 
 (defvar *src* (or (find-package "LEAN4LISP.KC.SOURCE") (make-package "LEAN4LISP.KC.SOURCE" :use '()))
   "Private package for the symbols of KC source text.")
-(defparameter *default-fuel* 1000000000 "C-9.")
+(defparameter *default-fuel* 10000000000 "C-9 (10^10, ADR-034).")
 (defun kc-sym (name) (intern name *src*))
 (defun fail (fmt &rest args) (error "KC static error: ~?" fmt args))
 (defun src-symbol-p (x) (and x (symbolp x) (eq (symbol-package x) *src*)))
