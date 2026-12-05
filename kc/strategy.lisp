@@ -99,8 +99,22 @@ for its old entries and at least half its old size (at least 64 slots)."
      (when (> (* 2 (incf (otab-count ,tab))) (1+ (otab-mask ,tab)))
        (otab-resize ,tab (* 2 (1+ (otab-mask ,tab)))))))
 
-;;; S-1: hash-consing (best effort).  *NODES* holds canonical nodes, one
-;;; per constructor and EQL fields; it is emptied at *NODE-LIMIT* entries.
+;;; S-1: hash-consing (best effort).  A canonical node is one per
+;;; constructor and EQL fields, in one of three tables (WP-KC-STEP):
+;;;   *NODES*       the current generation; at *NODE-LIMIT* entries it
+;;;                 becomes *NODES-OLD* and a new, empty one starts;
+;;;   *NODES-KEPT*  the exported nodes (those with a twin) of every earlier
+;;;                 generation: they are part of a result that the driver
+;;;                 holds, for example the KC environment, so keeping them
+;;;                 costs table slots but no node memory;
+;;;   *NODES-OLD*   the previous generation (only read); a node found there
+;;;                 is moved into *NODES*.
+;;; A construction looks in *NODES*, then *NODES-KEPT*, then *NODES-OLD*.
+;;; So a term of the environment that a later run builds again is the same
+;;; node, and so is a node that is being built across a switch.  (With one
+;;; table that was emptied, such a term was a new node, and each memo hit on
+;;; it compared two large terms field by field: CEQUAL-NODES took two thirds
+;;; of the time on BVDecide roots.)
 (declaim (inline node-same))
 (defun node-same (a b)
   (declare (simple-vector a b) (optimize (speed 3) (safety 1)))
@@ -109,6 +123,76 @@ for its old entries and at least half its old size (at least 64 slots)."
          (loop for i of-type fixnum from 0 below n always (eql (svref a i) (svref b i))))))
 (defparameter *node-limit* 1000000 "S-1 memory bound; it does not change fuel.")
 (defvar *nodes* (make-otab))
+(defvar *nodes-old* nil "NIL or the previous generation of *NODES*; only read.")
+
+;;; The kept table holds only the nodes (one word per slot, at most half
+;;; full); the hash of a node is read from its INFO.  It grows for the life
+;;; of the process (about one entry per line of an export file), so it is
+;;; three times smaller than an OTAB.
+(defstruct (ktab (:constructor %make-ktab (slots mask)))
+  (count 0 :type fixnum) (mask 0 :type fixnum) (slots #() :type simple-vector))
+(defun make-ktab (&optional (size 1024))
+  (%make-ktab (make-array size :initial-element nil) (1- size)))
+(declaim (inline node-hash))
+(defun node-hash (n) (ash (the fixnum (node-info n)) -1))
+(defvar *nodes-kept* (make-ktab) "The exported nodes of earlier generations.")
+
+(defun ktab-find (tab h v)
+  "The node of TAB with hash H, the constructor and EQL fields of V; or NIL."
+  (declare (simple-vector v) (type fixnum h) (optimize (speed 3) (safety 1)))
+  (let ((sl (ktab-slots tab)) (mask (ktab-mask tab)))
+    (do ((j (logand h mask) (logand (1+ j) mask))) (nil)
+      (declare (type fixnum j))
+      (let ((k (svref sl j)))
+        (cond ((null k) (return nil))
+              ((and (= (node-hash k) h) (node-same k v)) (return k)))))))
+
+(defun ktab-add (tab n)
+  "Enter node N in TAB unless it is there (EQ)."
+  (declare (simple-vector n) (optimize (speed 3) (safety 1)))
+  (when (> (* 2 (1+ (ktab-count tab))) (1+ (ktab-mask tab)))
+    (let ((old (ktab-slots tab)))
+      (setf (ktab-slots tab) (make-array (* 2 (length old)) :initial-element nil)
+            (ktab-mask tab) (1- (* 2 (length old)))
+            (ktab-count tab) 0)
+      (loop for k across old when k do (ktab-add tab k))))
+  (let ((sl (ktab-slots tab)) (mask (ktab-mask tab)))
+    (do ((j (logand (node-hash n) mask) (logand (1+ j) mask))) (nil)
+      (declare (type fixnum j))
+      (let ((k (svref sl j)))
+        (cond ((null k) (setf (svref sl j) n) (incf (ktab-count tab)) (return))
+              ((eq k n) (return)))))))
+
+(defun node-generation ()
+  "Start a new generation: the exported nodes of *NODES* go to *NODES-KEPT*,
+*NODES* becomes *NODES-OLD*, and a new *NODES* (of the size that OTAB-CLEAR
+would give it) starts."
+  (let* ((tab *nodes*) (slots (otab-slots tab)) (kept *nodes-kept*))
+    (loop for j from 0 below (length slots) by 3
+          do (let ((h (svref slots j)) (n (svref slots (1+ j))))
+               (when (and h (twin n))
+                 (ktab-add kept n))))
+    (setf *nodes-old* tab
+          *nodes* (make-otab (max 64 (ash 1 (integer-length (* 2 (otab-count tab))))
+                                  (ash (1+ (otab-mask tab)) -1))))))
+
+(defun node-miss (tab i h v)
+  "V (INFO set, hash H) has no equal node in TAB (*NODES*), whose probe for
+H ended at the empty slot I.  Return the canonical node: the equal node of
+*NODES-KEPT*, else the equal node of *NODES-OLD* (entered in *NODES*), else
+V (entered in *NODES*)."
+  (declare (simple-vector v) (type fixnum h i) (optimize (speed 3) (safety 1)))
+  (let ((old *nodes-old*) (n v))
+    (or (ktab-find *nodes-kept* h v)
+        (progn
+          (when old
+            (probe (old h j)
+                   :match (let ((k (svref (otab-slots old) (1+ j))))
+                            (when (node-same k v) (setf n k) t))
+                   :empty nil))
+          (if (>= (otab-count tab) (the fixnum *node-limit*))
+              (progn (node-generation) (finish-node n))
+              (progn (otab-insert tab h i n nil) n))))))
 
 (defun finish-node (v)
   "V is #(C f1..fk 0 NIL) with its fields set.  Store its INFO; return the canonical node."
@@ -122,9 +206,7 @@ for its old entries and at least half its old size (at least 64 slots)."
     (setf (svref v n) (logior (ash h 1) c))
     (probe (tab h i)
            :match (let ((k (svref (otab-slots tab) (1+ i)))) (and (node-same k v) k))
-           :empty (if (>= (otab-count tab) *node-limit*)
-                      (progn (otab-clear tab) (finish-node v))
-                      (progn (otab-insert tab h i v nil) v)))))
+           :empty (node-miss tab i h v))))
 
 (defmacro define-cnode (k)
   "Define CNODE-K: the canonical node <C a1..aK>.  It looks the node up
@@ -144,10 +226,7 @@ before it allocates one, so a hit makes no garbage."
                          (and (= (length n) ,(+ k 3)) (eq (svref n 0) c)
                               ,@(loop for a in as for j from 1 collect `(eql (svref n ,j) ,a))
                               n))
-                :empty (let ((v (vector c ,@as (logior (ash h 1) cl) nil)))
-                         (if (>= (otab-count tab) *node-limit*)
-                             (progn (otab-clear tab) (finish-node v))
-                             (progn (otab-insert tab h i v nil) v))))))))
+                :empty (node-miss tab i h (vector c ,@as (logior (ash h 1) cl) nil)))))))
 (macrolet ((all () `(progn ,@(loop for k from 0 to 12 collect `(define-cnode ,k)))))
   (all))
 
@@ -215,6 +294,40 @@ the index of the empty slot where KEY belongs, for MEMO-PUT."
       (if (>= slot 0)
           (values (svref (otab-slots tab) (+ slot 2)) t)
           (values nil nil (otab-slots tab) empty)))))
+
+;;; [PERF] The lookup of a define-memo call (kc/compile.lisp MEMO-FORM) on
+;;; the arguments themselves, so that a hit allocates no key: MEMO-ARGS-HASH
+;;; of the arguments is MEMO-KEY-HASH of the key, and MEMO-GET-ARGS finds the
+;;; entry that MEMO-GET finds for the key (MEMO-KEY-SAME, written out for
+;;; the arity).  Only a miss builds the key, for MEMO-PUT.
+(defmacro memo-args-hash (&rest args)
+  (if (= (length args) 1)
+      `(ash (the (unsigned-byte 61) (val-info ,(first args))) -1)
+      `(let ((h 3)) (declare (type (unsigned-byte 60) h))
+         ,@(loop for a in args collect `(setf h (hmix h (ash (the (unsigned-byte 61) (val-info ,a)) -1))))
+         h)))
+
+(defmacro define-memo-get-args (k)
+  (let ((as (loop for i from 1 to k collect (intern (format nil "A~D" i) "LEAN4LISP.KC"))))
+    `(defun ,(intern (format nil "MEMO-GET-ARGS-~D" k) "LEAN4LISP.KC") (ms i h ,@as)
+       ,(format nil "MEMO-GET of the key of the ~D argument~:P A1..; second value: found." k)
+       (declare (type fixnum h) (optimize (speed 3) (safety 1)))
+       (let ((tab (svref (mstate-tables ms) i)) (slot -1))
+         (declare (type fixnum slot))
+         (let ((empty (probe (tab h j)
+                             :match (when (let ((key (svref (otab-slots tab) (+ j 1))))
+                                            ,(if (= k 1)
+                                                 `(and (not (listp key)) (cequal key a1))
+                                                 `(and (listp key)
+                                                       ,@(loop for a in as
+                                                               collect `(cequal (pop key) ,a)))))
+                                      (setf slot j) t)
+                             :empty j)))
+           (if (>= slot 0)
+               (values (svref (otab-slots tab) (+ slot 2)) t)
+               (values nil nil (otab-slots tab) empty)))))))
+(macrolet ((all () `(progn ,@(loop for k from 0 to 6 collect `(define-memo-get-args ,k)))))
+  (all))
 
 (defun memo-put (ms i key h v slots empty)
   "Store V for KEY (hash H) in table I of MS (C-13: empty all tables first at
