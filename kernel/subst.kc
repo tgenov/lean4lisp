@@ -27,9 +27,22 @@
 ;;   post: e with the loose index off (relative to the top of e, seen under
 ;;         off binders) replaced by v, and every loose index > off lowered
 ;;         by 1.  Since v is closed, v needs no lifting under binders.
-;;   rule: SPEC §2.4 (capture-avoiding substitution, O-SUB-1)
-;;   uses: none
+;;   rule: SPEC §2.4 (capture-avoiding substitution, O-SUB-1, O-SUB-3)
+;;   uses: bvars-below?, instantiate-at-node
+;; If every loose index of e is below off, e has no index off to replace
+;; and none above off to lower, so the result is e itself (O-SUB-3); the
+;; test does not depend on v, so its memo entry serves every value
+;; (ADR-036).
 (define-memo (instantiate-at e v off)
+  (if (bvars-below? e off) e (instantiate-at-node e v off)))
+
+;; CONTRACT  instantiate-at-node
+;;   pre:  as instantiate-at
+;;   post: as instantiate-at, by one step of structural recursion on e;
+;;         the subterms go back through instantiate-at
+;;   rule: SPEC §2.4 (capture-avoiding substitution, O-SUB-1)
+;;   uses: instantiate-at
+(define (instantiate-at-node e v off)
   (match e
     ((BVar i) (cond ((= i off) v)
                     ((< off i) (BVar (- i 1)))

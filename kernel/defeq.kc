@@ -35,10 +35,20 @@
 ;; CONTRACT  defeq
 ;;   pre:  s a scope; a, b well typed in s (see the file header)
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
+;;   rule: O-CONV-1, O-STR-1 (the judgment in Γ|k, k the greater
+;;         fvar-bound of a and b, is the judgment in Γ; ADR-036)
+;;   uses: defeq-in, scope-truncate, fvar-bound, int-max
+(define (defeq s a b)
+  (defeq-in (scope-truncate s (int-max (fvar-bound a) (fvar-bound b))) a b))
+
+;; CONTRACT  defeq-in
+;;   pre:  as defeq; the depth of s is the greater fvar-bound of a and b
+;;         unless they break ENC-3 (the memo key)
+;;   post: as defeq
 ;;   rule: C-REFL, C-SORT, C-PI, C-LAM, C-RED (O-CONV-1)
 ;;   uses: level-equiv, binder-defeq, head-reducible?, whnf-core,
 ;;         proof-irrel?, lazy-delta
-(define-memo (defeq s a b)
+(define-memo (defeq-in s a b)
   (cond
     ((equal a b) (True))                                       ; C-REFL
     (else

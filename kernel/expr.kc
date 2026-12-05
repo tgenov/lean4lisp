@@ -99,6 +99,24 @@
     ((Proj s i x) (has-fvar? x))
     (_ (False))))
 
+;; CONTRACT  fvar-bound
+;;   pre:  e an expression
+;;   post: 1 + the greatest level k of a (FVar k) that occurs in e, or 0
+;;         if no free variable occurs in e.  Free variables are levels, so
+;;         the bound does not change under binders.  (fvar-bound e) = 0
+;;         iff (has-fvar? e) is false.
+;;   rule: O-STR-1 (the free variables of a judgment, ADR-036)
+;;   uses: none
+(define-memo (fvar-bound e)
+  (match e
+    ((FVar k) (+ k 1))
+    ((App f a) (int-max (fvar-bound f) (fvar-bound a)))
+    ((Lam d b) (int-max (fvar-bound d) (fvar-bound b)))
+    ((Pi d b) (int-max (fvar-bound d) (fvar-bound b)))
+    ((Let t v b) (int-max (fvar-bound t) (int-max (fvar-bound v) (fvar-bound b))))
+    ((Proj s i x) (fvar-bound x))
+    (_ 0)))
+
 ; ------------------------------------------------------------------
 ; Constants that occur in a term
 

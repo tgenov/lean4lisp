@@ -27,6 +27,9 @@
 ;;@ (t-iota) => (value 20)
 ;;@ (t-iota-bad)
 ;;@ 1000 (t-church)
+;;@ (t-r-kc-9-cut) => (value (True))
+;;@ (t-r-kc-9-let) => (value (True))
+;;@ (t-r-kc-9-subst) => (value (True))
 
 (define (nm s) (Str (Anon) s))
 (define (kc s) (Const (nm s) (Nil)))
@@ -136,3 +139,27 @@
           (def "double" (arrow (nat) (nat)) (double))
           (thm "t" (eq-nat (ap (kc "double") (n-succ (n-zero))) (n-succ (n-zero)))
                (refl-nat (n-succ (n-zero)))))))
+
+; R-KC-9 (ADR-036): judgments in a context cut to the free variables of the
+; term, and the closed-subterm shortcut of instantiate-at (also in
+; test/test-kc-kernel.lisp, r-kc-9-*).
+(define (scope-of locals) (Scope (fixture) (Nil) (Ctx (length locals) (reverse locals))))
+(define (t-r-kc-9-cut)
+  (let s (scope-of (list (LocalDecl (kc "A")) (LocalDecl (kc "B")) (LocalDecl (kc "C"))))
+    (and (equal (infer s (Lam (kc "B") (Lam (kc "C") (Lam (kc "A") (FVar 0)))))
+                (Pi (kc "B") (Pi (kc "C") (Pi (kc "A") (kc "A")))))
+         (and (equal (infer s (Lam (kc "A") (Lam (kc "A") (FVar 1)))) (Pi (kc "A") (Pi (kc "A") (kc "B"))))
+              (and (equal (scope-truncate s 1) (scope-of (list (LocalDecl (kc "A")))))
+                   (not (defeq s (Lam (kc "A") (FVar 0)) (Lam (kc "A") (BVar 0)))))))))
+(define (t-r-kc-9-let)
+  (let* ((hx (ap (ap (kc "h") (FVar 0)) (FVar 0)))
+         (s (scope-of (list (LocalDecl (kc "A")) (LocalDef (kc "A") hx) (LocalDecl (kc "B"))))))
+    (and (equal (whnf s (FVar 1)) hx)
+         (and (defeq s (ap (kc "P") (FVar 1)) (ap (kc "P") hx))
+              (and (equal (infer s (Let (kc "A") (FVar 1) (ap (ap (kc "h") (BVar 0)) (BVar 0)))) (kc "A"))
+                   (not (defeq s (FVar 1) (FVar 0))))))))
+(define (t-r-kc-9-subst)
+  (and (equal (instantiate-at (BVar 2) (kc "a0") 2) (kc "a0"))
+       (and (equal (instantiate-at (BVar 3) (kc "a0") 2) (BVar 2))
+            (and (equal (instantiate-at (Lam (kc "A") (BVar 1)) (kc "a0") 1) (Lam (kc "A") (BVar 1)))
+                 (equal (instantiate-at (Lam (kc "A") (BVar 2)) (kc "a0") 1) (Lam (kc "A") (kc "a0")))))))

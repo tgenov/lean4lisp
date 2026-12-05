@@ -51,6 +51,7 @@ Expr ::= (BVar i)               bound variable, de Bruijn INDEX i ≥ 0 (0 = inn
 - When the kernel goes under a binder, in a context of depth d, it *opens* the body: it replaces `(BVar 0)` by `(FVar d)` (`instantiate`, kernel/subst.kc) and pushes one entry onto the context. The new variable is fresh because every free variable in scope has a level below d.
 - When the kernel leaves the binder, it *abstracts*: it replaces `(FVar d)` by `(BVar 0)` (`abstract`).
 - A free variable never changes its level when the context grows. So no shifting is necessary, and the kernel is deterministic: it needs no counter and no host identity.
+- `instantiate-at` returns a subterm unchanged when all its loose indices are below the offset (`bvars-below?`, kernel/expr.kc): there is nothing to replace or lower (CORRECTNESS.md O-SUB-3, ADR-036). The test does not read the substituted value, so its memo entry serves every value, and a closed subterm (for example a constant applied to free variables) is not walked again for each substitution.
 
 **Decoding.** Let Γ = x₀ : A₀, …, x_{d−1} : A_{d−1} be a context (§4). The decoding ⟦e⟧_Γ of an expression with no loose bound variable is:
 
@@ -149,6 +150,7 @@ Aux         ::= (Aux name key jname type ctors)                  ctors: a list o
 - A declaration is *unvalidated input* (SPECIFICATION.md §7). Its value field is `(None)` or `(Some e)`.
 - `(check-declaration env decl)` returns `(Ok env')` or aborts with a tag of calculus.md §5.
 - Every kernel function that implements a judgment `E; Δ; Γ ⊢ …` takes one `Scope` argument. Functions that do not depend on E, Δ or Γ (substitution, level operations) do not take it.
+- Judgment memo keys (ADR-036). `infer`, `whnf-core`, `whnf` and `defeq` are plain functions that cut the context to Γ|k, the k oldest locals, where k = `fvar-bound` of the term (for `defeq`, the greater bound of the two sides: 1 + the greatest level that occurs, 0 for a term with no free variable), and then call the `define-memo` functions `infer-in`, `whnf-core-in`, `whnf-in`, `defeq-in`. By ENC-4 every local that the term reaches (its free variables, their types and values, transitively) is in Γ|k, at the same level. So a judgment on a subterm is found again in the memo table under any deeper binder, as in the CL kernel, whose caches are keyed by the term (ADR-018). The judgment is the same in Γ and in Γ|k (strengthening, CORRECTNESS.md O-STR-1; risk R-KC-9 in SOUNDNESS.md). Below the cut, fresh variables are created at level k, k+1, …: they are fresh in Γ|k, and they are abstracted before the judgment returns, so no result mentions a level ≥ k.
 
 ## 7. Representation invariants
 

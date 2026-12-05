@@ -1286,3 +1286,347 @@ preludes, whose -thms variant is the same export with theorems appended
                        (check-file path :engine :kc :certify t :stream (make-broadcast-stream)))
                   (sb-int:unencapsulate 'certify-report 'force-difference))))
       (check (= code 3) "forced certification difference: exit ~D" code))))
+
+;;; ------------------------------------------------------------------
+;;; R-KC-9 (SOUNDNESS.md): the judgment memo keys hold the context cut to
+;;; the free variables of the term (scope-truncate, fvar-bound), and
+;;; instantiate-at returns a subterm with no loose index at or above the
+;;; offset unchanged (bvars-below?).  ADR-036, CORRECTNESS.md O-STR-1 and
+;;; O-SUB-3.  KC values are built directly; the environment is the fixture
+;;; of test/gen.lisp plus a structure PAB.mk : A -> B -> PAB.
+
+(defparameter *r-kc-9-source* "(inductive () 0 ((PAB Type ((PAB.mk (-> A B PAB))))))")
+
+(defun kv (ctor &rest fields) (apply #'lean4lisp::kc-value ctor fields))
+(defun kl (&rest items) (lean4lisp.kc:kc-list items))
+(defun kconst (n) (kv "Const" (name* n) (kl)))
+(defun kfv (k) (kv "FVar" k))
+(defun kbv (i) (kv "BVar" i))
+(defun kapp (f &rest args) (reduce (lambda (acc a) (kv "App" acc a)) args :initial-value f))
+(defun klam (d b) (kv "Lam" d b))
+(defun kpi (d b) (kv "Pi" d b))
+(defun klet (ty v b) (kv "Let" ty v b))
+(defun kproj (s i x) (kv "Proj" (name* s) i x))
+(defun kdecl (ty) (kv "LocalDecl" ty))
+(defun kdef (ty v) (kv "LocalDef" ty v))
+
+(defvar *r-kc-9-env* nil)
+(defun r-kc-9-env ()
+  "The KC environment after the fixture and *R-KC-9-SOURCE* (plain data, so
+both engines and every program can use it)."
+  (or *r-kc-9-env*
+      (setf *r-kc-9-env*
+            (let ((session (lean4lisp::make-kc-session :kc)) (env (make-empty-environment)))
+              (dolist (d (append (fixture-decls) (decls *r-kc-9-source*)))
+                (check (eq :accepted (verdict-status (check-one env d :engine session)))))
+              (lean4lisp::kc-session-env session)))))
+
+(defun r-kc-9-scope (&rest locals)
+  "The scope E; ·; x_0 : locals_0, …: LOCALS are KC Local values, oldest first."
+  (kv "Scope" (r-kc-9-env) (kl)
+      (kv "Ctx" (length locals) (apply #'kl (reverse locals)))))
+
+(defun kc-same (a b) (lean4lisp.kc::kc-equal a b))
+
+(defun r-kc-9-run (prog fn args &key (fuel 100000000))
+  "Run FN on ARGS with PROG (compiled or reference).  Values: the result
+string, and on the compiled path the fuel used."
+  (if (typep prog 'hash-table)
+      (lean4lisp.kc:kc-result-string (lean4lisp.kc:kc-run prog fn args :fuel fuel))
+      (multiple-value-bind (r used) (lean4lisp.kc:kc-compiled-run prog fn args :fuel fuel)
+        (values (lean4lisp.kc:kc-result-string r) used))))
+
+(defmacro r-kc-9-expect ((engine fn &rest args) want)
+  "FN on ARGS on ENGINE returns a value KC-equal to WANT."
+  (let ((r (gensym)))
+    `(let ((,r (kc-fn ,engine ,fn ,@args)))
+       (check (kc-same ,r ,want) "~A ~A: ~A, expected ~A" ,engine ,fn
+              (lean4lisp.kc:kc-result-string (list :value ,r))
+              (lean4lisp.kc:kc-result-string (list :value ,want))))))
+
+(deftest r-kc-9-outer-fvar-under-deep-binders ()
+  ;; A term that mentions only an outer local, under binders: the cut keeps
+  ;; that local (level 0 or 1), and the fresh variables of the binders
+  ;; (levels 1, 2, … in the cut context) never take its place.
+  (let ((a (kconst "A")) (b (kconst "B")) (c (kconst "C")))
+    (dolist (e '(:kc :kc-ref))
+      (let ((s (r-kc-9-scope (kdecl a) (kdecl b) (kdecl c))))
+        ;; λ (y1 : B) (y2 : C) (y3 : A), x0  :  B → C → A → A
+        (r-kc-9-expect (e "infer" s (klam b (klam c (klam a (kfv 0)))))
+                       (kpi b (kpi c (kpi a a))))
+        ;; λ (y : A) (z : A), x1  :  A → A → B
+        (r-kc-9-expect (e "infer" s (klam a (klam a (kfv 1)))) (kpi a (kpi a b)))
+        ;; λ (y : B), f x0  :  B → B, and its application to b0
+        (r-kc-9-expect (e "infer" s (kapp (klam b (kapp (kconst "f") (kfv 0))) (kconst "b0"))) b)
+        ;; whnf ((λ (y : C), x0) c0) = x0; whnf-core the same
+        (r-kc-9-expect (e "whnf" s (kapp (klam c (kfv 0)) (kconst "c0"))) (kfv 0))
+        (r-kc-9-expect (e "whnf-core" s (kapp (klam c (kfv 1)) (kconst "c0"))) (kfv 1))
+        ;; λ (y : A), y = λ (z : A), z under the context; λ y, x0 ≠ λ y, y
+        (check (kc-true-p (kc-fn e "defeq" s (klam a (kbv 0)) (klam a (kbv 0)))))
+        (check (not (kc-true-p (kc-fn e "defeq" s (klam a (kfv 0)) (klam a (kbv 0)))))
+               "~A: λ y, x0 ≡ λ y, y" e)
+        ;; The judgment in the full scope equals the judgment in the cut
+        ;; scope, called directly on the -in function.
+        (let ((term (klam b (klam c (kapp (kconst "h") (kfv 0) (kfv 0))))))
+          (check (kc-same (kc-fn e "infer" s term)
+                          (kc-fn e "infer-in" (r-kc-9-scope (kdecl a)) term))))))))
+
+(deftest r-kc-9-let-value-mentions-earlier-fvar ()
+  ;; x0 : A, x1 : A := h x0 x0, x2 : B.  The cut for a term that mentions
+  ;; x1 keeps x0, which the value of x1 mentions (R-ZETA-FVAR).
+  (let* ((a (kconst "A")) (b (kconst "B")) (h (kconst "h")) (p (kconst "P"))
+         (hx0 (kapp h (kfv 0) (kfv 0))))
+    (dolist (e '(:kc :kc-ref))
+      (let ((s (r-kc-9-scope (kdecl a) (kdef a hx0) (kdecl b))))
+        (r-kc-9-expect (e "whnf" s (kfv 1)) hx0)
+        (r-kc-9-expect (e "whnf-core" s (kfv 1)) hx0)
+        (r-kc-9-expect (e "infer" s (kfv 1)) a)
+        (check (kc-true-p (kc-fn e "defeq" s (kapp p (kfv 1)) (kapp p hx0))))
+        (check (kc-true-p (kc-fn e "defeq" s hx0 (kfv 1))))
+        (check (not (kc-true-p (kc-fn e "defeq" s (kfv 1) (kfv 0)))) "~A: x1 ≡ x0" e)
+        (r-kc-9-expect (e "infer" s (kapp (kconst "pa") (kfv 1))) (kapp p (kfv 1)))
+        ;; (λ (y : A), x1) a0 ≡ h x0 x0
+        (check (kc-true-p (kc-fn e "defeq" s (kapp (klam a (kfv 1)) (kconst "a0")) hx0)))
+        ;; The only free variable is in a let value: let y : A := x1; h y y
+        (let ((term (klet a (kfv 1) (kapp h (kbv 0) (kbv 0)))))
+          (r-kc-9-expect (e "infer" s term) a)
+          (r-kc-9-expect (e "whnf-core" s term) (kapp h (kfv 1) (kfv 1))))
+        ;; A let in a binder body whose value mentions x1: λ (z : B), let y := x1; y
+        (r-kc-9-expect (e "infer" s (klam b (klet a (kfv 1) (kbv 0)))) (kpi b a))
+        ;; ... and a type annotation that mentions x0 only through a let type.
+        (r-kc-9-expect (e "infer" s (klet (kapp p (kfv 0)) (kapp (kconst "pa") (kfv 0)) (kconst "a0"))) a)
+        ;; The newest local only in a let type: let y : (λ (z : B), A) x2 := a0; y
+        (r-kc-9-expect (e "infer" s (klet (kapp (klam b a) (kfv 2)) (kconst "a0") (kbv 0)))
+                       (kapp (klam b a) (kfv 2)))))))
+
+(deftest r-kc-9-proj-app-arg-and-defeq-sides ()
+  ;; The free variable only in a projection, only in an application
+  ;; argument, only on the second side of defeq, only in a binder body.
+  (let ((a (kconst "A")) (b (kconst "B")) (pab (kconst "PAB")))
+    (dolist (e '(:kc :kc-ref))
+      (let ((s (r-kc-9-scope (kdecl pab) (kdecl a) (kdef a (kconst "a0")))))
+        (r-kc-9-expect (e "infer" s (kproj "PAB" 1 (kfv 0))) b)
+        (r-kc-9-expect (e "infer" s (kproj "PAB" 0 (kfv 0))) a)
+        (r-kc-9-expect (e "whnf" s (kproj "PAB" 0 (kapp (kconst "PAB.mk") (kfv 1) (kconst "b0")))) (kfv 1))
+        (r-kc-9-expect (e "infer" s (kapp (kconst "f") (kfv 1))) b)
+        (r-kc-9-expect (e "infer" s (kpi a (kapp (kconst "P") (kfv 1)))) (kv "Sort" (kv "IMax" (kv "Succ" (kv "Zero")) (kv "Zero"))))
+        (check (kc-true-p (kc-fn e "defeq" s (kconst "a0") (kfv 2))))
+        (check (kc-true-p (kc-fn e "defeq" s (kfv 2) (kconst "a0"))))
+        (check (not (kc-true-p (kc-fn e "defeq" s (kconst "a0") (kfv 1)))) "~A: a0 ≡ x1" e)))))
+
+(deftest r-kc-9-scope-truncate-keeps-the-oldest-locals ()
+  (let* ((tys (mapcar #'kconst '("A" "B" "C" "A")))
+         (s (apply #'r-kc-9-scope (mapcar #'kdecl tys))))
+    (dolist (e '(:kc :kc-ref))
+      (r-kc-9-expect (e "scope-truncate" s 2) (apply #'r-kc-9-scope (mapcar #'kdecl (subseq tys 0 2))))
+      (r-kc-9-expect (e "scope-truncate" s 0) (r-kc-9-scope))
+      (r-kc-9-expect (e "scope-truncate" s 4) s)
+      (r-kc-9-expect (e "scope-truncate" s 6) s)
+      (r-kc-9-expect (e "fvar-bound" (klam (kfv 3) (kapp (kfv 0) (kfv 2)))) 4)
+      (r-kc-9-expect (e "fvar-bound" (klet (kconst "A") (kfv 5) (kbv 0))) 6)
+      (r-kc-9-expect (e "fvar-bound" (kproj "PAB" 0 (kfv 7))) 8)
+      (r-kc-9-expect (e "fvar-bound" (kapp (kconst "f") (kfv 1))) 2)
+      (r-kc-9-expect (e "fvar-bound" (kpi (kconst "A") (kfv 0))) 1)
+      (r-kc-9-expect (e "fvar-bound" (klam (kbv 0) (kbv 9))) 0))))
+
+(deftest r-kc-9-instantiate-at-offset-boundary ()
+  ;; Loose indices below, at and above the offset (O-SUB-1, O-SUB-3).
+  (let ((v (kconst "a0")) (a (kconst "A")))
+    (dolist (e '(:kc :kc-ref))
+      (r-kc-9-expect (e "instantiate-at" (kbv 2) v 2) v)
+      (r-kc-9-expect (e "instantiate-at" (kbv 1) v 2) (kbv 1))
+      (r-kc-9-expect (e "instantiate-at" (kbv 3) v 2) (kbv 2))
+      (r-kc-9-expect (e "instantiate-at" (klam a (kbv 2)) v 1) (klam a v))
+      (r-kc-9-expect (e "instantiate-at" (klam a (kbv 1)) v 1) (klam a (kbv 1)))
+      (r-kc-9-expect (e "instantiate-at" (klam a (kbv 3)) v 1) (klam a (kbv 2)))
+      (r-kc-9-expect (e "instantiate-at" (kapp (kbv 0) (klam a (kbv 0))) v 0) (kapp v (klam a (kbv 0))))
+      (r-kc-9-expect (e "instantiate-at" (klet a (kbv 0) (kapp (kbv 0) (kbv 1))) v 0) (klet a v (kapp (kbv 0) v)))
+      (r-kc-9-expect (e "instantiate-at" (kproj "PAB" 0 (kbv 1)) v 1) (kproj "PAB" 0 v))
+      (r-kc-9-expect (e "instantiate" (kapp (kconst "h") (kconst "a0") (kfv 3)) v) (kapp (kconst "h") (kconst "a0") (kfv 3)))
+      (r-kc-9-expect (e "bvars-below?" (kbv 2) 2) (kv "False"))
+      (r-kc-9-expect (e "bvars-below?" (kbv 1) 2) (kv "True"))
+      (r-kc-9-expect (e "bvars-below?" (klam a (kbv 1)) 0) (kv "False"))
+      (r-kc-9-expect (e "bvars-below?" (klam a (kbv 0)) 0) (kv "True"))
+      (r-kc-9-expect (e "bvars-below?" (klam a (kbv 1)) 1) (kv "True")))))
+
+;;; Cost: the reason for ADR-036.  Each judgment is the same with or
+;;; without the cut, so only fuel shows it.  The extra cost of a second,
+;;; equal judgment must not grow with the size of the term.
+
+(defun r-kc-9-chain (n)
+  "K_n: a0 for n = 0, else h K_{n-1} a0 (n distinct nodes)."
+  (if (= n 0) (kconst "a0") (kapp (kconst "h") (r-kc-9-chain (1- n)) (kconst "a0"))))
+
+(defun r-kc-9-id-type (n)
+  "G_n: A for n = 0, else (λ (t : Type), t) G_{n-1}: a closed type ≡ A."
+  (if (= n 0) (kconst "A") (kapp (klam (kv "Sort" (kv "Succ" (kv "Zero"))) (kbv 0)) (r-kc-9-id-type (1- n)))))
+
+(defun r-kc-9-fuel (fn args)
+  "The fuel of FN on ARGS: from the compiled path; the reference interpreter
+gives the same value with that fuel and OutOfFuel with one less."
+  (multiple-value-bind (r used) (r-kc-9-run (lean4lisp::kc-compiled-program) fn args)
+    (check (eql 0 (search "(value" r)) "~A: ~A" fn r)
+    (let ((ref (lean4lisp::kc-reference-program)))
+      (check (string= (r-kc-9-run ref fn args :fuel used) r) "~A: reference at ~D" fn used)
+      (check (string= (r-kc-9-run ref fn args :fuel (1- used)) "(abort (OutOfFuel) 0)")
+             "~A: reference at ~D" fn (1- used)))
+    used))
+
+(deftest r-kc-9-closed-judgment-shared-across-contexts ()
+  ;; h ((λ (y : A), K) a0) ((λ (y : B), K) b0): K is judged under y : A and
+  ;; again under y : B.  With the cut, both judgments have the key
+  ;; (E; ·, K), so the second is a memo hit, as with the CL cache keyed by
+  ;; the term (ADR-018).  Without the cut the second costs as much as the
+  ;; first, which grows with the size of K.
+  (let ((s (r-kc-9-scope)) (a (kconst "A")) (b (kconst "B")) (diffs '()))
+    (dolist (n '(8 32))
+      (let* ((k (r-kc-9-chain n))
+             (one (kapp (klam a k) (kconst "a0")))
+             (two (kapp (klam b k) (kconst "b0")))
+             (f-two (r-kc-9-fuel "infer" (list s (kapp (kconst "h") one two))))
+             (f-one (r-kc-9-fuel "infer" (list s (kapp (kconst "h") one one)))))
+        (push (- f-two f-one) diffs)))
+    (check (= (first diffs) (second diffs))
+           "the second judgment of K costs ~D steps for |K| = 32, ~D for |K| = 8"
+           (first diffs) (second diffs))))
+
+(deftest r-kc-9-closed-subterm-not-substituted-again ()
+  ;; u = λ (y : A) (z : G), z has the type Π (y : A), G → G with G closed.
+  ;; T-APP instantiates the codomain G → G with each argument of u.  With
+  ;; the shortcut, the walk of G (bvars-below?) is done once and does not
+  ;; depend on the argument; without it, each new argument walks G again.
+  (let ((s (r-kc-9-scope)) (a (kconst "A")) (diffs '()))
+    (dolist (n '(8 32))
+      (let* ((g (r-kc-9-id-type n))
+             (u (klam a (klam g (kbv 0))))
+             (gg (kpi g g))
+             (pair (klam gg (klam gg (kconst "a0"))))
+             (x (kapp u (kconst "a0")))
+             (y (kapp u (kapp (kconst "h") (kconst "a0") (kconst "a0"))))
+             (f-two (r-kc-9-fuel "infer" (list s (kapp pair x y))))
+             (f-one (r-kc-9-fuel "infer" (list s (kapp pair x x)))))
+        (push (- f-two f-one) diffs)))
+    (check (= (first diffs) (second diffs))
+           "the second substitution into G costs ~D steps for |G| = 32, ~D for |G| = 8"
+           (first diffs) (second diffs))))
+
+;;; Cache transparency (CLAUDE.md): the kernel against a variant without
+;;; the cut and without the shortcut.  The variant is the kernel source with
+;;; the whole definition of scope-truncate replaced by the identity and the
+;;; whole definition of instantiate-at by the plain walk, so it is the
+;;; kernel before ADR-036 up to fuel.  Values must be equal on random
+;;; contexts (declarations and let chains) and random terms over them, and
+;;; equal again when unused locals are pushed after them (weakening).
+
+(defun r-kc-9-replace-definition (text head new)
+  "TEXT with the top-level form that starts with HEAD (up to the next blank
+line) replaced by NEW.  HEAD must occur exactly once."
+  (let ((start (search head text)))
+    (check (and start (not (search head text :start2 (1+ start)))) "~A: not exactly once" head)
+    (let ((end (or (search (format nil "~%~%") text :start2 start) (length text))))
+      (concatenate 'string (subseq text 0 start) new (subseq text end)))))
+
+(defvar *r-kc-9-variant* nil "(compiled reference) programs of the variant kernel.")
+(defun r-kc-9-variant ()
+  (or *r-kc-9-variant*
+      (setf *r-kc-9-variant*
+            (let* ((dir (uiop:ensure-directory-pathname
+                         (merge-pathnames (format nil "l4l-r-kc-9-~D-~D/" (get-universal-time) (random 1000000000 (make-random-state t)))
+                                          (uiop:temporary-directory))))
+                   (paths '()))
+              (ensure-directories-exist dir)
+              (unwind-protect
+                   (progn
+                     (dolist (p (lean4lisp::kc-kernel-pathnames))
+                       (let* ((text (uiop:read-file-string p))
+                              (name (pathname-name p))
+                              (out (merge-pathnames (format nil "~A.kc" name) dir)))
+                         (cond ((string= name "context")
+                                (setf text (r-kc-9-replace-definition text "(define (scope-truncate s k)"
+                                                                      "(define (scope-truncate s k) s)")))
+                               ((string= name "subst")
+                                (setf text (r-kc-9-replace-definition text "(define-memo (instantiate-at e v off)"
+                                                                      "(define-memo (instantiate-at e v off) (instantiate-at-node e v off))"))))
+                         (with-open-file (o out :direction :output :if-exists :supersede :external-format :utf-8)
+                           (write-string text o))
+                         (push (namestring out) paths)))
+                     (setf paths (nreverse paths))
+                     (list (lean4lisp.kc:kc-compile-program paths) (lean4lisp.kc:kc-load-program paths)))
+                (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+
+;;; Random simply typed terms over the fixture, as KC values.  A type is a
+;;; base name ("A" "B" "C") or (:arrow X Y), as in test/gen.lisp.
+
+(defun r-kc-9-type (ty)
+  (if (consp ty) (kpi (r-kc-9-type (second ty)) (r-kc-9-type (third ty))) (kconst ty)))
+
+(defparameter *r-kc-9-constants*
+  '(("a0" . "A") ("b0" . "B") ("c0" . "C") ("f" . (:arrow "A" "B")) ("g" . (:arrow "B" "C"))
+    ("h" . (:arrow "A" (:arrow "A" "A")))))
+
+(defun r-kc-9-term (g ty locals binders depth)
+  "A KC term of simple type TY.  LOCALS: (level . type) of the context;
+BINDERS: the types of the enclosing binders, innermost first."
+  (let ((atoms (append (loop for (k . ty2) in locals when (equal ty ty2) collect (kfv k))
+                       (loop for ty2 in binders for i from 0 when (equal ty ty2) collect (kbv i))
+                       (loop for (c . ty2) in *r-kc-9-constants* when (equal ty ty2) collect (kconst c)))))
+    (flet ((sub (ty2 &optional (bs binders)) (r-kc-9-term g ty2 locals bs (1- depth))))
+      (if (or (<= depth 0) (and atoms (rand-bool g 1 3)))
+          (if atoms
+              (rand-elt g atoms)
+              ;; an arrow type with no atom: a lambda
+              (klam (r-kc-9-type (second ty)) (r-kc-9-term g (third ty) locals (cons (second ty) binders) 0)))
+          (case (rand-below g 5)
+            (0 (if (consp ty)                                       ; λ
+                   (klam (r-kc-9-type (second ty)) (sub (third ty) (cons (second ty) binders)))
+                   (sub ty)))
+            (1 (let ((x (gen-type g 1)))                            ; application
+                 (kapp (sub (list :arrow x ty)) (sub x))))
+            (2 (let ((x (gen-type g 1)))                            ; let
+                 (klet (r-kc-9-type x) (sub x) (sub ty (cons x binders)))))
+            (3 (let ((x (gen-type g 1)))                            ; β-redex
+                 (kapp (klam (r-kc-9-type x) (sub ty (cons x binders))) (sub x))))
+            (t (cond ((equal ty "A")                                ; projection
+                      (kproj "PAB" 0 (kapp (kconst "PAB.mk") (sub "A") (sub "B"))))
+                     ((equal ty "B")
+                      (kproj "PAB" 1 (kapp (kconst "PAB.mk") (sub "A") (sub "B"))))
+                     (t (sub ty)))))))))
+
+(defun r-kc-9-context (g n)
+  "N random locals, oldest first: (values locals-for-the-generator kc-locals)."
+  (let ((locals '()) (kc '()))
+    (dotimes (k n)
+      (let* ((ty (gen-type g 1))
+             (entry (if (rand-bool g)
+                        (kdef (r-kc-9-type ty) (r-kc-9-term g ty locals '() 2))
+                        (kdecl (r-kc-9-type ty)))))
+        (push (cons k ty) locals)
+        (setf kc (append kc (list entry)))))
+    (values locals kc)))
+
+(defun r-kc-9-transparency (g engine-index)
+  (destructuring-bind (actual variant)
+      (if (= engine-index 0)
+          (list (lean4lisp::kc-compiled-program) (first (r-kc-9-variant)))
+          (list (lean4lisp::kc-reference-program) (second (r-kc-9-variant))))
+    (multiple-value-bind (locals kc) (r-kc-9-context g (rand-below g 5))
+      (let* ((ty (gen-type g 2))
+             (e1 (r-kc-9-term g ty locals '() 4))
+             (e2 (r-kc-9-term g ty locals '() 4))
+             (s (apply #'r-kc-9-scope kc))
+             (junk (loop repeat (1+ (rand-below g 3)) collect (kdecl (r-kc-9-type (gen-type g 1)))))
+             (s+ (apply #'r-kc-9-scope (append kc junk))))
+        (dolist (call (list (list "infer" e1) (list "whnf" e1) (list "whnf-core" e1)
+                            (list "defeq" e1 e2) (list "infer" e2) (list "whnf" (kapp (r-kc-9-term g (list :arrow ty ty) locals '() 3) e1))))
+          (let ((want (r-kc-9-run variant (first call) (cons s (rest call)))))
+            (check (eql 0 (search "(value" want)) "variant ~A: ~A" (first call) want)
+            (check (string= (r-kc-9-run actual (first call) (cons s (rest call))) want)
+                   "~A in the scope: the kernel and the variant differ" (first call))
+            (check (string= (r-kc-9-run actual (first call) (cons s+ (rest call))) want)
+                   "~A in the scope with ~D unused locals: differs" (first call) (length junk))))))))
+
+(deftest r-kc-9-truncation-is-transparent ()
+  (for-all (g) (r-kc-9-transparency g 0)))
+
+(deftest r-kc-9-truncation-is-transparent-reference ()
+  (for-all (g :cases 20) (r-kc-9-transparency g 1)))

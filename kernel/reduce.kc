@@ -53,10 +53,20 @@
 ;; CONTRACT  whnf-core
 ;;   pre:  as head-step
 ;;   post: e' with e ~>* e' by the rules of head-step, and no head step
-;;         applies to e'
+;;         applies to e'; e' uses only free variables of level
+;;         < (fvar-bound e)
+;;   rule: O-RED-1, O-STR-1 (the reduction in Γ|k, k = fvar-bound e, is
+;;         the reduction in Γ; ADR-036)
+;;   uses: whnf-core-in, scope-truncate, fvar-bound
+(define (whnf-core s e) (whnf-core-in (scope-truncate s (fvar-bound e)) e))
+
+;; CONTRACT  whnf-core-in
+;;   pre:  as head-step; the depth of s is (fvar-bound e) unless e breaks
+;;         ENC-3 (the memo key)
+;;   post: as whnf-core
 ;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT (O-RED-1)
-;;   uses: head-step
-(define-memo (whnf-core s e)
+;;   uses: head-step, whnf-core
+(define-memo (whnf-core-in s e)
   (match (head-step s e)
     ((Some e1) (whnf-core s e1))
     ((None) e)))
@@ -388,10 +398,20 @@
 ;;         C-NATLIT, R-NATOP and R-DELTA, and no step of these applies at
 ;;         the head of e'.  nat-step comes after whnf-core and before delta
 ;;         (SPEC §5.3, "Where").
+;;         e' uses only free variables of level < (fvar-bound e).
+;;   rule: O-RED-1, O-STR-1 (the reduction in Γ|k, k = fvar-bound e, is
+;;         the reduction in Γ; ADR-036)
+;;   uses: whnf-in, scope-truncate, fvar-bound
+(define (whnf s e) (whnf-in (scope-truncate s (fvar-bound e)) e))
+
+;; CONTRACT  whnf-in
+;;   pre:  as head-step; the depth of s is (fvar-bound e) unless e breaks
+;;         ENC-3 (the memo key)
+;;   post: as whnf
 ;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT, C-NATLIT,
 ;;         R-NATOP, R-DELTA (O-RED-1)
-;;   uses: whnf-core, nat-step, delta-info, unfold
-(define-memo (whnf s e)
+;;   uses: whnf-core, nat-step, delta-info, unfold, whnf
+(define-memo (whnf-in s e)
   (let e1 (whnf-core s e)
     (match (nat-step s e1)
       ((Some r) (whnf s r))
