@@ -51,6 +51,27 @@
      (match ctx
        ((Ctx d entries) (Scope env us (Ctx (+ d 1) (Cons entry entries))))))))
 
+;; CONTRACT  scope-truncate
+;;   pre:  s a scope with context Γ = x_0 : A_0, …, x_{d-1} : A_{d-1} of
+;;         depth d; k ≥ 0
+;;   post: if k < d: the scope E; Δ; Γ|k with the k OLDEST locals
+;;         x_0 … x_{k-1} (the entries list without its d - k newest
+;;         elements; levels are unchanged, so each kept x_j is still at
+;;         position k - 1 - j); else s itself.  Γ|k is a prefix of Γ, so
+;;         it is a context (each A_j uses only levels < j, scope-push).
+;;         For k = fvar-bound e, every free variable of e, and every
+;;         local that their types and values reach, is in Γ|k (O-STR-1).
+;;   rule: O-STR-1 (strengthening: memo keys of the judgments, ADR-036)
+;;   uses: drop
+;; If k > d, some term of the caller breaks ENC-3; s is returned, so
+;; scope-local aborts on the first lookup of a missing level, as without
+;; truncation.
+(define (scope-truncate s k)
+  (match s
+    ((Scope env us ctx)
+     (match ctx
+       ((Ctx d entries) (if (< k d) (Scope env us (Ctx k (drop (- d k) entries))) s))))))
+
 ;; CONTRACT  scope-local
 ;;   pre:  s a scope with context of depth d; 0 ≤ k < d (ENC-3)
 ;;   post: the local x_k of the context

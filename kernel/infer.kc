@@ -11,13 +11,24 @@
 ;; CONTRACT  infer
 ;;   pre:  s a scope; e satisfies ENC-3 in s (it may contain loose bound
 ;;         variables: then the result is an abort (Malformed))
-;;   post: on result T: E; Δ; Γ ⊢ e : T, and T satisfies ENC-2 and ENC-3
+;;   post: on result T: E; Δ; Γ ⊢ e : T, and T satisfies ENC-2 and ENC-3;
+;;         T uses only free variables of level < (fvar-bound e)
+;;   rule: O-INF-1, O-STR-1 (the judgment in Γ|k, k = fvar-bound e, is
+;;         the judgment in Γ; ADR-036)
+;;   uses: infer-in, scope-truncate, fvar-bound
+(define (infer s e) (infer-in (scope-truncate s (fvar-bound e)) e))
+
+;; CONTRACT  infer-in
+;;   pre:  as infer; the depth of s is (fvar-bound e) unless e breaks ENC-3
+;;         (the memo key: equal judgments in contexts with the same prefix
+;;         share one entry)
+;;   post: as infer
 ;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET, T-PROJ,
 ;;         T-NATLIT, T-STRLIT (O-INF-1)
 ;;   uses: infer-sort, infer-const, infer-app, infer-lam, infer-pi,
 ;;         infer-let, infer-proj, scope-local, local-type, nat-shape?,
 ;;         str-shape?, nat-type, scope-env
-(define-memo (infer s e)
+(define-memo (infer-in s e)
   (match e
     ((BVar i) (abort (Malformed) "loose bound variable"))
     ((FVar k) (local-type (scope-local s k)))                 ; T-VAR

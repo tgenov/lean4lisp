@@ -250,7 +250,7 @@ Then SBCL compiles the result. The translator may:
 - implement the bitwise and Nat helper functions natively, if the KC definition is kept next to the native version and a property test checks their agreement;
 - memoise a function declared with `define-memo`. This is transparent because KC functions are pure.
 
-**Memo rule (ADR-016).** The memo key is the *complete* argument tuple, compared with structural equality (`equal`), never with host object identity. Context information (for example, the de Bruijn depth) is an argument, so it is always part of the key. This rule excludes, by construction, the arena bug class `open-term-cache-context`.
+**Memo rule (ADR-016).** The memo key is the *complete* argument tuple, compared with structural equality (`equal`), never with host object identity. Context information (for example, the de Bruijn depth) is an argument, so it is always part of the key. This rule excludes, by construction, the arena bug class `open-term-cache-context` for every context that the kernel program passes. Since ADR-036 the kernel program passes to its judgment functions (`infer-in`, `whnf-core-in`, `whnf-in`, `defeq-in`) the context cut to the locals that the term can reach (`scope-truncate`, kernel/encoding.md §6). That cut is part of the kernel program, not of the interpreter, so the memo rule still holds unchanged on all three paths; that the cut keeps every local the judgment reads is the kernel obligation O-STR-1 (CORRECTNESS.md; SOUNDNESS.md R-KC-9).
 
 How we establish equivalence between strategies:
 
