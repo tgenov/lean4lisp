@@ -330,6 +330,37 @@ Runs (executable of this tree, 8 GiB heap; the machine ran several of these toge
 
 The three Arena tests of the bug class that a context-dependent memo key could bring back are correct rejects on both engines: `bugs/open-term-cache-context`, `bugs/pi-closure-context`, `bugs/closure-level-subst`. The only Arena class change against the prototype run is `perf/unfold-before-literal-bad` (prototype correct reject, here timeout at 60 s on a loaded machine; CL declines it). Run alone afterwards it is a correct reject in 44.9 s (prototype run: 53.1 s), so the timeout was load.
 
+## WP-LEVELS: ADR-037 split only on zero-relevant parameters (2026-12-07, worktree `wp-levels`, not merged)
+
+Goal: the 9 UNKNOWN roots "level comparison needs 18 (20, 24) case splits" of the full Mathlib run (CL, fuel 10^8), for example `CategoryTheory.Limits.CatCospanTransformMorphism.whiskerLeft._proof_2`, `CatCospanTransform.associator._proof_2`, `CategoricalPullback.CatCommSqOver.transformObjComp._proof_2`, `Functor.whiskeringLeft₄ObjObjObjObj`, `GradedObject.ι_mapBifunctorAssociator_hom`.
+
+Root cause: the first comparison that hit the limit in each of the 9 roots (logged by wrapping `level<=`) is `X ≤ 0` with X an `imax` chain: in 8 of them `imax a1 (imax a2 … (imax an 0))` (st Z, true; the level of a proposition with n binders), in `whiskeringLeft₄ObjObjObjObj` a chain ending in `succ` (st P, false). The old split set had 18, 18, 24, 24, 20, 18, 18, 18, 18 parameters; the new one is empty for all 9. Step 1 of ADR-004 split on every parameter of every `imax` right argument (18 to 24 here), although every right argument is decided by syntax. Lean v4.36.0 (`src/kernel/level.cpp`): `is_equivalent` compares `normalize`d levels; `normalize` rebuilds `imax` with `mk_imax`, which folds `imax u 0` to `0` and `imax u l` to `max u l` when `is_not_zero(l)`. Our procedure decides at least as much (it is complete); only its split set was too large.
+
+Change (ADR-037, **Accepted 2026-12-07 by the user**): split only on the zero-relevant parameters of every `imax` right argument (SPEC §3.3: zero status st ∈ {Z, P, U}, lemmas L-ZERO and L-ZR). `src/kernel/level.lisp`: `%zero-status`, `%zero-relevant-params` replace `%definitely-zero-p`; `%imax-rhs-params` collects zr of every right argument (nested ones included); `%normal-form` removes `imax` by st, U is INVARIANT. `kernel/level.kc`: the same (`ZeroStatus`, `zero-status`, `zero-relevant-params`, `imax-rhs-params`, U aborts `MatchFailure`), same traversal order (a test compares the split sets). Limit (16) and verdicts unchanged.
+
+Repro: closure export `/home/todor/Code/mathlib-export/exports/levels9.ndjson` (`lake env leanexport` of the four modules `-- <the 9 roots>`, 1,178 declarations, 13.9 MB). Before: 9 UNKNOWN [resource] (CL, 12.6 s). After: RESULT ACCEPTED (1,178) on CL (7.9 s) and `--engine kc` (17.3 s); over all comparisons of the run the largest split set is 3 (before: 24).
+
+Tests: `r-lvl-1-imax-zero-chains-need-no-split` (the real 18- and 24-parameter Mathlib levels and the positive chain, with split limit 0), `r-lvl-1-split-set-is-zero-relevant`, `r-lvl-1-kc-kernel-imax-zero-chains` (CL, KC, KC reference), `level-zero-status-sound`, `level-split-set-agrees-with-full-split` (against the ADR-004 split and the oracle, generator `gen-level-zero-mix`), `kc-level-split-set-agrees-with-cl-kernel`, `kc-level-undecided-imax-aborts`, `kc-level-zero-status-known-cases`; 7 kc-diff cases in `kc/test/programs/level.kc`. `level-split-limit` and `kc-kernel-level-split-limit-is-resource` rebuilt so the parameters are zero-relevant. Mutants: 23 new (`level-status-*`, `level-relevant-*`, `level-split-skips-nested-rhs`, `level-unknown-imax-guessed-zero`, `kc-level-imax-always-max` and the `kc-` twins); `level-imax-always-max` re-targeted.
+
+Feedback loop: `make test` 115,040 checks, 0 failures (122 s on a loaded machine); `make traceability` no diff (no judgment string changed); `make kc-diff` 646 cases + 300 random, 0 failures (Lisp 235 s, Python 120 s); `make tcb-size`: trusted CL 4,480 → 4,500 (`level.lisp` 155 → 175), `kernel/*.kc` 3,524 → 3,542 (`level.kc` 108 → 126), certified path 4,447 → 4,465. Full mutants (`scripts/mutants.py` code, 4 shards for the first 108, then the rest in 6 shards through the same `run_mutant` after the module runs freed cores; 4 h 36 min on a machine shared with another agent's 7 shards): 497 killed (474 + 23 new), 0 surviving or stale, the 11 documented equivalents unchanged.
+
+Runs (executable of this tree, 8 GiB heap; the machine also ran another agent's 7 mutant shards and this tree's mutants, so times are upper bounds):
+
+| Run | Result | Time, max RSS |
+|---|---|---|
+| `levels9.ndjson` CL | ACCEPTED 1,178 (before: 9 UNKNOWN [resource]) | 7.9 s |
+| `levels9.ndjson` `--engine kc` | ACCEPTED 1,178 | 17.3 s |
+| `Init` CL | ACCEPTED 58,547 | 3 min 26 s, 3.70 GB |
+| `Init --engine kc` | ACCEPTED 58,547 | 18 min 46 s, 5.01 GB |
+| `Std` CL | ACCEPTED 96,627 | 8 min 58 s, 7.52 GB |
+| `Std --engine kc` | ACCEPTED 96,627 | 30 min 55 s, 6.25 GB |
+| Arena CL (60 s, `-j 1`) | WRONG ACCEPT 0, wrong reject 0; 130 accept, 94 reject, 8 declined, 6 timeout (WP-KC-CTX: 132 / 94 / 8 / 4) | 776 s |
+| Arena `--engine kc` (60 s, `-j 1`) | WRONG ACCEPT 0, wrong reject 0; 128 accept, 93 reject, 0 error, 17 timeout (WP-KC-CTX: 129 / 94 / 0 / 15) | — |
+
+The Arena differences against WP-KC-CTX are timeouts only. The timed-out tests (6 CL, 17 KC, all `perf/`) were re-run side by side (60 s, `-j 3` each) with this executable and an executable built from dev f055d94 under the same load: both time out on all 6 CL and all 17 KC tests, so the change does not cause them; the higher count against WP-KC-CTX is machine load (another agent's 7 mutant shards ran throughout). Module times were not compared side by side (loaded machine). The level tests (`level-imax-*`, `levelComp*`, `imax*`, `bugs/closure-level-subst`) keep their verdicts.
+
+Decision: ADR-037 accepted by the user on 2026-12-07.
+
 ## Then (roadmap)
 
 - `--certify` on full Init: the reference interpreter is unchanged and impractical there (the compiled engine now takes about 37 min); fuel by number size.

@@ -145,17 +145,30 @@ number of calls with their own ENV or FUEL (excluded)."
     "(theorem bad () A (fun ((x A)) (bvar 1)))"))
 
 (deftest kc-kernel-level-split-limit-is-resource ()
-  ;; SPEC §3.3: above the split limit (16 parameters in IMax right
-  ;; arguments) level<= gives UNKNOWN [resource] on every engine.
+  ;; SPEC §3.3: above the split limit (16 zero-relevant parameters of IMax
+  ;; right arguments) level<= gives UNKNOWN [resource] on every engine.
+  ;; l = (imax u1 (max u1 (max u2 ... (max u17 u1)))): all 17 are zero-relevant.
   (let* ((ps (loop for i from 1 to 17 collect (format nil "u~D" i)))
-         (l (reduce (lambda (p acc) (format nil "(imax ~A ~A)" p acc)) ps :from-end t
-                    :initial-value "u1"))
+         (l (format nil "(imax u1 ~A)"
+                    (reduce (lambda (p acc) (format nil "(max ~A ~A)" p acc)) ps :from-end t
+                            :initial-value "u1")))
          (src (format nil "(def bad (~{~A~^ ~}) (Sort (succ (max ~A ~A))) (Sort ~A))"
                       ps l l l)))
     (dolist (e '(:cl :kc :kc-ref))
       (let ((v (first (check-all (decls src) :engine e))))
         (check (equal (verdict-key v) '(:unknown :resource)) "~A: ~S ~A" e (verdict-key v)
                (verdict-message v))))))
+
+(deftest r-lvl-1-kc-kernel-imax-zero-chains ()
+  ;; R-LVL-1, ADR-037: the Mathlib levels of test-level.lisp equal 0 on
+  ;; every engine (before: UNKNOWN [resource], 18 and 24 splits).
+  (dolist (l *r-lvl-1-mathlib-chains*)
+    (let* ((ps (mapcar #'name-to-string (level-params-of (lv l))))
+           (src (format nil "(def ok (~{~A~^ ~}) (Sort 1) (Sort ~A))" ps l)))
+      (dolist (e '(:cl :kc :kc-ref))
+        (let ((v (first (check-all (decls src) :engine e))))
+          (check (equal (verdict-key v) '(:accepted :ok)) "~A: ~S ~A" e (verdict-key v)
+                 (verdict-message v)))))))
 
 (deftest kc-kernel-targeted-inputs-agree ()
   (let ((stats (make-diff-stats)))

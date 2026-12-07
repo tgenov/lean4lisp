@@ -8,6 +8,13 @@
 ;;@ (t-instantiate) => (value (Max (Succ (Succ (Zero))) (Succ (Zero))))
 ;;@ (t-dist) => (value (True))
 ;;@ (t-imax-max) => (value (True))
+;;@ (t-chain-zero) => (value (True))
+;;@ (t-status-order) => (value (True))
+;;@ (t-status-order-2) => (value (True))
+;;@ (t-nested-under-pos) => (value (True))
+;;@ (t-nested-under-pos-leq) => (value (False))
+;;@ (t-chain-split-set) => (value (Nil))
+;;@ (t-wide-chain) => (value (True))
 (define (pu) (Param (Str (Anon) "u")))
 (define (pv) (Param (Str (Anon) "v")))
 (define (pw) (Param (Str (Anon) "w")))
@@ -22,3 +29,20 @@
                            (MkPair (Str (Anon) "v") (Zero)))))
 (define (t-dist) (level-equiv (IMax (pu) (IMax (pv) (pw))) (Max (IMax (pu) (pw)) (IMax (pv) (pw)))))
 (define (t-imax-max) (level<= (IMax (pu) (pv)) (Max (pu) (pv))))
+(define (px) (Param (Str (Anon) "x")))
+; ADR-037: imax u (imax v (imax w 0)) = 0 needs no split.
+(define (t-chain-zero) (level-equiv (IMax (Succ (pu)) (IMax (pv) (IMax (Max (pw) (pu)) (Zero)))) (Zero)))
+; The zero status of max does not depend on the order of its arguments.
+(define (t-status-order) (level-equiv (IMax (pu) (Max (pv) (Succ (pw)))) (Max (pu) (Max (pv) (Succ (pw))))))
+(define (t-status-order-2) (level-equiv (IMax (pu) (Max (Succ (pw)) (pv))) (Max (pu) (Max (Succ (pw)) (pv)))))
+; A nested IMax under a positive right argument is still split (on x).
+(define (t-nested-under-pos)
+  (level-equiv (IMax (pu) (Max (Succ (pw)) (IMax (pv) (px)))) (Max (pu) (Max (Succ (pw)) (IMax (pv) (px))))))
+(define (t-nested-under-pos-leq) (level<= (IMax (pu) (Max (Succ (pw)) (IMax (pv) (px)))) (Max (pu) (Succ (pw)))))
+(define (t-chain-split-set)
+  (imax-rhs-params (IMax (Succ (pu)) (IMax (pv) (IMax (Max (pw) (pu)) (Zero)))) (Nil)))
+; 20 distinct parameters in IMax right arguments, none zero-relevant: no
+; split, so no OutOfFuel above the split limit (16).
+(define (pn k) (Param (Num (Str (Anon) "u") k)))
+(define (wide k) (if (< k 20) (IMax (Succ (pn k)) (wide (+ k 1))) (IMax (pn k) (Zero))))
+(define (t-wide-chain) (level<= (IMax (pn 0) (wide 1)) (Zero)))

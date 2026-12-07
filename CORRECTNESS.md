@@ -74,7 +74,7 @@ The contract column names the KC functions whose CONTRACT headers state the obli
 
 | ID | Obligation | Contracts (file: functions) | Status |
 |---|---|---|---|
-| O-LVL-1 | `level<=` returns True iff ⟦a⟧ ≤ ⟦b⟧ for all valuations (SPEC §3.2) | `kernel/level.kc`: level<=, level-equiv, level-split, nf<=, normal-form, definitely-zero? | sketched (SPEC §3); tested against an oracle and the CL kernel |
+| O-LVL-1 | `level<=` returns True iff ⟦a⟧ ≤ ⟦b⟧ for all valuations (SPEC §3.2) | `kernel/level.kc`: level<=, level-equiv, level-split, nf<=, normal-form, zero-status, zero-relevant-params, imax-rhs-params | sketched (SPEC §3.3, L-ZERO, L-ZR; ADR-037); tested against an oracle and the CL kernel |
 | O-LVL-2 | `level-instantiate` decodes to semantic substitution | `kernel/level.kc`: level-instantiate; `kernel/subst.kc`: instantiate-levels, levels-instantiate | open |
 | O-SUB-1 | `instantiate` decodes to capture-avoiding substitution (for a closed value, ENC-2) | `kernel/subst.kc`: instantiate, instantiate-at, instantiate-at-node, open-body | open |
 | O-SUB-2 | `abstract` is inverse to opening with a fresh level variable | `kernel/subst.kc`: abstract, abstract-at | open; tested |

@@ -13,12 +13,15 @@
 ; (Num prefix n).  Name equality is equal.
 ;
 ; Decision procedure (the same three steps as level.lisp):
-; Step 1 (case split).  Let P be the parameters that occur in the right
-;   argument of some IMax on either side.  For each p in P, split the
-;   valuations into V(p) = 0 (substitute Zero) and V(p) >= 1 (substitute
-;   (Succ (Param p))).  This is a bijection of valuations.  After the split,
-;   each right argument of an IMax is "definitely zero" or "definitely
-;   positive" by syntax (lemma L-ZERO), so IMax can be removed.
+; Step 1 (case split).  The zero status of a level (zero-status) is
+;   (StZero) if [l] = 0 for every valuation, (StPos) if [l] >= 1 for every
+;   valuation, else (StUnknown) (lemma L-ZERO).  Let P be the zero-relevant
+;   parameters (zero-relevant-params) of the right argument of every IMax on
+;   either side.  For each p in P, split the valuations into V(p) = 0
+;   (substitute Zero) and V(p) >= 1 (substitute (Succ (Param p))).  This is
+;   a bijection of valuations.  After the split, the status of each right
+;   argument of an IMax is (StZero) or (StPos), so IMax can be removed
+;   (ADR-037).
 ; Step 2 (normal form).  An IMax-free level denotes max(c, p1+k1, ..., pn+kn).
 ;   We write it (MkNF c offsets), offsets = a list of (MkPair p k).
 ; Step 3 (comparison).  max(c, pi+ki) <= max(d, qj+mj) for all valuations iff
@@ -30,6 +33,7 @@
 (data Pair (MkPair fst snd))
 (data Option (None) (Some val))
 (data NF (MkNF const offsets))
+(data ZeroStatus (StZero) (StPos) (StUnknown))
 (data KernelError (Reject) (Malformed) (Unsupported) (NeedExtension))
 
 ; ------------------------------------------------------------------
@@ -126,34 +130,58 @@
 ; ------------------------------------------------------------------
 ; Decision procedure
 
-; For a level whose parameters all occur under Succ: True if [l] = 0 for
-; every valuation, False if [l] >= 1 for every valuation.  A bare parameter
-; here is a kernel bug, so it aborts with an internal tag.
-;; CONTRACT  definitely-zero?
-;;   pre:  every parameter of l occurs under Succ (after step 1)
-;;   post: (True) iff [l]V = 0 for every V; (False) iff [l]V ≥ 1 for every V (lemma L-ZERO)
+; The zero status of l: (StZero) if [l] = 0 for every valuation, (StPos) if
+; [l] >= 1 for every valuation, (StUnknown) if the syntax does not decide
+; it.  It does not depend on the order of the arguments of Max.
+;; CONTRACT  zero-status
+;;   pre:  l a level
+;;   post: (StZero) ⇒ [l]V = 0 for every V; (StPos) ⇒ [l]V ≥ 1 for every V (lemma L-ZERO)
 ;;   rule: SPEC §3.3 L-ZERO
 ;;   uses: none
-(define (definitely-zero? l)
+(define (zero-status l)
   (match l
-    ((Zero) (True))
-    ((Succ a) (False))
-    ((Max a b) (and (definitely-zero? a) (definitely-zero? b)))
-    ((IMax a b) (definitely-zero? b))
-    ((Param n) (abort (MatchFailure) l))))
+    ((Zero) (StZero))
+    ((Succ a) (StPos))
+    ((Max a b) (match (zero-status a)
+                 ((StPos) (StPos))
+                 ((StZero) (zero-status b))
+                 ((StUnknown) (match (zero-status b)
+                                ((StPos) (StPos))
+                                ((StZero) (StUnknown))
+                                ((StUnknown) (StUnknown))))))
+    ((IMax a b) (zero-status b))
+    ((Param n) (StUnknown))))
 
-; The parameters that occur in the right argument of some IMax in l.
+; The parameters on which the zero status of l depends, added to acc.
+;; CONTRACT  zero-relevant-params
+;;   pre:  acc a list of names with no duplicates
+;;   post: acc plus the parameters at the positions zero-status reads; after replacing each by Zero or (Succ _), zero-status is (StZero) or (StPos)
+;;   rule: SPEC §3.3 step 1
+;;   uses: zero-status, adjoin
+(define (zero-relevant-params l acc)
+  (match l
+    ((Zero) acc)
+    ((Succ a) acc)
+    ((Max a b) (match (zero-status l)
+                 ((StPos) acc)
+                 ((StZero) (zero-relevant-params b (zero-relevant-params a acc)))
+                 ((StUnknown) (zero-relevant-params b (zero-relevant-params a acc)))))
+    ((IMax a b) (zero-relevant-params b acc))
+    ((Param n) (adjoin n acc))))
+
+; The split set of l: the zero-relevant parameters of the right argument of
+; every IMax in l, nested ones included.
 ;; CONTRACT  imax-rhs-params
 ;;   pre:  acc a list of names with no duplicates
-;;   post: acc plus the parameters that occur in the right argument of some IMax in l
+;;   post: acc plus the zero-relevant parameters of the right argument of every IMax in l
 ;;   rule: SPEC §3.3 step 1
-;;   uses: level-params-of
+;;   uses: zero-relevant-params
 (define (imax-rhs-params l acc)
   (match l
     ((Zero) acc)
     ((Succ a) (imax-rhs-params a acc))
     ((Max a b) (imax-rhs-params b (imax-rhs-params a acc)))
-    ((IMax a b) (imax-rhs-params a (level-params-of b acc)))
+    ((IMax a b) (imax-rhs-params a (imax-rhs-params b (zero-relevant-params b acc))))
     ((Param n) acc)))
 
 ;; CONTRACT  shift-offsets
@@ -211,18 +239,19 @@
 ; Normal form of l.  Every parameter of an IMax right argument must already
 ; be substituted away (step 1).
 ;; CONTRACT  normal-form
-;;   pre:  every IMax right argument of l is definitely zero or definitely positive (after step 1)
-;;   post: (MkNF c os) with [l]V = max(c, pi+mi) for every V
+;;   pre:  the zero status of every IMax right argument of l is (StZero) or (StPos) (after step 1)
+;;   post: (MkNF c os) with [l]V = max(c, pi+mi) for every V; aborts (MatchFailure) on (StUnknown)
 ;;   rule: SPEC §3.3 step 2
-;;   uses: nf-shift, nf-max, definitely-zero?
+;;   uses: nf-shift, nf-max, zero-status
 (define (normal-form l)
   (match l
     ((Zero) (MkNF 0 (Nil)))
     ((Succ a) (nf-shift (normal-form a) 1))
     ((Max a b) (nf-max (normal-form a) (normal-form b)))
-    ((IMax a b) (if (definitely-zero? b)
-                    (MkNF 0 (Nil))
-                    (nf-max (normal-form a) (normal-form b))))
+    ((IMax a b) (match (zero-status b)
+                  ((StZero) (MkNF 0 (Nil)))
+                  ((StPos) (nf-max (normal-form a) (normal-form b)))
+                  ((StUnknown) (abort (MatchFailure) b))))
     ((Param n) (MkNF 0 (list (MkPair n 0))))))
 
 ;; CONTRACT  max-offset
@@ -270,7 +299,7 @@
 (define (level-split-limit) 16)
 
 ;; CONTRACT  level-split
-;;   pre:  ps contains every parameter of an IMax right argument of a or b that is not split yet
+;;   pre:  ps contains every zero-relevant parameter of an IMax right argument of a or b that is not split yet
 ;;   post: (True) iff [a]V ≤ [b]V for every V
 ;;   rule: SPEC §3.3 step 1 (case split)
 ;;   uses: nf<=, normal-form, level-instantiate

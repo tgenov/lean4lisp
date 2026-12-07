@@ -114,14 +114,20 @@ This is the reference semantics; the test oracle uses it."
 ;;; ------------------------------------------------------------------
 ;;; Decision procedure
 ;;;
-;;; Step 1 (case split).  Let P be the set of parameters that occur inside the
-;;; right argument of some imax in either side.  For each p in P, the
-;;; valuations split into V(p) = 0 and V(p) >= 1.  In the second case we
-;;; write V(p) = V'(p) + 1 and substitute (succ p) for p.  This is a bijection
-;;; of valuations, so the inequality holds iff it holds in both branches.
-;;; After all of P is replaced (by zero or by succ p), each right argument of
-;;; an imax is "definitely zero" or "definitely positive" by syntax (lemma
-;;; L-ZERO in SPECIFICATION.md §3.2), so imax can be removed.
+;;; Step 1 (case split).  The zero status of a level (%zero-status) is
+;;; :zero if [l] = 0 for every valuation, :pos if [l] >= 1 for every
+;;; valuation, and :unknown otherwise (lemma L-ZERO in SPECIFICATION.md
+;;; §3.3).  The zero-relevant parameters of r are the parameters on which
+;;; the status of r depends (%zero-relevant-params).  Let P be the set of the
+;;; zero-relevant parameters of the right argument of every imax in either
+;;; side.  For each p in P, the valuations split into V(p) = 0 and V(p) >= 1.
+;;; In the second case we write V(p) = V'(p) + 1 and substitute (succ p) for
+;;; p.  This is a bijection of valuations, so the inequality holds iff it
+;;; holds in both branches.  After all of P is replaced (by zero or by
+;;; succ p), the status of every right argument of an imax is :zero or :pos,
+;;; so imax can be removed.  Choosing P smaller than "every parameter of an
+;;; imax right argument" (ADR-037) does not change the answer, only the
+;;; number of branches: imax u 0 needs no split on u.
 ;;;
 ;;; Step 2 (normal form).  An imax-free level denotes
 ;;;    max(c, p1+k1, ..., pn+kn)
@@ -132,25 +138,44 @@ This is the reference semantics; the test oracle uses it."
 ;;;   (a) c <= max(d, m1, ..., mm)   [the all-zero valuation is the worst case]
 ;;;   (b) for each pi+ki there is qj = pi with mj >= ki  [else let V(pi) grow].
 
-(defun %definitely-zero-p (l)
-  "For a level whose parameters all occur under succ: return T if [l] = 0 for
-every valuation, NIL if [l] >= 1 for every valuation."
+(defun %zero-status (l)
+  "Zero status of L, for every valuation: :ZERO if [l] = 0, :POS if [l] >= 1,
+:UNKNOWN if the syntax does not decide it.  It does not depend on the order
+of the arguments of max."
   (etypecase l
-    (level-zero t)
-    (level-succ nil)
-    (level-max (and (%definitely-zero-p (level-max-lhs l))
-                    (%definitely-zero-p (level-max-rhs l))))
-    (level-imax (%definitely-zero-p (level-imax-rhs l)))
-    (level-param (invariant "level parameter ~A not eliminated before zero test"
-                            (name-to-string (level-param-name l))))))
+    (level-zero :zero)
+    (level-succ :pos)
+    (level-max (let ((x (%zero-status (level-max-lhs l)))
+                     (y (%zero-status (level-max-rhs l))))
+                 (cond ((or (eq x :pos) (eq y :pos)) :pos)
+                       ((and (eq x :zero) (eq y :zero)) :zero)
+                       (t :unknown))))
+    (level-imax (%zero-status (level-imax-rhs l)))
+    (level-param :unknown)))
+
+(defun %zero-relevant-params (l acc)
+  "The parameters on which the zero status of L depends, added to ACC.  Each
+one sits at a position that %ZERO-STATUS reads; replacing all of them by
+zero or by succ p makes the status :ZERO or :POS."
+  (etypecase l
+    ((or level-zero level-succ) acc)
+    (level-max (if (eq (%zero-status l) :pos)
+                   acc
+                   (%zero-relevant-params (level-max-rhs l)
+                                          (%zero-relevant-params (level-max-lhs l) acc))))
+    (level-imax (%zero-relevant-params (level-imax-rhs l) acc))
+    (level-param (adjoin (level-param-name l) acc :test #'eq))))
 
 (defun %imax-rhs-params (l acc)
+  "The split set of L, added to ACC: the zero-relevant parameters of the
+right argument of every imax in L, nested ones included."
   (etypecase l
     (level-zero acc)
     (level-succ (%imax-rhs-params (level-succ-of l) acc))
     (level-max (%imax-rhs-params (level-max-rhs l) (%imax-rhs-params (level-max-lhs l) acc)))
     (level-imax (%imax-rhs-params (level-imax-lhs l)
-                                  (level-params-of (level-imax-rhs l) acc)))
+                                  (%imax-rhs-params (level-imax-rhs l)
+                                                    (%zero-relevant-params (level-imax-rhs l) acc))))
     (level-param acc)))
 
 (defun %nf-shift (nf k)
@@ -171,10 +196,12 @@ substituted away."
     (level-succ (%nf-shift (%normal-form (level-succ-of l) split-params) 1))
     (level-max (%nf-max (%normal-form (level-max-lhs l) split-params)
                         (%normal-form (level-max-rhs l) split-params)))
-    (level-imax (if (%definitely-zero-p (level-imax-rhs l))
-                    (cons 0 nil)
-                    (%nf-max (%normal-form (level-imax-lhs l) split-params)
-                             (%normal-form (level-imax-rhs l) split-params))))
+    (level-imax (case (%zero-status (level-imax-rhs l))
+                  (:zero (cons 0 nil))
+                  (:pos (%nf-max (%normal-form (level-imax-lhs l) split-params)
+                                 (%normal-form (level-imax-rhs l) split-params)))
+                  (t (invariant "imax right argument ~A not decided after the case split"
+                                (level-to-string (level-imax-rhs l))))))
     (level-param (cons 0 (list (cons (level-param-name l) 0))))))
 
 (defun %nf<= (a b)
