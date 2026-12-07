@@ -144,29 +144,32 @@ This is the extensional definition of [L4L §2.1].
 
 [ARCH] The procedure is complete and sound for the semantics of §3.2 (ARCHITECTURE.md ADR-004). The implementation is `level<=` and `level-equiv` in `src/kernel/level.lisp`.
 
-**Step 1: case split.** Let P be the set of parameters that occur anywhere inside the right argument of some `imax`, in a or in b. Take one p ∈ P. Every valuation has V(p) = 0 or V(p) ≥ 1.
+**Zero status (lemma L-ZERO).** The zero status st(l) ∈ {Z, P, U} of a level is defined by syntax, for levels that may contain parameters:
+
+- st(`zero`) = Z, st(`succ _`) = P, st(`param p`) = U;
+- st(`max x y`) = P if st(x) = P or st(y) = P; Z if st(x) = st(y) = Z; U otherwise;
+- st(`imax x y`) = st(y).
+
+*Lemma L-ZERO.* If st(l) = Z then `[l]V = 0` for every V; if st(l) = P then `[l]V ≥ 1` for every V.
+
+*Proof sketch.* By induction on l, with the clauses of §3.2: `[succ x]V ≥ 1`; `[max x y]V` is at least each side and is 0 when both are 0; `[imax x y]V` is 0 when `[y]V = 0` and at least `[y]V` otherwise. U claims nothing. st does not depend on the order of the arguments of `max`. The procedure `%zero-status` (`zero-status` in KC) computes st.
+
+The *zero-relevant parameters* zr(l) are the parameters at the positions that st reads: zr(`zero`) = zr(`succ _`) = ∅; zr(`param p`) = {p}; zr(`max x y`) = ∅ if st(`max x y`) = P, else zr(x) ∪ zr(y); zr(`imax x y`) = zr(y).
+
+*Lemma L-ZR.* Let σ replace each p ∈ zr(l) by `zero` or by `succ p` (and any other parameters by anything). Then st(l[σ]) ∈ {Z, P}.
+
+*Proof sketch.* By induction on l. A replaced parameter gets status Z or P. Substitution keeps the status Z of `zero` and P of `succ _`, so it keeps Z and P of every subterm (st reads no position below a `succ` and no left argument of an `imax`). For `max x y` with st P, one side keeps P. Otherwise both sides are decided by induction, so `max` is too. For `imax x y`, y is decided by induction.
+
+**Step 1: case split.** Let P be the union of zr(r) over the right argument r of every `imax` in a or in b, nested ones included (ADR-037). Take one p ∈ P. Every valuation has V(p) = 0 or V(p) ≥ 1.
 
 - Branch 0: substitute `zero` for p on both sides.
 - Branch S: substitute `succ p` for p on both sides.
 
-The map V ↦ V' with V'(p) = V(p) − 1 is a bijection from the valuations with V(p) ≥ 1 onto all valuations. Branch S under V' has the same values as the original under V. So `a ≤ b` holds iff it holds in both branches. Repeat for each p ∈ P.
+The map V ↦ V' with V'(p) = V(p) − 1 is a bijection from the valuations with V(p) ≥ 1 onto all valuations. Branch S under V' has the same values as the original under V. So `a ≤ b` holds iff it holds in both branches. This holds for any choice of P; the choice only decides whether imax can be removed afterwards. Repeat for each p ∈ P.
 
-*Lemma L-ZERO.* Take a level in which every parameter of every `imax` right argument has been replaced by `zero` or by `succ p`. Then each `imax` right argument r is either:
+After all of P is replaced, L-ZR gives st(r) ∈ {Z, P} for the right argument r of every `imax`: a replacement for another `imax` only turns U into Z or P (L-ZR's induction). By L-ZERO, each `imax x r` becomes `zero` (st(r) = Z) or `max x r` (st(r) = P). After this the level contains no `imax`. If an `imax` right argument still had status U, step 2 would signal an internal error (INVARIANT, KC abort), never guess; L-ZR shows this does not happen.
 
-- definitely zero (`[r]V = 0` for all V), or
-- definitely positive (`[r]V ≥ 1` for all V).
-
-The procedure `%definitely-zero-p` decides which.
-
-*Proof sketch.* By induction on r:
-
-- `zero` is zero.
-- `succ _` is positive.
-- `max x y` is zero iff both x and y are zero.
-- `imax x y` is zero iff y is zero.
-- A bare parameter cannot occur, because every parameter now sits under `succ`.
-
-Applying L-ZERO, each `imax a r` becomes `zero` (if r is zero) or `max a r` (if r is positive). After this the level contains no `imax`.
+Example: in `imax u (imax v 0)` the right argument has st Z and zr ∅, so P = ∅ and the level is 0 without a split. Splitting on every parameter of every right argument (the earlier rule) gives the same answer with 2^|P| times the work; Lean's `mk_imax` folds `imax u 0` to 0 in the same way [SRC-K].
 
 **Step 2: normal form.** Every `imax`-free level denotes `max(c, p₁+k₁, …, pₙ+kₙ)`: one constant c ≥ 0, and at most one offset per distinct parameter. The procedure computes it by structural recursion:
 
@@ -185,11 +188,11 @@ This is valid because `succ (max x y) = max (succ x) (succ y)`, and `max` is ass
 - (⇐) Under any V, each entry of A is at most some entry of B. Case (a): every entry of B is at least its offset, so `max(d, mⱼ) ≤ [B]V`. Case (b): `pᵢ+kᵢ ≤ pᵢ+mⱼ`.
 - (⇒) If (a) fails, the all-zero valuation is a counterexample. If (b) fails for `pᵢ+kᵢ`, set V(pᵢ) larger than every constant and offset in B, and set every other parameter to 0. B's value then has no dominating entry, so `[A]V > [B]V`.
 
-**Resource bound.** The procedure makes at most 2^|P| comparisons. If |P| exceeds `*level-split-limit*` (default 16), it signals RESOURCE-EXHAUSTED (verdict UNKNOWN) [ARCH]. It never guesses.
+**Resource bound.** The procedure makes at most 2^|P| comparisons, P as in step 1. If |P| exceeds `*level-split-limit*` (default 16), it signals RESOURCE-EXHAUSTED (verdict UNKNOWN) [ARCH]. It never guesses.
 
 **Divergence D-1.** The reference kernel uses a normalisation procedure that may be incomplete [SRC-K]. Our procedure can accept a level equation that Lean rejects, but only if the equation is semantically valid. SOUNDNESS.md records this as D-1.
 
-Evidence: tests `level-oracle-agreement`, `level-equiv-is-equivalence`, `level-leq-stable-under-substitution`, `level-leq`.
+Evidence: tests `level-oracle-agreement`, `level-equiv-is-equivalence`, `level-leq-stable-under-substitution`, `level-leq`, `level-zero-status-sound`, `level-split-set-agrees-with-full-split`, `r-lvl-1-imax-zero-chains-need-no-split`, `r-lvl-1-split-set-is-zero-relevant`.
 
 ---
 

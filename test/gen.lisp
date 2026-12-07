@@ -131,6 +131,23 @@ a short description of the defect."
         (1 (mk-max (gen-level g (1- depth)) (gen-level g (1- depth))))
         (2 (mk-imax (gen-level g (1- depth)) (gen-level g (1- depth)))))))
 
+(defun gen-level-zero-mix (g depth)
+  "Like GEN-LEVEL, but imax right arguments are often a max of a parameter
+and a successor (in both orders) or an imax chain ending in 0: the shapes
+whose zero status needs no case split (ADR-037)."
+  (if (or (zerop depth) (rand-bool g 1 3))
+      (gen-level g 0)
+      (case (rand-below g 5)
+        (0 (mk-succ (gen-level-zero-mix g (1- depth))))
+        (1 (mk-max (gen-level-zero-mix g (1- depth)) (gen-level-zero-mix g (1- depth))))
+        (2 (mk-imax (gen-level-zero-mix g (1- depth)) (gen-level-zero-mix g (1- depth))))
+        (3 (let ((p (mk-param (rand-elt g *level-param-names*)))
+                 (s (mk-succ (gen-level-zero-mix g (1- depth)))))
+             (mk-imax (gen-level-zero-mix g (1- depth))
+                      (if (rand-bool g 1 2) (mk-max p s) (mk-max s p)))))
+        (4 (mk-imax (gen-level-zero-mix g (1- depth))
+                    (mk-imax (gen-level-zero-mix g (1- depth)) (level-zero)))))))
+
 (defun level-size (l)
   (cond ((level-succ-p l) (1+ (level-size (level-succ-of l))))
         ((or (level-max-p l) (level-imax-p l)) (+ 1 (level-size (level-lhs l)) (level-size (level-rhs l))))

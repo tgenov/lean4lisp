@@ -366,3 +366,54 @@
         (check (and (eq ref want) (eq comp want))
                "level<= ~A ~A: CL ~A, KC reference ~A, KC compiled ~A"
                (level-to-string a) (level-to-string b) want ref comp)))))
+
+(defun kc-names (names)
+  "A CL list of names as a KC list."
+  (reduce (lambda (n acc) (kc-con "Cons" (name->kc n) acc)) names
+          :from-end t :initial-value (kc-con "Nil")))
+
+(deftest kc-level-split-set-agrees-with-cl-kernel ()
+  ;; ADR-037: the KC split set (imax-rhs-params) is the CL split set, in the
+  ;; same order, and level<= agrees with the CL kernel, on levels with
+  ;; max of a parameter and a successor inside imax right arguments.
+  (multiple-value-bind (ref comp) (kc-level-programs)
+    (for-all (g)
+      (let* ((a (gen-level-zero-mix g 4)) (b (gen-level-zero-mix g 4)) (want (level<= a b))
+             (ps (lean4lisp.kernel::%imax-rhs-params b (lean4lisp.kernel::%imax-rhs-params a '())))
+             (args (list (level->kc b)
+                         (second (lean4lisp.kc:kc-run ref "imax-rhs-params"
+                                                      (list (level->kc a) (kc-con "Nil")))))))
+        (check (lean4lisp.kc::kc-equal (second (lean4lisp.kc:kc-run ref "imax-rhs-params" args))
+                                       (kc-names ps))
+               "split set of ~A, ~A" (level-to-string a) (level-to-string b))
+        (check (lean4lisp.kc::kc-equal (second (lean4lisp.kc:kc-compiled-run comp "imax-rhs-params" args))
+                                       (kc-names ps))
+               "compiled split set of ~A, ~A" (level-to-string a) (level-to-string b))
+        (multiple-value-bind (r c) (kc-level<= a b)
+          (check (and (eq r want) (eq c want))
+                 "level<= ~A ~A: CL ~A, KC reference ~A, KC compiled ~A"
+                 (level-to-string a) (level-to-string b) want r c))))))
+
+(deftest kc-level-undecided-imax-aborts ()
+  ;; Fail closed: normal-form of an IMax whose right argument has status
+  ;; (StUnknown) aborts (an internal error), as the CL kernel signals
+  ;; KERNEL-INVARIANT-VIOLATION; it never guesses zero or positive.
+  (check-signals kernel-invariant-violation (level-normal-form (lv "(imax u v)")))
+  (check-signals kernel-invariant-violation (level-normal-form (lv "(imax u (max (succ w) (imax v x)))")))
+  (multiple-value-bind (ref comp) (kc-level-programs)
+    (dolist (s '("(imax u v)" "(imax u (max (succ w) (imax v x)))"))
+      (dolist (r (list (lean4lisp.kc:kc-run ref "normal-form" (list (level->kc (lv s))))
+                       (lean4lisp.kc:kc-compiled-run comp "normal-form" (list (level->kc (lv s))))))
+        (check (eq (first r) :abort) "normal-form ~A: ~S" s (first r))))))
+
+(deftest kc-level-zero-status-known-cases ()
+  ;; The zero status, both orders of max, on both KC paths.
+  (multiple-value-bind (ref comp) (kc-level-programs)
+    (dolist (c '(("0" "StZero") ("(succ u)" "StPos") ("u" "StUnknown")
+                 ("(max u (succ v))" "StPos") ("(max (succ v) u)" "StPos")
+                 ("(max 0 u)" "StUnknown") ("(max u 0)" "StUnknown") ("(max 0 0)" "StZero")
+                 ("(imax (succ u) v)" "StUnknown") ("(imax u 1)" "StPos") ("(imax 1 0)" "StZero")))
+      (dolist (r (list (lean4lisp.kc:kc-run ref "zero-status" (list (level->kc (lv (first c)))))
+                       (lean4lisp.kc:kc-compiled-run comp "zero-status" (list (level->kc (lv (first c)))))))
+        (check (lean4lisp.kc::kc-equal (second r) (kc-con (second c)))
+               "zero-status ~A: ~S, want ~A" (first c) r (second c))))))
