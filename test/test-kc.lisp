@@ -17,6 +17,8 @@
 (deftest kc-programs-agree ()
   ;; A sample of the differential cases, on the two Lisp paths.
   (dolist (c '(("kc/test/programs/arith.kc" "divmod" "-7 2" "(value (Cons -4 (Cons 1 (Nil))))")
+               ("kc/test/programs/arith.kc" "divmod" "7 0" "(abort (TypeError) (Cons 7 (Cons 0 (Nil))))")
+               ("kc/test/programs/arith.kc" "mod0" "7" "(abort (TypeError) (Cons 7 (Cons 0 (Nil))))")
                ("kc/test/programs/closures.kc" "wrong-arity" "" "(abort (TypeError) #<closure 2>)")
                ("kc/test/programs/match.kc" "partial" "3" "(abort (MatchFailure) 3)")
                ("kc/test/programs/equal.kc" "eq-closure-second" ""
@@ -121,6 +123,63 @@
                      "~A: reference at fuel ~D" where (1- fuel))
               (check (string= (show (lean4lisp.kc:kc-compiled-run comp (first call) args :fuel (1- fuel))) oof)
                      "~A: compiled at fuel ~D" where (1- fuel)))))))))
+
+;;; ------------------------------------------------------------------
+;;; S-1 of the reference interpreter (interp.lisp part (g), WP-CERTIFY).
+
+(deftest kc-ref-s1-run-values-are-kept ()
+  ;; The value of a reference run keeps its INFO in *KEPT*.  After the
+  ;; S-1 tables are emptied (their bound), a later run that gets the value
+  ;; neither walks it (INFO adds no entry) nor copies it (HC-VALUE returns
+  ;; it), and the INFO is the INFO of an equal fresh value.
+  (let* ((ref (lean4lisp.kc:kc-load-program (list (kc-path "kc/test/programs/memo.kc"))))
+         (v (second (lean4lisp.kc:kc-run ref "range" '(3000))))
+         (fresh (lean4lisp.kc:kc-list (loop for i from 3000 downto 1 collect i))))
+    (check (loop for x = v then (svref x 2) while (= (length x) 3) always (gethash x lean4lisp.kc::*kept*))
+           "a node of the run value is not kept")
+    (clrhash lean4lisp.kc::*info*) (clrhash lean4lisp.kc::*hc*)
+    (check (eq (lean4lisp.kc::hc-value v) v) "HC-VALUE copied a kept value")
+    (let ((i (lean4lisp.kc::info v)))
+      (check (zerop (hash-table-count lean4lisp.kc::*info*)) "INFO walked a kept value")
+      (check (eql i (lean4lisp.kc::info fresh)) "a kept INFO differs from a fresh one"))
+    (check (equal (lean4lisp.kc:kc-run ref "count-down" (list v)) '(:value 3000)) "count-down of the kept list")))
+
+(deftest kc-ref-kept-values-transparent ()
+  ;; Cache transparency of *KEPT* (S-1): runs that get the values of earlier
+  ;; runs (lists, trees, pairs with closures dropped) give the same result
+  ;; and the same exact fuel as the compiled path, whatever the S-1 and S-2
+  ;; bounds and whether the tables were emptied between the runs.
+  (let* ((files (list (kc-path "kc/test/programs/memo.kc")))
+         (ref (lean4lisp.kc:kc-load-program files))
+         (comp (lean4lisp.kc:kc-compile-program files))
+         (oof "(abort (OutOfFuel) 0)"))
+    (flet ((show (r) (lean4lisp.kc:kc-result-string r)))
+      (for-all (g :cases 40)
+        (let* ((lean4lisp.kc::*info-limit* (rand-elt g '(1 3 10 2000000)))
+               (lean4lisp.kc::*memo-limit* (rand-elt g '(1 3 40 2000000)))
+               (n (1+ (rand-below g 40)))
+               (make (rand-elt g '(("range" "count-down") ("full" "size"))))
+               (arg (second (lean4lisp.kc:kc-run ref (first make) (list (if (equal (first make) "full") (min n 8) n)))))
+               (use (lambda () (when (rand-bool g) (clrhash lean4lisp.kc::*info*) (clrhash lean4lisp.kc::*hc*))
+                      (list arg))))
+          (multiple-value-bind (r fuel) (lean4lisp.kc:kc-compiled-run comp (second make) (list arg) :fuel 100000000)
+            (let ((where (format nil "~A of ~A ~D, info bound ~D memo bound ~D" (second make) (first make) n
+                                 lean4lisp.kc::*info-limit* lean4lisp.kc::*memo-limit*)))
+              (dotimes (i 2)              ; the second run gets the value again
+                (check (string= (show (lean4lisp.kc:kc-run ref (second make) (funcall use) :fuel fuel)) (show r))
+                       "~A: reference at fuel ~D" where fuel)
+                (check (string= (show (lean4lisp.kc:kc-run ref (second make) (funcall use) :fuel (1- fuel))) oof)
+                       "~A: reference at fuel ~D" where (1- fuel))))))))))
+
+(deftest kc-ref-hc-collision-keeps-node ()
+  ;; S-1 keeps one node per hash.  A new node whose hash is taken by a
+  ;; different node (same constructor, other fields) stays itself: HC
+  ;; compares every field, not the hash or the constructor only.
+  (let* ((k (lambda (name &rest xs) (coerce (cons (lean4lisp.kc:kc-sym name) xs) 'simple-vector)))
+         (a (funcall k "C" 1 2)) (b (funcall k "C" 1 3)) (b2 (funcall k "C" 1 3)))
+    (setf (gethash (lean4lisp.kc::code b) lean4lisp.kc::*hc*) a)        ; a collision
+    (check (eq (lean4lisp.kc::hc b) b) "HC returned another node for a collision")
+    (check (eq (lean4lisp.kc::hc b2) b) "HC did not share an equal node")))
 
 (deftest kc-compiled-memo-store-after-clear ()
   ;; kc/strategy.lisp: a miss keeps the probe position for the store of the

@@ -348,6 +348,40 @@ the reader reads the same lines first."
           (let ((o (kc-reader-outcome (octets-of text) e)))
             (check (equal o '(:malformed 9)) "chunk size ~D (~(~A~)): ~S" size e o)))))))
 
+(deftest kc-reader-chunked-json-step ()
+  ;; R-DRIVER-1: the driver runs the JSON step on the bytes of each chunk
+  ;; (KC-LINES-END).  The lines of the chunks, in order, are the lines of the
+  ;; whole file: random files with empty lines, a byte 10 at the start or
+  ;; the end or none at the end, invalid UTF-8 and bad JSON, any chunk size.
+  (for-all (g)
+    (let* ((parts '("{\"a\":1}" "" "[1,2]" "\"x\"" "{" "null" " " "7"))
+           (octets (coerce (loop repeat (rand-below g 12)
+                                 append (if (rand-bool g 1 8)
+                                            (list (rand-elt g '(10 #xC0 #xFF 34)))
+                                            (append (map 'list #'char-code (rand-elt g parts)) (list 10))))
+                           '(vector (unsigned-byte 8))))
+           (octets (if (and (plusp (length octets)) (rand-bool g)) (subseq octets 0 (1- (length octets))) octets))
+           (k (1+ (rand-below g 4)))
+           (whole (lean4lisp::kc-list-items (lean4lisp.kc:kc-json-lines octets)))
+           (chunked (loop with start = 0
+                          while (< start (length octets))
+                          append (let ((end (lean4lisp::kc-lines-end octets start k)))
+                                   (check (and (< start end) (or (= end (length octets)) (= 10 (aref octets (1- end)))))
+                                          "chunk ~D..~D of ~S" start end octets)
+                                   (prog1 (lean4lisp::kc-list-items
+                                           (lean4lisp.kc:kc-json-lines (subseq octets start end)))
+                                     (setf start end))))))
+      (check (and (= (length whole) (length chunked)) (every #'lean4lisp.kc::kc-equal whole chunked))
+             "k=~D ~S: ~D lines whole, ~D chunked" k octets (length whole) (length chunked)))))
+
+(deftest kc-reader-chunks-hold-whole-lines ()
+  ;; KC-LINES-END on fixed inputs: K lines from START, each ends at a byte 10.
+  (let ((o (octets-of (format nil "ab~%~%c~%d"))))   ; a b 10 10 c 10 d
+    (check (equal (list (lean4lisp::kc-lines-end o 0 1) (lean4lisp::kc-lines-end o 0 2)
+                        (lean4lisp::kc-lines-end o 3 1) (lean4lisp::kc-lines-end o 4 5)
+                        (lean4lisp::kc-lines-end o 7 1))
+                  '(3 4 4 7 7)))))
+
 ;;; ------------------------------------------------------------------
 ;;; Mutated exports (fuzzing)
 

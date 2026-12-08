@@ -361,9 +361,51 @@ The Arena differences against WP-KC-CTX are timeouts only. The timed-out tests (
 
 Decision: ADR-037 accepted by the user on 2026-12-07.
 
+## WP-CERTIFY: the certified path at module scale (2026-12-07, worktree `wp-certify`, from dev f055d94)
+
+Goal: `check --engine kc --certify` finishes on full `Init` with CERTIFIED (then Std). Before: the reference re-read exhausted an 8 GiB heap after 11 min; with 24 GiB the reference re-check passed a 3 h cap (WP-KC-CTX). Result: ADR-038 (Accepted 2026-12-07 by the user; trusted code, no rule, value or fuel changes).
+
+Method. A harness (session scratchpad `certify/harness.lisp`) loads a tree, runs `kc-read-export :kc-ref` and then `%check-items ... :kc-ref` (the reference phase of `--certify`), and reports per phase the time, GC time, bytes allocated, the live heap after a full GC and the S-1 table sizes; sb-sprof for profiles; an instrumented copy of part (g) counted INFO misses, nodes visited, clears and `HC-VALUE` copies. Inputs: the `ofHours._proof_1` closure (103,319 lines, 1,625 declarations), the SnapshotTree closure (508,644 lines, 3,787 declarations), full `Init` (6,495,296 lines, 348 MB). The machine was shared with another agent's jobs (load 9 to 16), so only side-by-side numbers compare.
+
+Findings (dev f055d94):
+
+- Memory: the driver ran the JSON step on the whole file first. Line values cost 33 bytes per input byte (0.17 GB live for `ofHours`, 5.2 MB), so more than 11 GB for `Init`: that was the 8 GiB heap exhaustion of the re-read.
+- Time, superlinear: part (g) emptied `*INFO*` and `*HC*` together at 2 × 10^6 entries; a value passed from run to run (reader state, environment) then lost its S-1 data and was walked again and copied by `HC-VALUE` (R-KC-8). SnapshotTree read: 254 × 10^6 new nodes but 554 × 10^6 INFO visits, 37 × 10^6 copies, 271 clears; read time grows faster than the line count (`ofHours` 35 s per 10^5 lines, SnapshotTree 57 s per 10^5 lines on the same quiet machine).
+- Time, constant factor: profiles (both phases) put 30 to 40 % in part (g) (INFO as a two-cons list, `PARTS` copying each node twice, `SXHASH` of a fresh cons per field), about 13 % in SBCL's generic `%MAP` with a run-time type parse (from `EVERY`, `SOME`, `FIND-IF` on sequences of unknown type), and about 4 % in the string comparisons of `APPLY-PRIM`.
+- Tried and dropped: a larger S-1 bound alone (10^8 on `ofHours`, measured while another profile ran: check 108 s, GC 52 s, 14 GB RSS, against 44 s and 1.8 GB on a quieter machine); SBCL weak tables for `*INFO*` and `*HC*` (side by side on the SnapshotTree read: 993 s against 486 s, GC 277 s against 46 s; the SBCL source says weak tables are created synchronized, not measured as the cause).
+
+Changes (ADR-038):
+
+- `src/shell/kc-driver.lisp`: `kc-read-export` runs the JSON step on the bytes of one chunk of 20,000 whole lines at a time (`kc-lines-end`); the runs get the same arguments as before.
+- `kc/ref/interp.lisp` part (g) (still 50 lines): `*KEPT*`, the S-1 data of every node of every run value, never emptied (`KEEP` from `KC-RUN`); INFO looks there after `*INFO*`; `HC-VALUE` takes a kept node as it is; INFO is one fixnum (hash, or its LOGNOT when the node has a closure) made in one pass over the fields; loops instead of `EVERY`/`SOME`/`FIND-IF`. Outside part (g): the Bool nodes built once, integer primitives found by symbol, loops instead of `FIND-IF` and `DESTRUCTURING-BIND` in the machine. Header updated (527 lines).
+- Tests: `kc-reader-chunked-json-step` (property: chunked JSON step = whole-file JSON step), `kc-reader-chunks-hold-whole-lines`, `kc-ref-s1-run-values-are-kept`, `kc-ref-kept-values-transparent` (cache transparency, exact fuel against the compiled path, S-1 bounds down to 1, tables emptied between runs), `kc-ref-hc-collision-keeps-node`. Mutants: new `kc-read-chunk-ends-before-newline`, `kc-read-chunk-header-two-lines`, `kc-ref-closure-bit-lost`, `kc-ref-bools-swapped`, `kc-ref-div-by-zero-unchecked`, `kc-ref-hc-compares-constructor-only`, `kc-ref-kept-info-ignored`, `kc-ref-hc-value-copies-kept`, `kc-ref-run-value-not-kept`; `kc-read-line-numbers-off` and `kc-read-driver-drops-last-chunk` follow the new driver text.
+
+Measurements (harness, old and new side by side, same load):
+
+| Input, phase | dev f055d94 | this tree | |
+|---|---|---|---|
+| `ofHours`, read | 96.1 s, 43.5 GB allocated | 52.7 s, 33.5 GB | 1.8x |
+| `ofHours`, check (1,625 decls) | 128.3 s, 56.1 GB | 74.8 s, 45.6 GB | 1.7x |
+| SnapshotTree, read | 683.7 s, 326.8 GB | 305.4 s, 194.1 GB (first version of `*KEPT*`) | 2.2x |
+| SnapshotTree, check (3,787 decls) | 494 s for the first 1,750 (stopped) | 929 s in all, 320 s for the first 1,750 | 1.5x |
+
+The SnapshotTree check is dominated by about 1,000 heavy declarations (positions 1,500 to 2,500) whose cost is KC steps, not S-1.
+
+Runs (executable of this tree, `make exe EXE_HEAP=40960`; the machine ran the full mutation run, these runs and another agent's jobs together, load 15 to 16 on 16 cores, so times are upper bounds):
+
+| Run | Result | Time, max RSS | Before |
+|---|---|---|---|
+| full `Init --engine kc --certify` | ACCEPTED 58,547, **CERTIFIED** (58,547 re-checked) | 4 h 46 min (engine phase about 21 min), 7.4 GB max RSS (40 GiB heap) | 8 GiB heap: heap exhausted in the reference re-read after 11 min; 24 GiB heap: not finished at the 3 h cap, 12 to 13 GB RSS |
+| harness, `Init` reference phase alone (same tree, same load) | read 4,467 s (74 min; 2.6 TB allocated, GC 593 s; live heap after a full GC 2.16 GB); check of the 58,547 declarations 10,364 s (2 h 53 min; 8.1 TB allocated, GC 2,016 s); the 2,000 declarations from position 3,000 to 5,000 (`Init.Data.Nat`, `Init.Data.String` lemmas) took 19 min | 4 h 7 min, 5.2 GB max RSS | — |
+| `Init --engine kc`, 8 GiB executables of dev f055d94 and of this tree side by side (quiet machine apart from the Std run) | ACCEPTED 58,547 on both, outputs byte-identical (also to the WP-KC-CTX run) | new 10 min 50 s, 4.83 GB; old 10 min 47 s, 4.83 GB (no regression: the compiled path is unchanged) | 13 min 40 s, 4.75 GB (WP-KC-CTX, loaded) |
+| Arena `--engine kc --certify` (all 238 tests; -j 3; 120 s, perf/ and init-prelude 300 s) | WRONG ACCEPT 0; 126 correct accept and 93 correct reject, all 219 CERTIFIED; 19 perf timeouts | — | — |
+| Std `--engine kc --certify` (40 GiB executable; loaded for the first 1.5 h, then nearly alone) | ACCEPTED 96,627, **CERTIFIED** (96,627 re-checked) | 4 h 3 min, 10.6 GB max RSS | not run before |
+
+Feedback loop: `make test` 101,732 checks, 0 failures (final tree; the count varies with the random seed); `make traceability` no diff; `make kc-diff` 639 cases + 300 random, 0 failures; `make tcb-size`: `kernel/*.kc` unchanged (3,524), `interp.lisp` 427 → 433, `kc-driver.lisp` 245 → 266, certified path 4,447 → 4,474 (+27; the driver's share is mostly docstrings, which count as code). Full `make mutants` (7 shards, about 3 h 30 min alongside the runs): 481 killed, 11 documented equivalents unchanged, 2 survivors, both new: `kc-ref-kept-info-ignored` (the test checked the INFO table before calling INFO) and `kc-ref-div-by-zero-unchecked` (`make test` had no division by zero on the reference path; `make kc-diff` has one). After strengthening `kc-ref-s1-run-values-are-kept` and adding the two division-by-zero cases to `kc-programs-agree`, both are killed (re-run one by one).
+
 ## Then (roadmap)
 
-- `--certify` on full Init: the reference interpreter is unchanged and impractical there (the compiled engine now takes about 37 min); fuel by number size.
+- `--certify` on full Init and Std: done in WP-CERTIFY (both CERTIFIED: Init 4 h 46 min on a loaded machine, Std 4 h 3 min; the default 8 GiB heap is untested, peak RSS was 7.4 and 10.6 GB). Next: the per-step cost of the reference interpreter (the check of a few heavy declarations dominates), and a bound for `*KEPT*`; fuel by number size.
 - Hash-consed cache keys for the perf tests that still decline.
 - KC stack depth on the 9 Arena error files: re-measure after WP-KC-INIT (smaller frames, the C-CONST fix).
 - Balance the 4 mutant shards: they take from 33 to 70 minutes.

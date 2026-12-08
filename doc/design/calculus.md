@@ -238,7 +238,7 @@ So the budget is now 460 lines for each file, and 50 lines for each strategy par
 - the file without part (i) and its two marker lines: at most 460 lines;
 - part (i), between its markers: at most 90 lines.
 
-Measured on 2026-12-01: part (i) has 88 lines in interp.lisp (it decodes UTF-8 by hand, so it does not depend on the host decoder) and 55 in interp.py (it uses the strict UTF-8 decoder of the standard library and one token expression). Without part (i) the files have 432 and 460 lines. We did not put the step into a separate file: the Python file must run with `python3 -I`, which does not import modules from its directory. `test/test-tcb.lisp` enforces both limits and the counts in each header.
+Measured on 2026-12-01: part (i) has 88 lines in interp.lisp (it decodes UTF-8 by hand, so it does not depend on the host decoder) and 55 in interp.py (it uses the strict UTF-8 decoder of the standard library and one token expression). Without part (i) the files have 432 and 460 lines (interp.lisp: 437 since ADR-038, WP-CERTIFY). We did not put the step into a separate file: the Python file must run with `python3 -I`, which does not import modules from its directory. `test/test-tcb.lisp` enforces both limits and the counts in each header.
 
 ## 8. Accelerated path and equivalence
 
@@ -270,7 +270,7 @@ For the certified path, the trust chain is:
 6. the input translation:
    - (a) JSON text → KC value: the JSON step of C-14, a fixed mapping that each interpreter implements in its part (i) (assumption A-JSON, CORRECTNESS.md §5);
    - (b) index resolution and record validation, written in KC (`kernel/export.kc`, SPECIFICATION.md §8.7, ADR-024);
-   - (c) the driver `src/shell/kc-driver.lisp`, which passes the values between the runs unchanged (read-header, read-lines on chunks of lines, read-items, then one check-declaration per item).
+   - (c) the driver `src/shell/kc-driver.lisp`, which passes the values between the runs unchanged (read-header, read-lines on chunks of lines, read-items, then one check-declaration per item). It runs the JSON step on the bytes of one chunk of lines at a time; each chunk ends just after a byte 10 or at the end of the file, so the line values of the chunks, in order, are the line values of the file (ADR-038).
 
    The Common Lisp reader (`src/shell/json.lisp`, `src/shell/export.lisp`) and `src/shell/kc-bridge.lisp` are not in this chain any more. They are the differential oracle of (a) and (b), and the default reader of the engine run (`--reader cl`). SOUNDNESS.md §2.4.
 
@@ -315,7 +315,7 @@ Every other character outside strings and comments (for example `.`, `'`, `` ` `
 **C-12 Depth.** The evaluation machine, the printer, `equal` and the closure scan must not use host recursion whose depth grows with the size of a value or the depth of a KC call. The reader, the desugaring and the static check may recurse on the nesting depth of the source text.
 
 **C-13 define-memo.** `define-memo` has exactly the meaning of `define` (§4). All three paths implement the strategies of ADR-016 with the same observable behaviour, so that their fuel use is the same (the compiled path has its own implementation, `kc/strategy.lisp`, ADR-030):
-- S-1 hash-consing: a constructed value gets a canonical node when it is built (best effort; `equal` still compares structurally, but it skips a pair of identical nodes, and the closure scan of C-8 reads a flag stored per node);
+- S-1 hash-consing: a constructed value gets a canonical node when it is built (best effort; `equal` still compares structurally, but it skips a pair of identical nodes, and the closure scan of C-8 reads a flag stored per node). The hash and the flag of the nodes of a run's value are kept for later runs, so a value that the driver passes on (an environment, a reader state) is not walked again (ADR-035 for the compiled path, ADR-038 for `interp.lisp`);
 - S-2 memoisation: a call of a `define-memo` function whose arguments contain no closure looks up the complete argument tuple, compared with `equal`, in a table that lives for one run and is emptied when it holds 2 000 000 entries (a memory bound; 500 000 before ADR-029). A hit consumes the one fuel unit of the GLOBAL step and skips the body. A miss evaluates the body and stores its value; an abort is never stored.
 
 So fuel counts the GLOBAL and CALL steps that the memo table did not skip. Only the S-2 hit or miss of each call decides fuel: that is, which argument tuples were stored since the table was last emptied, with one counter of stores for all functions. S-1, its hash values and its memory bound are not observable. A value result is the same as without the strategies (§4, "fuel only changes a result into OutOfFuel").
