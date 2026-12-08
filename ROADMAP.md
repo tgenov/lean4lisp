@@ -92,7 +92,7 @@ Exit criteria (executable):
 Next:
 
 1. Written proofs of the contracts, bottom-up (CORRECTNESS.md §6). O-READ-1 can come first: it depends only on O-ENV-1 (the reader is first-order and has no binders).
-2. A memory bound for the hash-consing table that does not walk a large live value again after each clear (SOUNDNESS.md R-KC-8).
+2. Done in WP-CERTIFY (ADR-038): the value of each reference run keeps its S-1 data (`*KEPT*`), so a large live value is not walked again after a clear (SOUNDNESS.md R-KC-8); the JSON step runs per chunk. Full `Init` and Std are CERTIFIED (`--engine kc --certify`, 4 h 46 min and 4 h 3 min, 40 GiB heap). Open: `*KEPT*` is never emptied, and the reference interpreter is still far slower per KC step than the compiled path (doc/CHECKPOINT.md, WP-CERTIFY).
 
 ## M0 Specification and architecture: DONE
 

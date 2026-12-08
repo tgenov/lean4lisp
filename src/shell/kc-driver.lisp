@@ -4,7 +4,8 @@
 ;;;; Trust: this file is part of the certified path (SOUNDNESS.md §2.4, item
 ;;;; 6): it passes values between KC runs.  It gives every run its arguments
 ;;;; unchanged: the line values of the JSON step to read-header and
-;;;; read-lines, the state of one reader run to the next, each declaration
+;;;; read-lines (the JSON step runs on the bytes of one chunk of whole lines
+;;;; at a time, ADR-038), the state of one reader run to the next, each declaration
 ;;;; value of the reader to check-declaration, and the environment tree of
 ;;;; one check to the next.  It builds no term.  It decodes names (for the
 ;;;; verdict layer) and the assumption list of an accepted constant (for the
@@ -245,7 +246,19 @@ whole file.")
 reference interpreter: its hash-consing table (calculus.md C-13 S-1) has a
 memory bound, and a value larger than the bound is walked again after each
 clear.  So the driver gives the lines in chunks (kernel/export.kc
-read-export: the same result).")
+read-export: the same result).  The JSON step also runs per chunk, so only
+the line values of one chunk are in memory (WP-CERTIFY: the line values of
+all of Init need more than 11 GB).")
+
+(defun kc-lines-end (octets start k)
+  "The index in OCTETS just after the K-th byte 10 at or after START, or the
+length of OCTETS if there are fewer.  Each chunk of the reader is the bytes
+from one such index to the next, so it holds whole lines (KC-READ-EXPORT)."
+  (let ((n (length octets)))
+    (loop repeat k
+          while (< start n)
+          do (setf start (1+ (or (position 10 octets :start start) (1- n)))))
+    start))
 
 (defun kc-read-export (octets engine)
   "Read the export file OCTETS (a byte vector) with kernel/export.kc on
@@ -255,29 +268,39 @@ signals the condition of its tag.
 The runs are read-header on line 1, read-lines on each chunk of the later
 lines in file order, then read-items; the state that one run returns is the
 argument of the next run, unchanged.  By the contract of read-lines this is
-(read-export lines).  An empty file runs read-export itself."
-  (let ((lines (kc-list-items (lean4lisp.kc:kc-json-lines octets))))
-    (labels ((run (name args nlines)
-               (let* ((fuel (* *kc-read-fuel-per-line* (max 1 nlines)))
-                      (r (if (eq engine :kc)
-                             (lean4lisp.kc:kc-compiled-run (kc-compiled-program) name args :fuel fuel)
-                             (lean4lisp.kc:kc-run (kc-reference-program) name args :fuel fuel))))
-                 (unless (eq (first r) :value)
-                   (%signal-kc-abort (or (kc-ctor-name (second r)) "?") (kc-payload-message (third r))))
-                 (second r))))
-      (let ((result
-              (if (null lines)
-                  (run "read-export" (list (lean4lisp.kc:kc-list '())) 1)
-                  (let ((st (run "read-header" (list (first lines)) 1)) (n 2) (rest (rest lines)))
-                    (loop while rest
-                          do (let ((chunk (subseq rest 0 (min *kc-read-chunk-lines* (length rest)))))
-                               (setf st (run "read-lines" (list (lean4lisp.kc:kc-list chunk) n st) (length chunk))
-                                     n (+ n (length chunk))
-                                     rest (nthcdr (length chunk) rest))))
-                    (run "read-items" (list st) 1)))))
-        (unless (equal (kc-ctor-name result) "Items")
-          (%signal-kc-abort "BadResult" "the reader returned no (Items)"))
-        (mapcar #'kc-input-item (kc-list-items (svref result 1)))))))
+(read-export lines).  An empty file runs read-export itself.
+lines is the JSON step of the whole file: (kc-json-lines octets).  The driver
+runs the JSON step on the bytes of each chunk instead: a chunk starts at the
+start of the file or just after a byte 10 and ends just after a byte 10 or
+at the end of the file (KC-LINES-END).  The JSON step splits at each byte 10
+and drops only an empty last line, so the lines of the chunks, in order, are
+the lines of the file (test kc-reader-chunked-json-step)."
+  (labels ((run (name args nlines)
+             (let* ((fuel (* *kc-read-fuel-per-line* (max 1 nlines)))
+                    (r (if (eq engine :kc)
+                           (lean4lisp.kc:kc-compiled-run (kc-compiled-program) name args :fuel fuel)
+                           (lean4lisp.kc:kc-run (kc-reference-program) name args :fuel fuel))))
+               (unless (eq (first r) :value)
+                 (%signal-kc-abort (or (kc-ctor-name (second r)) "?") (kc-payload-message (third r))))
+               (second r)))
+           (lines (start end) (lean4lisp.kc:kc-json-lines (subseq octets start end))))
+    (let* ((size (length octets))
+           (result
+             (if (zerop size)
+                 (run "read-export" (list (lean4lisp.kc:kc-list '())) 1)
+                 (let* ((end (kc-lines-end octets 0 1))
+                        (st (run "read-header" (list (first (kc-list-items (lines 0 end)))) 1))
+                        (n 2))
+                   (loop while (< end size)
+                         do (let* ((start end)
+                                   (chunk (lines start (setf end (kc-lines-end octets start *kc-read-chunk-lines*))))
+                                   (count (length (kc-list-items chunk))))
+                              (setf st (run "read-lines" (list chunk n st) count)
+                                    n (+ n count))))
+                   (run "read-items" (list st) 1)))))
+      (unless (equal (kc-ctor-name result) "Items")
+        (%signal-kc-abort "BadResult" "the reader returned no (Items)"))
+      (mapcar #'kc-input-item (kc-list-items (svref result 1))))))
 
 (defun kc-input-item (v)
   "The KC-ITEM or PENDING-ITEM of the reader item V."

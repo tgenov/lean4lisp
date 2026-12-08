@@ -8,7 +8,7 @@
 ;;;;        (d) CEK machine, §4 and C-9   (e) primitives, §3   (f) printer, §11
 ;;;;        (g) strategies, ADR-016 and C-13   (i) JSON step, C-14 (A-JSON)
 ;;;; Size (§7: at most 460 lines without part i; 50 lines between the marker
-;;;; lines of part g, 90 of part i): this file has 522 lines; part (g) has 50 lines; part (i) has 88 lines.
+;;;; lines of part g, 90 of part i): this file has 527 lines; part (g) has 50 lines; part (i) has 88 lines.
 ;;;; Values: integer -> Lisp integer; <C v1..vk> -> simple vector #(C v1..vk);
 ;;;; closure <lambda xs. e, rho> -> struct CLOSURE (params body env).
 ;;;; Environments are association lists (§7).
@@ -40,13 +40,15 @@
 ;;;; Strategies (part g; invisible, because KC values have no identity and KC
 ;;;; functions are pure).  S-1 hash-consing: HC replaces a new node by the node
 ;;;; in *HC* with the same structural hash, constructor and EQL fields (one node
-;;;; per hash).  INFO of a node is (hash closure-p), made once, bottom up (C-12).
-;;;; KC-EQUAL skips EQ pairs and rejects different hashes.  S-2 memoisation: a
+;;;; per hash).  INFO of a node is its hash, or LOGNOT of it if the node has a closure; made
+;;;; once, bottom up (C-12).  KC-EQUAL skips EQ pairs and rejects different hashes.  S-2 memoisation: a
 ;;;; define-memo call whose arguments have no closure looks up the complete
 ;;;; argument tuple (compared with KC-EQUAL) in *MEMO*.  A hit costs the GLOBAL
 ;;;; fuel unit and skips the body; a miss stores the value of the body, never an
 ;;;; abort.  *MEMO* lives for one run.  Memory bounds: *MEMO* is emptied at
 ;;;; *MEMO-LIMIT* entries; *INFO* and *HC* when *INFO* has *INFO-LIMIT* entries.
+;;;; The value of a run keeps its INFO in *KEPT*, so a later run that gets it (an
+;;;; environment) does not walk it again; HC-VALUE takes a kept node as it is.
 
 (defpackage #:lean4lisp.kc
   (:use #:common-lisp)
@@ -246,7 +248,8 @@
 ;;; (d) The CEK machine.
 (defstruct (closure (:constructor make-closure (params body env))) params body env)
 (defun tag (name) (vector (kc-sym name)))
-(defun kc-bool (b) (hc (tag (if b "True" "False"))))
+(defvar *bools* (list (tag "False") (tag "True")) "The two Bool nodes: KC values have no identity (§1).")
+(defun kc-bool (b) (hc (if b (second *bools*) (first *bools*))))
 (defun kc-list (items)
   (reduce (lambda (x acc) (vector (kc-sym "Cons") x acc)) items :from-end t :initial-value (tag "Nil")))
 (defun out-of-fuel () (list :abort (tag "OutOfFuel") 0))
@@ -267,7 +270,7 @@
                 (push (list :args ctl '() todo env) stack)
                 (setf mode :next)))))
         (:next                                  ; the top frame is ARGS(node, done, todo, env)
-         (destructuring-bind (node done todo fenv) (cdr (car stack))
+         (let* ((fr (car stack)) (node (second fr)) (done (third fr)) (todo (fourth fr)) (fenv (fifth fr)))
            (if todo
                (setf (fourth (car stack)) (rest todo) ctl (first todo) env fenv mode :eval)
                (let ((vals (reverse done)) (h (second node)))
@@ -298,9 +301,8 @@
              (:memo (pop stack) (memo-store (second fr) (third fr) (fourth fr) val))
              (:match
               (pop stack)
-              (let ((c (find-if (lambda (c) (or (eq (car c) :default)
-                                                (and (simple-vector-p val) (eq (svref val 0) (car c)))))
-                                (second fr))))
+              (let ((c (loop for c in (second fr)
+                             when (or (eq (car c) :default) (and (simple-vector-p val) (eq (svref val 0) (car c)))) return c)))
                 (cond ((null c) (return (list :abort (tag "MatchFailure") val)))
                       ((eq (car c) :default) (setf env (third fr) ctl (second c) mode :eval))
                       (t (setf env (pairlis (second c) (cdr (coerce val 'list)) (third fr))
@@ -314,7 +316,9 @@
     (memo-clear)
     (if (<= fuel 0)
         (out-of-fuel)
-        (machine prog (third def) (pairlis (second def) (mapcar #'hc-value args)) (1- fuel)))))
+        (let ((r (machine prog (third def) (pairlis (second def) (mapcar #'hc-value args)) (1- fuel))))
+          (when (eq (car r) :value) (keep (second r)))      ; S-1: the driver may pass it to a later run
+          r))))
 
 ;;; (e) Primitives (§3, C-7, C-8).  EQUAL and the closure scan use an
 ;;; explicit work list (C-12).  The closure scan comes first (C-8), so a
@@ -333,18 +337,19 @@
                         (loop for i from 1 below (length x) do (push (cons (svref x i) (svref y i)) todo))))))
     t))
 
-(defparameter *int-prims*
-  (list (cons "+" #'+) (cons "-" #'-) (cons "*" #'*)
-        (cons "div" (lambda (a b) (values (floor a b)))) (cons "mod" #'mod)       ; floor division, remainder
-        (cons "<" (lambda (a b) (kc-bool (< a b)))) (cons "=" (lambda (a b) (kc-bool (= a b))))))
+(defparameter *int-prims*                     ; the source symbol of each integer primitive
+  (mapcar (lambda (e) (cons (kc-sym (car e)) (cdr e)))
+          (list (cons "+" #'+) (cons "-" #'-) (cons "*" #'*)
+                (cons "div" (lambda (a b) (values (floor a b)))) (cons "mod" #'mod)       ; floor division, remainder
+                (cons "<" (lambda (a b) (kc-bool (< a b)))) (cons "=" (lambda (a b) (kc-bool (= a b)))))))
 
 (defun apply-prim (p vals)
   "(:value v); or if V is NIL (no KC value is NIL), the TypeError abort of C-7."
-  (let* ((k (symbol-name p)) (a (first vals)) (b (second vals))
-         (v (cond ((string= k "int?") (kc-bool (integerp a)))
-                  ((string= k "equal") (unless (or (has-closure a) (has-closure b)) (kc-bool (kc-equal a b))))
-                  ((and (integerp a) (integerp b) (not (and (zerop b) (member k '("div" "mod") :test #'string=))))
-                   (funcall (cdr (assoc k *int-prims* :test #'string=)) a b)))))
+  (let* ((k (symbol-name p)) (a (first vals)) (b (second vals)) (f (cdr (assoc p *int-prims*)))
+         (v (cond (f (and (integerp a) (integerp b) (not (and (zerop b) (member k '("div" "mod") :test #'string=)))
+                          (funcall f a b)))
+                  ((string= k "int?") (kc-bool (integerp a)))
+                  ((string= k "equal") (unless (or (has-closure a) (has-closure b)) (kc-bool (kc-equal a b)))))))
     (if v (list :value v) (list :abort (tag "TypeError") (kc-list vals)))))
 
 ;;; (f) Canonical printer (§11), with an explicit work list (C-12).
@@ -379,55 +384,55 @@ JSON, if not NIL, is a file path: its line values (C-14) are one more, last argu
 
 
 ;;; ---- (g) Strategies S-1 and S-2 (documented in the header): start ----
-(defvar *info* (make-hash-table :test 'eq) "S-1: node or closure -> (hash closure-p).")
+(defvar *info* (make-hash-table :test 'eq) "S-1: node or closure -> hash, or (lognot hash) if it has a closure.")
+(defvar *kept* (make-hash-table :test 'eq) "S-1: INFO of the nodes of the run values; never emptied.")
 (defvar *hc* (make-hash-table :test 'eql) "S-1: hash -> canonical node.")
 (defvar *memo* (make-hash-table :test 'eql) "S-2: hash -> list of (g args . value).")
 (defvar *memo-count* 0 "S-2: the number of entries in *MEMO*.")
 (defparameter *info-limit* 2000000)
 (defparameter *memo-limit* 2000000)
 (defun mix (h x) (sxhash (cons h x)))
-(defun code (x) (if (or (integerp x) (symbolp x)) (sxhash x) (car (info x))))
-(defun parts (y) (if (simple-vector-p y) (remove-if #'integerp (coerce (subseq y 1) 'list)) '()))
-(defun has-closure (v) (and (not (integerp v)) (second (info v))))
+(defun code (x) (if (or (integerp x) (symbolp x)) (sxhash x) (info x)))
+(defun parts (y) (if (simple-vector-p y) (loop for i from 1 below (length y) unless (integerp (svref y i)) collect (svref y i)) '()))
+(defun has-closure (v) (and (not (integerp v)) (minusp (info v))))
 (defun post-order (x donep visit)
   "Call VISIT on X and on each part below it, parts first, but not on what is DONEP (C-12)."
-  (let ((todo (if (funcall donep x) '() (list x))))
-    (loop while todo
-          do (let ((new (remove-if donep (parts (car todo)))))
-               (if new (setf todo (append new todo)) (funcall visit (pop todo)))))))
-
+  (loop with todo = (if (funcall donep x) '() (list x)) while todo
+        do (let ((new (remove-if donep (parts (car todo)))))
+             (if new (setf todo (append new todo)) (funcall visit (pop todo))))))
+(defun known (x) (or (gethash x *info*) (gethash x *kept*)))
 (defun info (x)
-  (unless (gethash x *info*)
-    (when (>= (hash-table-count *info*) *info-limit*) (clrhash *info*) (clrhash *hc*))
-    (post-order x (lambda (f) (gethash f *info*))
-                (lambda (y) (setf (gethash y *info*)
-                                  (if (closure-p y)
-                                      (list 7 t)
-                                      (list (reduce #'mix y :key #'code) (some #'has-closure (parts y))))))))
-  (gethash x *info*))
+  (or (known x)
+      (progn (when (>= (hash-table-count *info*) *info-limit*) (clrhash *info*) (clrhash *hc*))
+             (post-order x #'known (lambda (y) (setf (gethash y *info*) (if (closure-p y) (lognot 7) (fields-info y)))))
+             (gethash x *info*))))
+(defun fields-info (y)                 ; the code of an integer or a symbol is not negative
+  (loop with h = 0 with c = nil for f across y do (let ((k (code f))) (setf h (mix h k) c (or c (minusp k))))
+        finally (return (if c (lognot h) h))))
+(defun keep (v)
+  "Enter each node of V, the value of a run, in *KEPT*; a value that a later run gets is not walked again."
+  (post-order v (lambda (f) (or (integerp f) (gethash f *kept*))) (lambda (y) (setf (gethash y *kept*) (info y)))))
 (defun hc (v)
   (let* ((h (code v)) (old (gethash h *hc*)))
-    (if (and old (= (length old) (length v)) (every #'eql old v)) old (setf (gethash h *hc*) v))))
-
+    (if (and old (= (length old) (length v)) (loop for a across old for b across v always (eql a b)))
+        old (setf (gethash h *hc*) v))))
 (defun hc-value (v)
-  "V with canonical nodes.  It does not descend into a node that is canonical."
+  "V with canonical nodes.  It does not descend into a node that is canonical or kept."
   (let ((done (make-hash-table :test 'eq)))
-    (flet ((done (f) (cond ((not (simple-vector-p f)) f)
+    (flet ((done (f) (cond ((or (not (simple-vector-p f)) (gethash f *kept*)) f)
                            ((gethash f done))
                            ((eq (gethash (code f) *hc*) f) (setf (gethash f done) f)))))
       (post-order v #'done (lambda (y) (setf (gethash y done) (hc (map 'simple-vector #'done y)))))
       (done v))))
-
 (defun memo-clear () (clrhash *memo*) (setf *memo-count* 0))
 (defun memo-store (g vals h val)
   (when (>= *memo-count* *memo-limit*) (memo-clear))
-  (incf *memo-count*)
-  (push (list* g vals val) (gethash h *memo*)))
+  (setf *memo-count* (1+ *memo-count*) (gethash h *memo*) (cons (list* g vals val) (gethash h *memo*))))
 (defun memo-find (g vals)
   "The entry (g vals . value) of a memo call, or NIL; second value: its hash (NIL: no memo)."
-  (unless (some #'has-closure vals)
+  (unless (loop for v in vals thereis (has-closure v))
     (let ((h (reduce #'mix vals :key #'code :initial-value (sxhash g))))
-      (values (find-if (lambda (e) (and (eq (car e) g) (every #'kc-equal (cadr e) vals))) (gethash h *memo*))
+      (values (loop for e in (gethash h *memo*) when (and (eq (car e) g) (every #'kc-equal (cadr e) vals)) return e)
               h))))
 ;;; ---- (g) Strategies S-1 and S-2: end ----
 ;;; ---- (i) JSON step, C-14 (calculus.md §9 item 6a, assumption A-JSON): start ----
