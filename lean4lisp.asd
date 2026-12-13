@@ -72,9 +72,29 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "strategy")
                (:file "compile")))
 
+(defsystem "lean4lisp/meta"
+  :description "Untrusted meta-theory and KC AST meta-programming layer (doc/design/meta.md)."
+  :license "Apache-2.0"
+  :version "0.1.0"
+  :around-compile lean4lisp-safe-compile
+  :depends-on ("lean4lisp" "lean4lisp/kc")
+  :serial t
+  :pathname "meta/"
+  :components ((:file "package")
+               (:file "ast")
+               (:file "theory")
+               (:file "audit")
+               (:file "rewrite")
+               (:file "monitor")
+               (:file "trace")
+               (:file "mutate")
+               (:file "export-lean")
+               (:file "optimize")
+               (:file "variant")))
+
 (defsystem "lean4lisp/test"
   :description "Test suite for lean4lisp."
-  :depends-on ("lean4lisp" "lean4lisp/kc")
+  :depends-on ("lean4lisp" "lean4lisp/kc" "lean4lisp/meta")
   :serial t
   :pathname "test/"
   :components ((:file "framework")
@@ -97,6 +117,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-kc")
                (:file "test-kc-kernel")
                (:file "test-kc-reader")
+               (:file "test-meta")
                (:file "test-tcb"))
   :perform (test-op (o c)
              (unless (uiop:symbol-call :lean4lisp.test :run-all-tests)

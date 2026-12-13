@@ -1,0 +1,38 @@
+;;;; scripts/meta-opt-bench.lisp -- benchmark Phase 4 AST optimizer vs. baseline.
+;;;; Usage: sbcl --script scripts/meta-opt-bench.lisp
+
+(load (merge-pathnames "sbcl-env.lisp" *load-truename*))
+(handler-case (asdf:load-system "lean4lisp/meta")
+  (serious-condition (c)
+    (format t "META BUILD FAILED: ~A~%" c)
+    (sb-ext:exit :code 2)))
+
+(let* ((paths (lean4lisp:kc-kernel-pathnames))
+       (model (uiop:symbol-call :lean4lisp.meta :load-meta-model))
+       (args-text "(IMax (Max (Param (Str (Anon) \"u\")) (Succ (Param (Str (Anon) \"v\")))) (Param (Str (Anon) \"w\"))) (Max (Succ (Param (Str (Anon) \"v\"))) (Max (Param (Str (Anon) \"u\")) (Param (Str (Anon) \"w\"))))"))
+  (multiple-value-bind (opt-src stats)
+      (uiop:symbol-call :lean4lisp.meta :emit-optimized-program model
+                        :max-inline-size 10 :rounds 2)
+    (format t "=== Phase 4 Optimizer Stats ===~%")
+    (format t "Inlined calls: ~D~%" (uiop:symbol-call :lean4lisp.meta :opt-stats-inlined-calls stats))
+    (format t "Folded nodes:  ~D~%" (uiop:symbol-call :lean4lisp.meta :opt-stats-folded-nodes stats))
+    (format t "AST nodes:     ~D -> ~D~%~%"
+            (uiop:symbol-call :lean4lisp.meta :opt-stats-before-nodes stats)
+            (uiop:symbol-call :lean4lisp.meta :opt-stats-after-nodes stats))
+    (uiop:with-temporary-file (:pathname opt-path :type "kc" :stream out)
+      (write-string opt-src out)
+      (finish-output out)
+      (let* ((base-c (lean4lisp.kc:kc-compile-program paths))
+             (opt-c  (lean4lisp.kc:kc-compile-program (list (namestring opt-path))))
+             (b-args (lean4lisp.kc:kc-parse-values (lean4lisp.kc::cprog-table base-c) args-text))
+             (o-args (lean4lisp.kc:kc-parse-values (lean4lisp.kc::cprog-table opt-c) args-text)))
+        (multiple-value-bind (b-res b-fuel) (lean4lisp.kc:kc-compiled-run base-c "level<=" b-args)
+          (multiple-value-bind (o-res o-fuel) (lean4lisp.kc:kc-compiled-run opt-c "level<=" o-args)
+            (let ((bs (lean4lisp.kc:kc-result-string b-res))
+                  (os (lean4lisp.kc:kc-result-string o-res)))
+              (format t "Baseline:  ~A  (fuel: ~D)~%" bs b-fuel)
+              (format t "Optimized: ~A  (fuel: ~D)~%" os o-fuel)
+              (unless (string= bs os)
+                (format t "MISMATCH!~%")
+                (sb-ext:exit :code 1)))))))))
+(sb-ext:exit :code 0)
