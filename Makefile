@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -44,6 +44,12 @@ meta-audit:
 
 meta-export-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp build/KCModel.lean
+
+LEAN_TOOLCHAIN ?= leanprover/lean4:v4.36.0
+meta-proofs-lean:
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCSlice.lean name.kc level.kc expr.kc subst.kc
+	elan run $(LEAN_TOOLCHAIN) lean -o build/KCSlice.olean build/KCSlice.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_3.olean meta/proofs/O_SUB_3.lean
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp

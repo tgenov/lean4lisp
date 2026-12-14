@@ -327,6 +327,75 @@ def runGlobal (prog : Prog) (fuel : Nat) (g : String) (args : List Val) : Result
           else typeError (Val.int 0)
       | none => typeError (Val.int 0)
 
+-- Big-step operational semantics relation (doc/design/calculus.md §4).
+-- Total, inductive, and kernel-transparent for mechanised proofs.
+mutual
+  inductive Eval (prog : Prog) : Env → Expr → Result → Prop where
+    | int (env : Env) (n : Int) :
+        Eval prog env (Expr.int n) (Result.val (Val.int n))
+    | var (env : Env) (x : String) (v : Val) :
+        lookupEnv env x = some v →
+        Eval prog env (Expr.var x) (Result.val v)
+    | con (env : Env) (tag : String) (args : List Expr) (vs : List Val) :
+        EvalList prog env args vs →
+        Eval prog env (Expr.con tag args) (Result.val (Val.con tag vs))
+    | lam (env : Env) (params : List String) (body : Expr) :
+        Eval prog env (Expr.lam params body) (Result.val (Val.closure params body env))
+    | prim (env : Env) (op : String) (args : List Expr) (vs : List Val) (r : Result) :
+        EvalList prog env args vs →
+        evalPrim op vs = r →
+        Eval prog env (Expr.prim op args) r
+    | global (env : Env) (g : String) (args : List Expr) (vs : List Val)
+        (d : FnDef) (r : Result) :
+        EvalList prog env args vs →
+        lookupProg prog g = some d →
+        d.params.length = vs.length →
+        Eval prog (List.zip d.params vs) d.body r →
+        Eval prog env (Expr.global g args) r
+    | call (env : Env) (fn : Expr) (args : List Expr)
+        (params : List String) (body : Expr) (cenv : Env) (vs : List Val) (r : Result) :
+        Eval prog env fn (Result.val (Val.closure params body cenv)) →
+        EvalList prog env args vs →
+        params.length = vs.length →
+        Eval prog (List.zip params vs ++ cenv) body r →
+        Eval prog env (Expr.call fn args) r
+    | letE (env : Env) (x : String) (e1 e2 : Expr) (v : Val) (r : Result) :
+        Eval prog env e1 (Result.val v) →
+        Eval prog ((x, v) :: env) e2 r →
+        Eval prog env (Expr.letE x e1 e2) r
+    | abort (env : Env) (te pe : Expr) (tv pv : Val) :
+        Eval prog env te (Result.val tv) →
+        Eval prog env pe (Result.val pv) →
+        Eval prog env (Expr.abort te pe) (Result.abort tv pv)
+    | matchE (env : Env) (scrut : Expr) (clauses : List Clause) (v : Val) (r : Result) :
+        Eval prog env scrut (Result.val v) →
+        MatchClause prog env v clauses r →
+        Eval prog env (Expr.matchE scrut clauses) r
+
+  inductive EvalList (prog : Prog) : Env → List Expr → List Val → Prop where
+    | nil (env : Env) : EvalList prog env [] []
+    | cons (env : Env) (e : Expr) (es : List Expr) (v : Val) (vs : List Val) :
+        Eval prog env e (Result.val v) →
+        EvalList prog env es vs →
+        EvalList prog env (e :: es) (v :: vs)
+
+  inductive MatchClause (prog : Prog) : Env → Val → List Clause → Result → Prop where
+    | default (env : Env) (v : Val) (body : Expr) (rest : List Clause) (r : Result) :
+        Eval prog env body r →
+        MatchClause prog env v (Clause.default body :: rest) r
+    | conHit (env : Env) (v : Val) (tag : String) (vars : List String) (body : Expr)
+        (rest : List Clause) (vargs : List Val) (r : Result) :
+        v = Val.con tag vargs →
+        vars.length = vargs.length →
+        Eval prog (List.zip vars vargs ++ env) body r →
+        MatchClause prog env v (Clause.con tag vars body :: rest) r
+    | conMiss (env : Env) (v : Val) (tag : String) (vars : List String) (body : Expr)
+        (rest : List Clause) (r : Result) :
+        (∀ vargs, v = Val.con tag vargs → vars.length ≠ vargs.length) →
+        MatchClause prog env v rest r →
+        MatchClause prog env v (Clause.con tag vars body :: rest) r
+end
+
 end KC
 ")
 

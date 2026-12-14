@@ -221,6 +221,7 @@
     (dolist (needle '("namespace KC"
                       "inductive Expr where"
                       "partial def eval"
+                      "inductive Eval (prog : Prog)"
                       "namespace Lean4Lisp.Kernel"
                       "def fn_level_lt_eq : FnDef"
                       "def fn_instantiate : FnDef"
