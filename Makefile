@@ -50,6 +50,8 @@ meta-proofs-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp build/KCSlice.lean name.kc level.kc expr.kc subst.kc
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCSlice.olean build/KCSlice.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_3.olean meta/proofs/O_SUB_3.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_2.olean meta/proofs/O_LVL_2.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_1_2.olean meta/proofs/O_SUB_1_2.lean
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp

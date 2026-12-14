@@ -70,7 +70,7 @@ Sidecar S-expression files capture the structured meta-theory that prose alone c
 |---|---|---|
 | **Phase 1** | Static auditor: KC AST loader, `;; CONTRACT` parser, call-graph extraction, `uses:` vs. actual callees audit, SCC (recursion) analysis, `CORRECTNESS.md` obligation DAG check, CLI report | **Implemented** |
 | **Phase 2** | Generic KC AST rewriter: contract-monitor weaving, rule-derivation tracer, AST-level soundness mutator | **Implemented** |
-| **Phase 3** | Proof-assistant exporter: `kernel/*.kc` + `defobligation` -> Lean 4 deep embedding + inductive `KC.Eval` (`meta/export-lean.lisp`, `meta/proofs/O_SUB_3.lean`, `make meta-proofs-lean`) | **Implemented** |
+| **Phase 3** | Proof-assistant exporter: `kernel/*.kc` + `defobligation` -> Lean 4 deep embedding + inductive `KC.Eval` (`meta/export-lean.lisp`, `meta/proofs/{O_SUB_3,O_LVL_2,O_SUB_1_2}.lean`, `make meta-proofs-lean`) | **Implemented** |
 | **Phase 4** | Untrusted AST optimizer feeding `kc/compile.lisp` (`meta/optimize.lisp`: small non-recursive inlining + constant/match folding) | **Implemented** |
 | **Phase 5** | Parametric rule overlays for kernel variants and research experiments (`meta/variant.lisp`) | **Implemented** |
 
