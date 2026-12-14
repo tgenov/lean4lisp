@@ -86,6 +86,7 @@ names US (one name; two for :LIFT)."
            (alpha2 (fresh-local (%n "α") (mk-sort w2)))
            (a2 (fresh-local (%n "a") alpha2)))
       (unless (and (= (inductive-val-num-params iv) 2) (= (inductive-val-num-indices iv) 1)
+                   (equal (inductive-val-all iv) (list (%n "Eq")))
                    (equal (inductive-val-ctors iv) (list (%n "Eq" "refl")))
                    (expr-equal (constant-type eq) (%mk-pis (list alpha a b) (mk-sort (level-zero))))
                    (expr-equal (constant-type refl)

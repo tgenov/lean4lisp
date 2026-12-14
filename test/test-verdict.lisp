@@ -145,3 +145,50 @@
       (let ((vs (check-all (list good-nonempty choice) :policy policy :engine engine)))
         (check (eq (verdict-status (second vs)) :accepted)
                "~A rejected genuine Classical.choice" engine)))))
+
+(deftest verdict-forged-standard-axiom-prereqs ()
+  ;; Adversarial forged-primitive suite for --allow-standard-axioms:
+  ;; impostor defs, witnessless constructors, and mutual blocks must all be
+  ;; rejected across CL, KC, and KC-REF.
+  (let* ((good-eq (first (decls "(inductive (u) 2 ((Eq (pi ((a (Sort u)) (x a)) (-> a Prop))
+                                    ((Eq.refl (pi ((a (Sort u)) (x a)) ((const Eq u) a x x)))))))")))
+         (good-iff (first (decls "(inductive () 2 ((Iff (-> Prop (-> Prop Prop))
+                                     ((Iff.intro (pi ((a Prop) (b Prop) (mp (-> a b)) (mpr (-> b a)))
+                                                   ((const Iff) a b)))))))")))
+         (fake-iff-witnessless
+          (first (decls "(inductive () 2 ((Iff (-> Prop (-> Prop Prop))
+                           ((Iff.intro (pi ((a Prop) (b Prop)) ((const Iff) a b)))))))")))
+         (fake-iff-def
+          (first (decls "(def Iff () (-> Prop (-> Prop Prop)) (fun ((a Prop) (b Prop)) (pi ((P Prop)) P)))")))
+         (propext (first (decls "(axiom propext () (pi ((a Prop) (b Prop) (h ((const Iff) a b)))
+                                   ((const Eq 1) Prop a b)))")))
+         (fake-nonempty-def
+          (first (decls "(def Nonempty (u) (pi ((a (Sort u))) Prop) (fun ((a (Sort u))) (pi ((P Prop)) P)))")))
+         (fake-nonempty-mutual
+          (first (decls "(inductive (u) 1
+                           ((Nonempty (pi ((a (Sort u))) Prop)
+                              ((Nonempty.intro (pi ((a (Sort u)) (x a)) ((const Nonempty u) a)))))
+                            (Dummy (pi ((a (Sort u))) Prop) ())))")))
+         (choice (first (decls "(axiom Classical.choice (u)
+                                  (pi ((a (Sort u)) (h ((const Nonempty u) a))) a))")))
+         (pol-propext (make-axiom-policy :allowed (list (nm "propext")) :standard-axioms t))
+         (pol-choice  (make-axiom-policy :allowed (list (nm "Classical.choice")) :standard-axioms t)))
+    (dolist (engine '(:cl :kc :kc-ref))
+      ;; Forged Iff (witnessless ctor, or ordinary def) rejects propext.
+      (let ((vs (check-all (list good-eq fake-iff-witnessless propext) :policy pol-propext :engine engine)))
+        (check (eq (verdict-status (third vs)) :rejected)
+               "~A accepted propext with witnessless Iff.intro" engine))
+      (let ((vs (check-all (list good-eq fake-iff-def propext) :policy pol-propext :engine engine)))
+        (check (eq (verdict-status (third vs)) :rejected)
+               "~A accepted propext with def Iff" engine))
+      ;; Genuine Eq + genuine Iff + canonical propext IS accepted.
+      (let ((vs (check-all (list good-eq good-iff propext) :policy pol-propext :engine engine)))
+        (check (eq (verdict-status (third vs)) :accepted)
+               "~A rejected genuine propext" engine))
+      ;; Forged Nonempty (ordinary def, or mutual block) rejects Classical.choice.
+      (let ((vs (check-all (list fake-nonempty-def choice) :policy pol-choice :engine engine)))
+        (check (eq (verdict-status (second vs)) :rejected)
+               "~A accepted Classical.choice with def Nonempty" engine))
+      (let ((vs (check-all (list fake-nonempty-mutual choice) :policy pol-choice :engine engine)))
+        (check (eq (verdict-status (second vs)) :rejected)
+               "~A accepted Classical.choice with mutual Nonempty" engine)))))
