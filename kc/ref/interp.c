@@ -2120,30 +2120,51 @@ static int cmp_cstr(const void *a, const void *b) {
     return strcmp(*(const char *const *)a, *(const char *const *)b);
 }
 
+/* Read up to max_lines newline-terminated lines from f into a growable buffer.
+ * Exact byte-for-byte equivalent of slicing read_octets() at byte 10. */
+static void read_chunk_lines(FILE *f, uint8_t **buf, size_t *cap, size_t max_lines,
+                             size_t *out_len, size_t *out_nlines) {
+    size_t len = 0, nlines = 0;
+    int ch;
+    while (nlines < max_lines && (ch = fgetc(f)) != EOF) {
+        if (len == *cap) {
+            *cap = *cap ? (*cap) * 2 : 65536;
+            *buf = (uint8_t *)xrealloc(*buf, *cap);
+        }
+        (*buf)[len++] = (uint8_t)ch;
+        if (ch == 10) nlines++;
+    }
+    if (len > 0 && (*buf)[len - 1] != 10) nlines++;
+    *out_len = len;
+    *out_nlines = nlines;
+}
+
 static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms) {
     double t_start = now_sec();
-    size_t flen = 0;
-    uint8_t *octets = read_octets(path, &flen);
+    FILE *f = fopen(path, "rb");
+    if (!f) fail("cannot open %s", path);
 
     uint32_t S_ITEMS = intern("Items"), S_CHECK = intern("Check"), S_PENDING = intern("Pending");
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
     uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
 
+    uint8_t *cbuf = NULL;
+    size_t ccap = 0, clen = 0, cnlines = 0;
+
     /* Line 1 -> read-header */
-    if (flen == 0) {
-        free(octets);
+    read_chunk_lines(f, &cbuf, &ccap, 1, &clen, &cnlines);
+    if (clen == 0) {
+        free(cbuf); fclose(f);
         if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
         printf("RESULT REJECTED [malformed] (empty file)\n");
         return 1;
     }
-    size_t pos = 0;
-    while (pos < flen && octets[pos] != 10) pos++;
-    Val line1 = json_line(octets, 0, pos);
-    pos = (pos < flen) ? pos + 1 : flen;
+    size_t l1_end = (cbuf[clen - 1] == 10) ? (clen - 1) : clen;
+    Val line1 = json_line(cbuf, 0, l1_end);
 
     Result rh = kc_run("read-header", &line1, 1, fuel);
     if (rh.is_abort) {
-        free(octets);
+        free(cbuf); fclose(f);
         uint32_t tag = val_is_con(rh.v1) ? VAL_TO_OBJ(rh.v1)->tag : 0;
         if (tag == S_UNSUP) {
             if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tUNSUPPORTED\nCOUNT\t1\n"); return 2; }
@@ -2156,23 +2177,19 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     }
     Val st = rh.v1;
 
-    /* Chunked read-lines (20,000 lines per chunk, ADR-038) */
+    /* Streaming chunked read-lines (20,000 lines per chunk, ADR-038) */
     int64_t line_no = 2;
     Val *read_roots[1] = { &st };
     g_ext_roots = read_roots; g_next_roots = 1;
-    while (pos < flen) {
-        size_t chunk_start = pos;
-        size_t nlines = 0;
-        while (pos < flen && nlines < READ_CHUNK) {
-            while (pos < flen && octets[pos] != 10) pos++;
-            if (pos < flen) pos++;
-            nlines++;
-        }
-        Val lines = kc_json_lines(octets + chunk_start, pos - chunk_start);
+    for (;;) {
+        read_chunk_lines(f, &cbuf, &ccap, READ_CHUNK, &clen, &cnlines);
+        if (clen == 0) break;
+        Val lines = kc_json_lines(cbuf, clen);
         Val rl_args[3] = { lines, VAL_SMALL(line_no), st };
         Result rl = kc_run("read-lines", rl_args, 3, fuel);
         if (rl.is_abort) {
-            free(octets);
+            free(cbuf); fclose(f);
+            g_ext_roots = NULL; g_next_roots = 0;
             uint32_t tag = val_is_con(rl.v1) ? VAL_TO_OBJ(rl.v1)->tag : 0;
             if (tag == S_REJECT || tag == S_MALFORMED) {
                 if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
@@ -2184,10 +2201,10 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             return 2;
         }
         st = rl.v1;
-        line_no += (int64_t)nlines;
+        line_no += (int64_t)cnlines;
         if (g_vbytes > g_gc_threshold) gc_collect(&st, 1);
     }
-    free(octets);
+    free(cbuf); fclose(f);
 
     Result ri = kc_run("read-items", &st, 1, fuel);
     g_ext_roots = NULL; g_next_roots = 0;

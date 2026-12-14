@@ -433,7 +433,8 @@ Feedback loop: `make test` 122,239 checks, 0 failures, 0 errors (44.73 s); `make
 
 - **Done (2026-12-13/14):**
   - All 23/23 `CORRECTNESS.md` prose obligations discharged (`doc/proofs/O-*.md`).
-  - Standalone zero-dependency C11 reference interpreter (`kc/ref/interp.c`, mid-run copying GC) wired into `--certify-c` and `make kc-diff` (646 cases, 0 failures; `Init` standalone in 35m37s vs 4h07m on `interp.lisp`).
+  - Standalone zero-dependency C11 reference interpreter (`kc/ref/interp.c`, streaming chunked reader + mid-run copying GC + axiom reporting & `--no-axioms`) wired into `--certify-c` and `make kc-diff` (646 cases, 0 failures; full `Init` 58,547 ACCEPTED at **2.92 GB peak RSS** down from 20.3 GB; ASan/UBSan + 64 KiB GC clean; 8/8 `kc-c-*` mutants killed).
+  - Differential oracle script `scripts/diff-lean4lean.py` for cross-checking against `lean4lean --import`.
   - Streaming CL export reader (`--reader cl` without `--certify*`) and ADR-040 `expr-equal` term tables (`Init` 57.17 s, 1.78 GB RSS; 78/78 Mathlib fuel root closures ACCEPTED).
   - Parallel fail-fast mutation testing (`L4L_FAIL_FAST=1`, `L4L_MUTANT_JOBS=N`); full sweep 510 killed, 11 documented equivalents, 0 surviving, 0 stale in 35m48s.
   - Full Mathlib v4.36.0 (721,845 decls, CL + ADR-040 + streaming reader, fuel `10^8`): **721,841 ACCEPTED, 0 REJECTED, 4 UNKNOWN** (1 root `AlgebraicGeometry.Proj.awayι_comp_map` + 3 dependents) in 1h20m35s, peak RSS 27.45 GB; that single root's closure (19,196 decls) **ACCEPTED** at `--fuel 200000000`.
