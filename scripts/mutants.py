@@ -350,8 +350,10 @@ MUTANTS = [
      "(expr-equal (constant-type eq) (%mk-pis (list alpha a b) (mk-sort (level-zero))))", "t"),
     ("quot-level-count-not-checked", "src/kernel/quot.lisp",
      "(= (length us) (if (eq kind :lift) 2 1))", "t"),
-    ("quot-type-not-inferred", "src/kernel/quot.lisp",
-     "(ensure-sort (infer-type (quot-decl-type decl)))", "nil"),
+    ("quot-prereqs-not-checked", "src/kernel/quot.lisp",
+     "(%check-quot-prereqs env kind)", "nil"),
+    ("quot-ind-skips-ctor-prereq", "src/kernel/quot.lisp",
+     "(%quot-has-kind-p env (%n \"Quot\" \"mk\") :ctor)", "t"),
     ("quot-reduce-disabled", "src/kernel/reduce.lisp",
      "(or (iota-reduce e) (quot-reduce e))", "(or (iota-reduce e) nil)"),
     ("quot-reduce-wrong-function", "src/kernel/reduce.lisp",
@@ -613,6 +615,10 @@ MUTANTS = [
      "(= (length us) (match q ((QLift) 2) (_ 1)))", "(True)"),
     ("kc-quot-type-not-inferred", "kernel/quot.kc",
      "(let u (ensure-sort s (infer s type))", "(let u (Zero)"),
+    ("kc-quot-prereqs-not-checked", "kernel/quot.kc",
+     "((not (quot-prereqs-ok? env q))", "((False)"),
+    ("kc-quot-ind-skips-ctor-prereq", "kernel/quot.kc",
+     "(quot-has-kind? env (nm2 \"Quot\" \"mk\") (QCtor))", "(True)"),
     ("kc-bridge-drops-claims", "src/shell/kc-bridge.lisp",
      "(kc-encode-claims cl memo)", "(k \"NoClaims\")"),
     ("kc-tag-outoffuel-rejects", "src/shell/verdict.lisp",
@@ -1270,6 +1276,9 @@ EQUIVALENT = [
     ("kc-eta-struct-for-propositions", "kernel/defeq.kc",
      "(and (not (struct-prop? s ty))", "(and (True)",
      "C-PROOF-IRREL is tried first on every pair, and a data projection out of a proof does not type-check"),
+    ("quot-type-not-inferred", "src/kernel/quot.lisp",
+     "(ensure-sort (infer-type (quot-decl-type decl)))", "nil",
+     "defence in depth since R-QUOT-1 hardening: %check-eq-shape, %check-quot-prereqs, and quot-fixed-type already guarantee every constant in the fixed type exists with its exact type"),
 ]
 
 def run_mutant(root, rel, old, new):

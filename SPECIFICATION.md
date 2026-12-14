@@ -669,8 +669,9 @@ Quot.ind.{u}    : {α : Sort u} → {r : α → α → Prop} → {β : Quot r �
 - c is the fixed name of its kind: `type` ↦ `Quot`, `ctor` ↦ `Quot.mk`, `lift` ↦ `Quot.lift`, `ind` ↦ `Quot.ind`.
 - us has one name (two for `lift`), pairwise distinct.
 - `Eq` and `Eq.refl` are in E with this exact shape: `Eq.{w} : Π (α : Sort w) (a b : α), Prop` is an inductive type with 2 parameters, 1 index and the one constructor `Eq.refl.{w} : Π (α : Sort w) (a : α), Eq α a a`. The type of `Quot.lift` uses Eq.
+- Prerequisite quotient primitives exist in E with their genuine `:quot` kind (never an ordinary definition or axiom of the same name): `Quot` (`:type`) for `Quot.mk`, `Quot.lift`, and `Quot.ind`; and `Quot.mk` (`:ctor`) for `Quot.ind` (`SOUNDNESS.md` R-QUOT-1).
 - T is syntactically equal (`expr-equal`) to the fixed type of the kind, written with the names us (arena `bugs/quot-bad-type`).
-- `us; · ⊢ T : Sort s`. This checks that the constants used by T exist, so `Quot` comes before `Quot.mk`, and so on.
+- `us; · ⊢ T : Sort s`.
 
 The constant enters E with kind `:quot`. It never unfolds. `Quot.sound` is an ordinary axiom of the library. R-QUOT (§5.1) fires only on constants of kind `:quot`.
 
@@ -951,12 +952,12 @@ Codes 0, 1 and 2 match the arena contract [ARENA]. The arena scores 3 and 4 as e
 ### §9.5 Axiom tracking and policy
 
 - Each checked constant records its transitive axiom set: the axioms of every constant in its type and value, plus itself if it is an axiom.
-- An axiom policy is `:any` or a list of allowed axiom names.
-- A declaration whose axiom set exceeds the policy is REJECTED, category `axiom-policy`.
-- The constant stays in E. Its dependents inherit the violation through their own axiom sets.
+- An axiom policy is `:any`, a list of allowed axiom names (`--allow-axioms`, name-only: it authenticates axiom names, not their types), or `--allow-standard-axioms` (which allows only `propext`, `Quot.sound` and `Classical.choice` *and* validates their canonical universe parameters, canonical types and prerequisite primitive provenance).
+- A declaration whose axiom set exceeds the policy, or whose export claims reference a declaration rejected by the policy, is REJECTED, category `axiom-policy`.
+- The constant stays in E. Its dependents inherit the violation through their own axiom sets (and through policy-rejected dependency tracking for export claims).
 - [EXT] The expected axioms for Lean are `propext`, `Classical.choice` and `Quot.sound`. `sorryAx` marks an incomplete proof.
 
-CLI options: `--allow-axioms A,B` and `--no-axioms`.
+CLI options: `--allow-axioms A,B`, `--allow-standard-axioms`, and `--no-axioms`.
 
 **Extensions** (doc/design/literals.md §2). An assumed extension is tracked as an axiom is.
 

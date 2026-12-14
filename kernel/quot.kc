@@ -30,8 +30,8 @@
 ;;   rule: D-FRESH, Q-INIT (O-QUOT-1)
 ;;   uses: allowed-assumptions, axioms-of-names, check-fresh,
 ;;         empty-context, ensure-sort, env-insert, eq-shape-ok?,
-;;         expr-dependencies, infer, not, quot-name, quot-type,
-;;         quot-uparams-ok?
+;;         expr-dependencies, infer, not, quot-name, quot-prereqs-ok?,
+;;         quot-type, quot-uparams-ok?
 (define (check-quot env name us type q)
   (let* ((fresh (check-fresh env name))                                  ; D-FRESH
          (s (Scope env us (empty-context))))
@@ -42,6 +42,8 @@
        (abort (Reject) "wrong universe parameters for a quotient constant"))
       ((not (eq-shape-ok? env))
        (abort (Reject) "quotients need Eq and Eq.refl with their fixed shape"))
+      ((not (quot-prereqs-ok? env q))
+       (abort (Reject) "quotient constant requires genuine prerequisite Quot primitives"))
       ((not (equal type (quot-type q us)))
        (abort (Reject) "the type of a quotient constant is not the fixed quotient type"))
       (else
@@ -80,6 +82,34 @@
   (and (name-list? us)
        (and (distinct? us)
             (= (length us) (match q ((QLift) 2) (_ 1))))))
+
+;; CONTRACT  quot-has-kind?
+;;   pre:  env an environment; name a Name; expected a QuotKind
+;;   post: (True) iff name is in env with kind (QuotK expected)
+;;   rule: Q-INIT (prerequisite quotient provenance, R-QUOT-1)
+;;   uses: env-lookup, constant-kind
+(define (quot-has-kind? env name expected)
+  (match (env-lookup env name)
+    ((Some c)
+     (match (constant-kind c)
+       ((QuotK q) (equal q expected))
+       (_ (False))))
+    ((None) (False))))
+
+;; CONTRACT  quot-prereqs-ok?
+;;   pre:  env an environment; q a QuotKind
+;;   post: (True) iff every prerequisite quotient constant of q is in env
+;;         with its genuine QuotK kind: Quot (QType) for QCtor/QLift/QInd,
+;;         and Quot.mk (QCtor) for QInd
+;;   rule: Q-INIT (prerequisite quotient provenance, R-QUOT-1)
+;;   uses: quot-has-kind?, nm2
+(define (quot-prereqs-ok? env q)
+  (match q
+    ((QType) (True))
+    ((QCtor) (quot-has-kind? env (Str (Anon) "Quot") (QType)))
+    ((QLift) (quot-has-kind? env (Str (Anon) "Quot") (QType)))
+    ((QInd) (and (quot-has-kind? env (Str (Anon) "Quot") (QType))
+                 (quot-has-kind? env (nm2 "Quot" "mk") (QCtor))))))
 
 ;; CONTRACT  eq-shape-ok?
 ;;   pre:  env an environment

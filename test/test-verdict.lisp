@@ -90,3 +90,32 @@
     (check (eq (verdict-status (first vs)) :rejected))
     (check (eq (verdict-status (second vs)) :rejected))
     (check (search "already used" (verdict-message (second vs))))))
+
+(deftest verdict-callback-cannot-mutate-env ()
+  ;; FINDINGS.md #3: mutating verdict-axioms inside :on-verdict must not alter
+  ;; the kernel environment or the stored verdicts.
+  (let* ((a (nm "forbidden"))
+         (b (nm "allowed"))
+         (bot (mk-pi (anonymous-name) (mk-sort (level-zero)) (mk-bvar 0)))
+         (decls (list (make-axiom-decl a nil bot)
+                      (make-theorem-decl (nm "contradiction") nil bot (mk-const a nil))))
+         (policy (make-axiom-policy :allowed (list b)))
+         (vs (check-all decls :policy policy
+                              :on-verdict (lambda (v)
+                                            (when (eq (verdict-name v) a)
+                                              (setf (car (verdict-axioms v)) b))))))
+    (check (eq (verdict-status (first vs)) :rejected))
+    (check (eq (verdict-status (second vs)) :rejected))
+    (check (equal (verdict-axioms (second vs)) (list a)))))
+
+(deftest verdict-standard-axiom-policy ()
+  ;; FINDINGS.md #2: --allow-standard-axioms rejects a forged propext axiom
+  ;; even though its name is propext, across CL and KC engines.
+  (let* ((bot (mk-pi (anonymous-name) (mk-sort (level-zero)) (mk-bvar 0)))
+         (decls (list (make-axiom-decl (nm "propext") nil bot)
+                      (make-theorem-decl (nm "contradiction") nil bot (mk-const (nm "propext") nil))))
+         (policy (make-axiom-policy :allowed (list (nm "propext")) :standard-axioms t)))
+    (dolist (engine '(:cl :kc :kc-ref))
+      (let ((vs (check-all decls :policy policy :engine engine)))
+        (check (eq (verdict-status (first vs)) :rejected) "~A accepted forged propext" engine)
+        (check (eq (verdict-status (second vs)) :rejected) "~A accepted contradiction" engine)))))

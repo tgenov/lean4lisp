@@ -1,7 +1,7 @@
 # O-QUOT-1: soundness of quotient declarations and reduction
 
 Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-QUOT-1 of `CORRECTNESS.md`.
-Code: `kernel/quot.kc` (`check-quot`, `quot-name`, `nm2`, `quot-uparams-ok?`, `eq-shape-ok?`, `eq-type`, `eq-refl-type`, `rel-type`, `quot-app`, `quot-type`) and `kernel/reduce.kc` (`quot-step`, lines 338–356).
+Code: `kernel/quot.kc` (`check-quot`, `quot-name`, `nm2`, `quot-uparams-ok?`, `quot-has-kind?`, `quot-prereqs-ok?`, `eq-shape-ok?`, `eq-type`, `eq-refl-type`, `rel-type`, `quot-app`, `quot-type`) and `kernel/reduce.kc` (`quot-step`, lines 338–356).
 Specification: `SPECIFICATION.md §7.6` (Q-INIT) and `§5.1` (R-QUOT).
 Dependencies: `O-ENV-1` (`doc/proofs/O-ENV.md`), `O-CORE` (`O-INF-1`, `O-RED-1`), `O-DECL-1` (`doc/proofs/O-DECL.md`).
 
@@ -48,8 +48,9 @@ Every `quot-type` is closed (`LC(_, 0)` and `fvar-bound = 0`), and `equal` compa
    - `equal name (quot-name q)` enforces `Quot`, `Quot.mk`, `Quot.lift`, or `Quot.ind` according to `q`.
    - `quot-uparams-ok? us q` (`quot.kc:78-81`) verifies `name-list? us`, `distinct? us`, and `|us| = 2` for `QLift` and `1` otherwise (D-UPARAMS, Q-INIT).
    - `eq-shape-ok? env` (`quot.kc:92-118`) verifies `Eq ∈ env` is `InductiveK` with `p = 2, nidx = 1, ctors = [Eq.refl], |us| = 1`, `type = eq-type(Param w)`, and `Eq.refl ∈ env` is `CtorK` with `|us| = 1`, `type = eq-refl-type(Param w2)`.
+   - `quot-prereqs-ok? env q` verifies genuine `(QuotK _)` provenance in `env` for prerequisite quotient constants: `Quot` with `(QuotK (QType))` for `QCtor`/`QLift`/`QInd`, and `Quot.mk` with `(QuotK (QCtor))` for `QInd` (`R-QUOT-1`: prevents substituting an ordinary `def Quot := α → α` and deriving `False` via `Quot.lift`).
    - `equal type (quot-type q us)` enforces exact syntactic equality with the fixed type of §2 (hence `type` is closed).
-   - `ensure-sort s (infer s type)` derives `⟦env⟧; us; · ⊢ type : Sort s` (`O-INF-1`). In particular, `Quot` must already be in `env` for `Quot.mk`/`Quot.lift`/`Quot.ind`, and `Quot.mk` for `Quot.ind`.
+   - `ensure-sort s (infer s type)` derives `⟦env⟧; us; · ⊢ type : Sort s` (`O-INF-1`).
    - `env-insert` installs `(Constant name (QuotK q) us type (None) 0 (NoHint) axioms (False))`, preserving ENC-5 and ENC-6 (`O-ENV-1`, `O-DECL-1`).
 2. **`R-QUOT` (`quot-step`, `reduce.kc:338-356`):**
    Only `check-quot` constructs `(QuotK _)`, so a constant of kind `(QuotK (QLift))` is `Quot.lift`, `(QuotK (QInd))` is `Quot.ind`, and `(QuotK (QCtor))` is `Quot.mk`.

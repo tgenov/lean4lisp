@@ -304,7 +304,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--allow-axioms A,B | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -313,7 +313,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
         (cond
           ((equal cmd "rules") (print-rules *standard-output*) 0)
           ((equal cmd "check")
-           (let ((format nil) (allowed :any) (extensions :any) (fuel +default-fuel+)
+           (let ((format nil) (allowed :any) (extensions :any) (standard-axioms nil)
+                 (fuel +default-fuel+)
                  (quiet nil) (file nil) (nat-extension :validated) (engine :cl) (certify nil)
                  (certify-c nil) (reader :cl))
              (loop while args
@@ -321,6 +322,10 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                         (cond ((equal a "--format") (setf format (pop args)))
                               ((equal a "--allow-axioms")
                                (setf allowed (mapcar #'name-from-string (%split-commas (pop args)))))
+                              ((equal a "--allow-standard-axioms")
+                               (setf allowed (mapcar #'name-from-string '("propext" "Quot.sound" "Classical.choice"))
+                                     standard-axioms t)
+                               (when (eq extensions :any) (setf extensions '())))
                               ((equal a "--no-axioms")
                                ;; No axioms means no assumptions: unvalidated
                                ;; extensions are assumptions too, unless an
@@ -364,7 +369,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                (return-from main 4))
              (if file
                  (check-file file :format format :fuel fuel :quiet quiet :reader reader
-                                  :policy (make-axiom-policy :allowed allowed :extensions extensions)
+                                  :policy (make-axiom-policy :allowed allowed :extensions extensions
+                                                             :standard-axioms standard-axioms)
                                   :nat-extension nat-extension :engine engine :certify certify
                                   :certify-c certify-c)
                  (progn (usage *error-output*) 4))))

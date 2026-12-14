@@ -67,12 +67,154 @@
   ;; relative to the reported axioms and the reported extensions.
   (extensions nil :read-only t))
 
-(defstruct (axiom-policy (:constructor make-axiom-policy (&key (allowed :any) (extensions :any))))
-  "ALLOWED is :ANY, or a list of axiom NAMEs that a declaration may use.
+(defstruct (axiom-policy (:constructor make-axiom-policy
+                                         (&key (allowed :any) (extensions :any)
+                                               (standard-axioms nil))))
+  "ALLOWED is :ANY, or a list of axiom NAMEs that a declaration may use
+(name-only allowlist unless STANDARD-AXIOMS is true).
 EXTENSIONS is :ANY, or a list of extension IDs (strings) that a declaration
-may assume."
+may assume.
+STANDARD-AXIOMS, when true, additionally requires every axiom named propext,
+Quot.sound or Classical.choice to match its canonical Lean 4 universe
+parameters, type and prerequisite primitive provenance."
   (allowed :any :read-only t)
-  (extensions :any :read-only t))
+  (extensions :any :read-only t)
+  (standard-axioms nil :read-only t))
+
+(defun %std-axiom-type (name us)
+  "Canonical type of a standard Lean 4 axiom (propext, Quot.sound,
+Classical.choice) with universe parameter names US, or NIL if NAME/US do not
+match."
+  (let ((n (name-to-string name))
+        (a (anonymous-name))
+        (prop (mk-sort (level-zero))))
+    (cond
+      ((and (string= n "propext") (null us))
+       ;; Π (a b : Prop), Iff a b → Eq.{1} Prop a b
+       (mk-pi a prop
+         (mk-pi a prop
+           (mk-pi a (mk-app (mk-app (mk-const (name-from-string "Iff") nil) (mk-bvar 1)) (mk-bvar 0))
+             (mk-app (mk-app (mk-app (mk-const (name-from-string "Eq") (list (level-of-nat 1)))
+                                     prop)
+                             (mk-bvar 2))
+                     (mk-bvar 1))))))
+      ((and (string= n "Classical.choice") (= (length us) 1))
+       ;; Π (α : Sort u), Nonempty.{u} α → α
+       (let ((u (mk-param (first us))))
+         (mk-pi a (mk-sort u)
+           (mk-pi a (mk-app (mk-const (name-from-string "Nonempty") (list u)) (mk-bvar 0))
+             (mk-bvar 1)))))
+      ((and (string= n "Quot.sound") (= (length us) 1))
+       ;; Π (α : Sort u) (r : α → α → Prop) (a b : α), r a b →
+       ;;   Eq.{u} (Quot.{u} α r) (Quot.mk.{u} α r a) (Quot.mk.{u} α r b)
+       (let* ((u (mk-param (first us)))
+              (q (lambda (al rel) (mk-app (mk-app (mk-const (name-from-string "Quot") (list u)) al) rel)))
+              (qmk (lambda (al rel x)
+                     (mk-app (mk-app (mk-app (mk-const (name-from-string "Quot.mk") (list u)) al) rel) x))))
+         (mk-pi a (mk-sort u)
+           (mk-pi a (mk-pi a (mk-bvar 0) (mk-pi a (mk-bvar 1) prop))
+             (mk-pi a (mk-bvar 1)
+               (mk-pi a (mk-bvar 2)
+                 (mk-pi a (mk-app (mk-app (mk-bvar 2) (mk-bvar 1)) (mk-bvar 0))
+                   (mk-app (mk-app (mk-app (mk-const (name-from-string "Eq") (list u))
+                                           (funcall q (mk-bvar 4) (mk-bvar 3)))
+                                   (funcall qmk (mk-bvar 4) (mk-bvar 3) (mk-bvar 2)))
+                           (funcall qmk (mk-bvar 4) (mk-bvar 3) (mk-bvar 1))))))))))
+      (t nil))))
+
+(defun %cl-inductive-shape-p (env name np ni ctor-name)
+  (let ((c (env-lookup env (name-from-string name))))
+    (and c (eq (constant-kind c) :inductive)
+         (let ((iv (constant-extra c)))
+           (and (= (inductive-val-num-params iv) np)
+                (= (inductive-val-num-indices iv) ni)
+                (equal (inductive-val-ctors iv) (list (name-from-string ctor-name))))))))
+
+(defun %kc-inductive-shape-p (session name np ni ctor-name)
+  (let* ((args (list (kc-session-env session) (kc-encode-name (name-from-string name))))
+         (r (if (eq (kc-session-engine session) :kc)
+                (lean4lisp.kc:kc-compiled-run (kc-compiled-program) "env-lookup" args)
+                (lean4lisp.kc:kc-run (kc-reference-program) "env-lookup" args))))
+    (when (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Some"))
+      (let ((k (svref (svref (second r) 1) 2)))
+        (and (equal (kc-ctor-name k) "InductiveK")
+             (= (svref k 1) np) (= (svref k 2) ni)
+             (let ((ctors (kc-list-items (svref k 4))))
+               (and (= (length ctors) 1)
+                    (eq (kc-decode-name (first ctors)) (name-from-string ctor-name)))))))))
+
+(defun %kc-quot-kind-p (session name expected-tag)
+  (let* ((args (list (kc-session-env session) (kc-encode-name (name-from-string name))))
+         (r (if (eq (kc-session-engine session) :kc)
+                (lean4lisp.kc:kc-compiled-run (kc-compiled-program) "env-lookup" args)
+                (lean4lisp.kc:kc-run (kc-reference-program) "env-lookup" args))))
+    (when (and (eq (first r) :value) (equal (kc-ctor-name (second r)) "Some"))
+      (let ((k (svref (svref (second r) 1) 2)))
+        (and (equal (kc-ctor-name k) "QuotK")
+             (equal (kc-ctor-name (svref k 1)) expected-tag))))))
+
+(defun %standard-axiom-prereqs-p (name engine env)
+  (let ((n (name-to-string name)))
+    (if (not (kc-session-p engine))
+        (cond
+          ((string= n "propext")
+           (and (%cl-inductive-shape-p env "Eq" 2 1 "Eq.refl")
+                (%cl-inductive-shape-p env "Iff" 2 0 "Iff.intro")))
+          ((string= n "Classical.choice")
+           (%cl-inductive-shape-p env "Nonempty" 1 0 "Nonempty.intro"))
+          ((string= n "Quot.sound")
+           (let ((qt (env-lookup env (name-from-string "Quot")))
+                 (qm (env-lookup env (name-from-string "Quot.mk"))))
+             (and (%cl-inductive-shape-p env "Eq" 2 1 "Eq.refl")
+                  qt (eq (constant-kind qt) :quot) (eq (constant-extra qt) :type)
+                  qm (eq (constant-kind qm) :quot) (eq (constant-extra qm) :ctor))))
+          (t nil))
+        (cond
+          ((string= n "propext")
+           (and (%kc-inductive-shape-p engine "Eq" 2 1 "Eq.refl")
+                (%kc-inductive-shape-p engine "Iff" 2 0 "Iff.intro")))
+          ((string= n "Classical.choice")
+           (%kc-inductive-shape-p engine "Nonempty" 1 0 "Nonempty.intro"))
+          ((string= n "Quot.sound")
+           (and (%kc-inductive-shape-p engine "Eq" 2 1 "Eq.refl")
+                (%kc-quot-kind-p engine "Quot" "QType")
+                (%kc-quot-kind-p engine "Quot.mk" "QCtor")))
+          (t nil)))))
+
+(defun %kc-val-equal (a b)
+  (or (eql a b)
+      (and (stringp a) (stringp b) (string= a b))
+      (and (simple-vector-p a) (simple-vector-p b)
+           (= (length a) (length b))
+           (loop for i below (length a)
+                 always (%kc-val-equal (svref a i) (svref b i))))))
+
+(defun %standard-axiom-violation (policy decl engine env)
+  "When POLICY has STANDARD-AXIOMS enabled and DECL is an axiom declaration,
+return NIL if it matches its canonical Lean 4 statement and primitive
+provenance, or a reason string if it does not."
+  (when (axiom-policy-standard-axioms policy)
+    (cond
+      ((and (decl-p decl) (eq (decl-kind decl) :axiom))
+       (let* ((name (decl-name decl))
+              (expected (%std-axiom-type name (decl-level-params decl))))
+         (unless (and expected
+                      (expr-equal (decl-type decl) expected)
+                      (%standard-axiom-prereqs-p name engine env))
+           (format nil "axiom ~A does not match its canonical standard statement"
+                   (name-to-string name)))))
+      ((kc-item-p decl)
+       (let ((v (kc-item-value decl)))
+         (when (and (equal (kc-ctor-name v) "Declaration")
+                    (equal (kc-ctor-name (svref v 1)) "AxiomK"))
+           (let* ((name (kc-decode-name (svref v 2)))
+                  (us (mapcar #'kc-decode-name (kc-list-items (svref v 3))))
+                  (expected (%std-axiom-type name us)))
+             (unless (and expected
+                          (%kc-val-equal (svref v 4) (kc-encode-expr expected (make-hash-table :test 'eq)))
+                          (%standard-axiom-prereqs-p name engine env))
+               (format nil "axiom ~A does not match its canonical standard statement"
+                       (name-to-string name))))))))))
 
 (defun %policy-violations (policy axioms)
   (let ((allowed (axiom-policy-allowed policy)))
@@ -105,18 +247,28 @@ maps to KERNEL-INVARIANT-VIOLATION (UNKNOWN :internal).")
                    'kernel-invariant-violation)))
     (error class :rule (intern (string-upcase tag) '#:keyword) :message message)))
 
+(defun %copy-verdict (v)
+  "A detached snapshot of V so an observer callback cannot mutate the stored
+verdict or the kernel environment's assumption lists."
+  (%make-verdict (verdict-status v) (verdict-category v) (verdict-name v)
+                 (copy-seq (verdict-message v))
+                 (copy-list (verdict-axioms v))
+                 (mapcar #'copy-seq (verdict-extensions v))))
+
 (defun %kernel-axioms (engine env decl fuel)
   "Run the kernel on DECL.  On success, add the constant to ENV (engine :CL)
-or to the KC session ENGINE, and return the axiom set and the extension set
-of the new constant.
+or to the KC session ENGINE, and return fresh copies of the axiom set and
+extension set of the new constant.
 On failure, signal the condition of the CL kernel or of *KC-ABORT-CONDITIONS*."
   (cond ((not (kc-session-p engine))
          (let ((info (add-input env decl :fuel fuel)))
-           (values (constant-axioms info) (constant-extensions info))))
+           (values (copy-list (constant-axioms info))
+                   (mapcar #'copy-seq (constant-extensions info)))))
         (t (multiple-value-bind (status axioms-or-tag message-or-extensions)
                (kc-session-check engine decl fuel)
              (if (eq status :ok)
-                 (values axioms-or-tag message-or-extensions)
+                 (values (copy-list axioms-or-tag)
+                         (mapcar #'copy-seq message-or-extensions))
                  (%signal-kc-abort axioms-or-tag message-or-extensions))))))
 
 (defun check-one (env decl &key (policy (make-axiom-policy)) (failed (make-hash-table :test 'eq))
@@ -147,7 +299,10 @@ environment) or a KC-SESSION."
       (return-from check-one
         (%fail :rejected :kernel-rule decl "a safe declaration uses the unsafe or partial constant ~{~A~^, ~}"
                (mapcar #'name-to-string unsafe-deps)))))
-  (let ((bad-deps (remove-if-not (lambda (c) (gethash c failed)) (item-constants decl))))
+  (let ((bad-deps (remove-if-not (lambda (c)
+                                   (let ((v (gethash c failed)))
+                                     (and v (not (eq v :policy)))))
+                                 (item-constants decl))))
     (when bad-deps
       (mark-failed decl failed)
       (return-from check-one
@@ -157,7 +312,10 @@ environment) or a KC-SESSION."
           (handler-case
               (multiple-value-bind (axioms extensions) (%kernel-axioms engine env decl fuel)
                (let ((violations (%policy-violations policy axioms))
-                     (ext-violations (%extension-violations policy extensions)))
+                     (ext-violations (%extension-violations policy extensions))
+                     (std-violation (%standard-axiom-violation policy decl engine env))
+                     (policy-deps (remove-if-not (lambda (c) (eq (gethash c failed) :policy))
+                                                 (item-constants decl))))
                 (cond
                   (violations
                    (%make-verdict :rejected :axiom-policy (item-name decl)
@@ -168,6 +326,14 @@ environment) or a KC-SESSION."
                    (%make-verdict :rejected :axiom-policy (item-name decl)
                                   (format nil "uses extensions outside the policy: ~{~A~^, ~}"
                                           ext-violations)
+                                  axioms extensions))
+                  (std-violation
+                   (%make-verdict :rejected :axiom-policy (item-name decl)
+                                  std-violation axioms extensions))
+                  (policy-deps
+                   (%make-verdict :rejected :axiom-policy (item-name decl)
+                                  (format nil "references a declaration rejected by the axiom policy: ~{~A~^, ~}"
+                                          (mapcar #'name-to-string policy-deps))
                                   axioms extensions))
                   ;; V-1: the only construction of an ACCEPTED verdict.
                   (t (%make-verdict :accepted :ok (item-name decl) "" axioms extensions)))))
@@ -181,10 +347,13 @@ environment) or a KC-SESSION."
             (serious-condition (c)
               (%fail :unknown :internal decl "internal error: ~A" c)))))
     (unless (eq (verdict-status result) :accepted)
-      ;; A policy rejection leaves the constant in ENV, but dependents must
-      ;; not be accepted either; their own axiom sets carry the violation.
-      (unless (eq (verdict-category result) :axiom-policy)
-        (mark-failed decl failed)))
+      ;; A policy rejection leaves the constant in ENV, so dependents that
+      ;; inherit its axioms get REJECTED [axiom-policy]; marking its names
+      ;; :POLICY also catches export claims (e.g. inductive recursor claims)
+      ;; that reference a policy-rejected axiom without inheriting it.
+      (if (eq (verdict-category result) :axiom-policy)
+          (dolist (n (item-names decl)) (setf (gethash n failed) :policy))
+          (mark-failed decl failed)))
     result))
 
 (defun mark-failed (item failed)
@@ -195,8 +364,8 @@ More failed names can only give fewer ACCEPTED verdicts."
 
 (defun %check-items (decls env policy fuel engine &optional on-verdict)
   "Check DECLS in order and return their verdicts.  ON-VERDICT, if non-NIL,
-is called with each verdict as soon as it is decided (incremental output).
-It only observes a verdict; it cannot change one."
+is called with a detached snapshot of each verdict as soon as it is decided
+(incremental output).  It only observes a verdict; it cannot change one."
   (let ((failed (make-hash-table :test 'eq))
         (engine (if (eq engine :cl) :cl (make-kc-session engine))))
     (mapcar (lambda (d)
@@ -204,7 +373,7 @@ It only observes a verdict; it cannot change one."
                            (%pending-verdict d failed)
                            (check-one env d :policy policy :failed failed :fuel fuel
                                             :engine engine))))
-                (when on-verdict (funcall on-verdict v))
+                (when on-verdict (funcall on-verdict (%copy-verdict v)))
                 v))
             decls)))
 

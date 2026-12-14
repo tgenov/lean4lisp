@@ -95,3 +95,31 @@ record, and the list of the quot records."
              (lift (mk-app* (ex "(const Quot.lift u v)") alpha r beta f h)))
         (check (expr-equal (whnf (mk-app lift (mk-app* (ex "(const Quot.mk u)") alpha r a))) (mk-app f a)))
         (check (eq (const-name (get-app-fn (whnf (mk-app lift q)))) (nm "Quot.lift")))))))
+
+(deftest quot-forged-prereq-contradiction ()
+  ;; R-QUOT-1 (FINDINGS.md #1): substituting an ordinary def for Quot (or
+  ;; Quot.mk) must NEVER allow Quot.mk/Quot.lift/Quot.ind to be admitted.
+  (multiple-value-bind (env quots) (quot-env-and-decls)
+    (declare (ignore env))
+    (let* ((eq-decl (first (decls *ind-eq*)))
+           (q-type-decl (first quots))
+           (q-ctor-decl (second quots))
+           (q-lift-decl (third quots))
+           (q-ind-decl  (fourth quots))
+           ;; Forged Quot: def Quot.{u} (α : Sort u) (r : α → α → Prop) := α → α
+           (fake-quot (first (decls "(def Quot (u) (pi ((a (Sort u)) (r (-> a (-> a Prop)))) (Sort u))
+                                        (fun ((a (Sort u)) (r (-> a (-> a Prop)))) (-> a a)))")))
+           ;; Forged Quot.mk: axiom Quot.mk.{u} : fixed type
+           (fake-mk (make-axiom-decl (nm "Quot.mk")
+                                     (lean4lisp.kernel::quot-decl-level-params q-ctor-decl)
+                                     (lean4lisp.kernel::quot-decl-type q-ctor-decl))))
+      (dolist (engine '(:cl :kc :kc-ref))
+        ;; Fake Quot rejected at Quot.mk, Quot.lift, and Quot.ind.
+        (dolist (q (list q-ctor-decl q-lift-decl q-ind-decl))
+          (let ((vs (check-all (list eq-decl fake-quot q) :engine engine)))
+            (check (eq (verdict-status (third vs)) :rejected)
+                   "~A accepted ~A with forged Quot" engine (verdict-name (third vs)))))
+        ;; Genuine Quot + fake Quot.mk rejected at Quot.ind.
+        (let ((vs (check-all (list eq-decl q-type-decl fake-mk q-ind-decl) :engine engine)))
+          (check (eq (verdict-status (fourth vs)) :rejected)
+                 "~A accepted Quot.ind with forged Quot.mk" engine))))))

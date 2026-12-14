@@ -22,7 +22,7 @@
   (kind nil :type (member :type :ctor :lift :ind) :read-only t))
 
 (defrule-doc quot-init :kind :declaration
-  :judgment "Eq, Eq.refl have their fixed shape;  name and kind agree;  T = the fixed type of the kind;  us; · ⊢ T : Sort s"
+  :judgment "Eq, Eq.refl have their fixed shape;  prerequisite Quot/Quot.mk are genuine :quot constants;  name and kind agree;  T = the fixed type of the kind;  us; · ⊢ T : Sort s"
   :spec "SPEC §7.6 Q-INIT")
 
 (defun %n (&rest parts)
@@ -93,6 +93,25 @@ names US (one name; two for :LIFT)."
                                                                   alpha2 a2 a2))))
         (reject "Eq or Eq.refl does not have the shape that quotients need")))))
 
+(defun %quot-has-kind-p (env name expected)
+  (let ((info (env-lookup env name)))
+    (and info (eq (constant-kind info) :quot) (eq (constant-extra info) expected))))
+
+(defun %check-quot-prereqs (env kind)
+  "Require genuine :QUOT provenance for prerequisite quotient constants
+(R-QUOT-1): Quot (:TYPE) for Quot.mk/Quot.lift/Quot.ind, and Quot.mk (:CTOR)
+for Quot.ind.  An ordinary definition named Quot must never satisfy Q-INIT."
+  (ecase kind
+    (:type t)
+    ((:ctor :lift)
+     (unless (%quot-has-kind-p env (%n "Quot") :type)
+       (reject "quotient constant ~A requires genuine Quot primitive"
+               (name-to-string (quot-fixed-name kind)))))
+    (:ind
+     (unless (and (%quot-has-kind-p env (%n "Quot") :type)
+                  (%quot-has-kind-p env (%n "Quot" "mk") :ctor))
+       (reject "Quot.ind requires genuine Quot and Quot.mk primitives")))))
+
 (defun check-quot (env decl &key (fuel +default-fuel+))
   "Q-INIT.  Return the CONSTANT-INFO for the quotient constant DECL, or
 signal a condition."
@@ -112,6 +131,7 @@ signal a condition."
         (reject "wrong universe parameters for ~A" (name-to-string name)))
       (with-checking-context (env us :fuel fuel)
         (%check-eq-shape env)
+        (%check-quot-prereqs env kind)
         (unless (expr-equal (quot-decl-type decl) (quot-fixed-type kind us))
           (reject "the type of ~A is not the fixed quotient type" (name-to-string name)))
         ;; The fixed type is well typed when the constants it uses exist
