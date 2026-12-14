@@ -25,6 +25,12 @@ Each claim has one of three evidence levels:
 3. **The platform.** The SBCL compiler and runtime, the operating system and the hardware must execute the code correctly.
 4. **The TCB code.** The TCB code (§2) must implement the rules. This is established by inspection, supported by tests.
 
+**No-trusted-prelude guarantee:** Unlike the official Lean 4 kernel and the Lean Kernel Arena (which assume inputs carry a genuine prelude), Lean4Lisp **never trusts a constant by name**:
+- `NAT-SHAPE` and `BOOL-SHAPE` require `Nat` and `Bool` to be standalone checked inductives with exact constructor shapes and types (`R-LIT-2`).
+- `NATOP-VALID` proves the defining equations of all 14 accelerated `Nat.*` operations by core conversion with acceleration off before `R-NATOP` can fire (`--nat-extension validated`, default; `R-LIT-1`, `R-LIT-7`, `R-LIT-8`).
+- `Q-INIT` requires `Eq`/`Eq.refl` to be a standalone checked inductive with exact types and requires genuine `:quot`/`QuotK` provenance for prerequisite `Quot` and `Quot.mk` (`R-QUOT-1`).
+- `--allow-standard-axioms` validates exact universe parameters, exact canonical types, and exact standalone inductive/constructor/quotient provenance of `propext`, `Quot.sound`, `Classical.choice`, and all of their prerequisites (`Eq`, `Iff`, `Nonempty`, `Quot`, `Quot.mk`).
+
 **What ACCEPTED does not mean:**
 
 - It does not mean the declaration matches its informal statement (Pollack consistency). Name shadowing and Unicode lookalikes are outside the kernel's scope.

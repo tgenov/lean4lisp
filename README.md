@@ -29,6 +29,14 @@ The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`, 4,507 
 - axioms, definitions, theorems, opaques, mutual/reflexive/nested inductive types, quotients, and transitive axiom tracking;
 - Lean export format 3.1.0 (NDJSON) reader in both CL (`src/shell/export.lisp`, streaming) and KC (`kernel/export.kc`).
 
+### No-trusted-prelude guarantee
+
+Unlike the official Lean 4 kernel and the Lean Kernel Arena (which assume inputs carry a genuine prelude), Lean4Lisp **never grants privileged kernel rules or standard-axiom status by name alone**:
+
+- **Literals & `Nat` acceleration (`NAT-SHAPE`, `BOOL-SHAPE`, `NATOP-VALID`):** `Nat` and `Bool` must be standalone checked inductives with exact constructor types. All 14 accelerated `Nat.*` operations (`add`, `sub`, `mul`, `pow`, `shiftLeft`, `beq`, `ble`, `div`, `mod`, `shiftRight`, `gcd`, `land`, `lor`, `xor`) are validated by proving their defining equations via core conversion with acceleration off (`--nat-extension validated`, default).
+- **Quotient provenance (`Q-INIT`, `R-QUOT-1`):** `Quot.mk`, `Quot.lift`, and `Quot.ind` require `Eq`/`Eq.refl` to be a standalone checked inductive with exact types, and require genuine `:quot` / `QuotK` provenance for prerequisite `Quot` and `Quot.mk` (an impostor `def Quot := α → α` is rejected).
+- **Strict standard-axiom policy (`--allow-standard-axioms`):** While `--allow-axioms A,B` is a name-only allowlist, `--allow-standard-axioms` validates exact universe parameters, exact canonical types, and exact standalone inductive/constructor/quotient provenance of `propext`, `Quot.sound`, `Classical.choice`, and their prerequisites (`Eq`/`Eq.refl`, `Iff`/`Iff.intro`, `Nonempty`/`Nonempty.intro`, `Quot`/`Quot.mk`).
+
 ### Verification & Benchmarks
 
 | Suite | Result | Details |
