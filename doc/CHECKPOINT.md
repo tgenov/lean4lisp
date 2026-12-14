@@ -427,16 +427,18 @@ Full Mathlib: `/home/todor/Code/mathlib-export` was removed before merge, so ful
 
 Arena (`scripts/run-arena.py`, 238 tests, 60 s timeout, default CL executable): **0 WRONG ACCEPT**, 133 correct accept, 94 correct reject, 0 wrong reject, 8 declined (`perf`), 0 error, 3 timeout (`perf/ite-taken-branch-bad`, `perf/magma-list-deep-n36`, `perf/shared-subterm`). 100 % on `bugs` (41/41), `corner-cases` (1/1), `init-prelude` (1/1), `other` (10/10), `tutorial` (141/141).
 
-Feedback loop: `make test` 122,239 checks, 0 failures, 0 errors (44.73 s); `make traceability` no diff; `make tcb-size`: trusted CL 4,500 → 4,507 (`expr.lisp` +`make-term-table` and the hash-table test), `kernel/*.kc` 3,542 and certified path 4,492 unchanged; `make kc-diff` 646 cases + 300 random, 0 failures (KC is unchanged). Mutants (ADR-040 + cache subset, `L4L_MUTANT_JOBS=6`): 10 killed (`term-table-*`, `cache-*`, `infer-cache-*`, `defeq-cache-alist-compares-hash-only`, `whnf-cache-wrong-entry`, `reduction-cache-ignores-pressure`), 1 documented equivalent (`whnf-cache-ignores-level-params`), 0 surviving or stale.
+Feedback loop: `make test` 122,239 checks, 0 failures, 0 errors (44.73 s); `make traceability` no diff; `make tcb-size`: trusted CL 4,500 → 4,507 (`expr.lisp` +`make-term-table` and the hash-table test), `kernel/*.kc` 3,542, `kc/ref/interp.c` 2,054 (certified C path 5,596, no CL), certified Lisp path 4,492 unchanged; `make kc-diff` 646 cases + 300 random, 0 failures (KC is unchanged). Full `make mutants` (`L4L_MUTANT_JOBS=8`, 35 m 48 s): **510 killed, 11 documented equivalents, 0 surviving, 0 stale**.
 
 ## Then (roadmap)
 
-- `--certify` on full Init and Std: done in WP-CERTIFY (both CERTIFIED: Init 4 h 46 min on a loaded machine, Std 4 h 3 min; the default 8 GiB heap is untested, peak RSS was 7.4 and 10.6 GB). Next: the per-step cost of the reference interpreter (the check of a few heavy declarations dominates), and a bound for `*KEPT*`; fuel by number size.
-- Hash-consed cache keys for the perf tests that still decline.
-- KC stack depth on the 9 Arena error files: re-measure after WP-KC-INIT (smaller frames, the C-CONST fix).
-- Balance the 4 mutant shards: they take from 33 to 70 minutes.
-- Std and Mathlib runs: WP-STD above. Next: the fuel roots (BVDecide equation lemmas, `Char.any`); full Mathlib needs a heap above 8 GiB.
-- Discharge the CORRECTNESS.md obligations (doc/proofs/O-*.md).
+- **Done (2026-12-13/14):**
+  - All 23/23 `CORRECTNESS.md` prose obligations discharged (`doc/proofs/O-*.md`).
+  - Standalone zero-dependency C11 reference interpreter (`kc/ref/interp.c`, mid-run copying GC) wired into `--certify-c` and `make kc-diff` (646 cases, 0 failures; `Init` standalone in 35m37s vs 4h07m on `interp.lisp`).
+  - Streaming CL export reader (`--reader cl` without `--certify*`) and ADR-040 `expr-equal` term tables (`Init` 57.17 s, 1.78 GB RSS; 78/78 Mathlib fuel root closures ACCEPTED).
+  - Parallel fail-fast mutation testing (`L4L_FAIL_FAST=1`, `L4L_MUTANT_JOBS=N`); full sweep 510 killed, 11 documented equivalents, 0 surviving, 0 stale in 35m48s.
+- **Remaining:**
+  - Re-export Mathlib and run full Mathlib end-to-end (CL with ADR-040 + streaming reader, and certified C on `Init`/`Std`/Mathlib to verify mid-run GC peak RSS).
+  - Optional: remaining 11 `perf/` Arena cases (8 declined, 3 timeouts); KC stack depth on compiled KC Arena stack-exhaustion files.
 
 ## Resume notes
 

@@ -20,10 +20,12 @@ done
 printf '%-32s %6s\n' "untrusted shell" "$shell"
 
 # Second report: the certified path TCB (doc/design/calculus.md §9).  It is
-# every kernel/*.kc file plus ONE reference interpreter.  Both interpreters are shown;
-# a reader trusts one of them.  Python lines count if they are not blank and
-# not pure #-comments.  Docstrings count as code (a conservative choice).
+# every kernel/*.kc file plus ONE reference interpreter.  All three interpreters
+# are shown; a reader trusts one of them.  Python lines count if they are not
+# blank and not pure #-comments; C lines count if they are not blank and not
+# pure //- or /*-comment lines.  Docstrings count as code (conservative).
 countpy() { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*#/' "$1" | wc -l | tr -d ' '; }
+countc()  { awk '!/^[[:space:]]*$/ && !/^[[:space:]]*(\/\/|\/\*|\*)/' "$1" | wc -l | tr -d ' '; }
 echo
 printf '%-32s %6s\n' "certified path TCB" "code"
 kc=0
@@ -34,10 +36,13 @@ done
 printf '%-32s %6s\n' "TOTAL kernel/*.kc" "$kc"
 nl=$(count kc/ref/interp.lisp)
 np=$(countpy kc/ref/interp.py)
+nc=$(countc kc/ref/interp.c)
 printf '%-32s %6s\n' "kc/ref/interp.lisp" "$nl"
 printf '%-32s %6s\n' "kc/ref/interp.py" "$np"
+printf '%-32s %6s\n' "kc/ref/interp.c" "$nc"
 printf '%-32s %6s\n' "TOTAL with interp.lisp" "$((kc + nl))"
 printf '%-32s %6s\n' "TOTAL with interp.py" "$((kc + np))"
+printf '%-32s %6s\n' "TOTAL with interp.c (no CL)" "$((kc + nc))"
 
 # Third report: the parts of the certified trust chain that are still in
 # Common Lisp (SOUNDNESS.md §2.4, items 6 and 7): the driver that passes
