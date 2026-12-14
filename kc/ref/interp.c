@@ -950,6 +950,17 @@ static bool sym_char(uint32_t c) {
     return c == '_' || c == '!' || c == '?' || c == '*' || c == '<' || c == '>' || c == '=' || c == '+' || c == '-';
 }
 
+static Val perm_int_val(Val v) {
+    if (VAL_IS_SMALL(v)) return v;
+    Obj *o = VAL_TO_OBJ(v);
+    if (o->kind != OBJ_BIGINT) return v;
+    size_t sz = sizeof(BigInt) + (size_t)o->len * sizeof(uint32_t);
+    BigInt *nb = (BigInt *)aalloc(sz);
+    memcpy(nb, o, sz);
+    nb->hdr.pad = 1; /* permanent: never moved or freed by GC */
+    return VAL_OBJ(nb);
+}
+
 static Sexpr *parse_token(const uint32_t *cps, size_t len) {
     char *buf = (char *)xmalloc(len + 1);
     for (size_t i = 0; i < len; i++) buf[i] = (char)cps[i];
@@ -960,7 +971,7 @@ static Sexpr *parse_token(const uint32_t *cps, size_t len) {
     Sexpr *s = (Sexpr *)aalloc(sizeof(Sexpr));
     if (all_digits) {
         s->kind = SX_INT;
-        s->ival = parse_int_str(buf, len);
+        s->ival = perm_int_val(parse_int_str(buf, len));
     } else if ((buf[0] >= '0' && buf[0] <= '9') ||
                (len > 1 && (buf[0] == '+' || buf[0] == '-') && buf[1] >= '0' && buf[1] <= '9')) {
         free(buf);
@@ -2139,6 +2150,140 @@ static void read_chunk_lines(FILE *f, uint8_t **buf, size_t *cap, size_t max_lin
     *out_nlines = nlines;
 }
 
+/* Simple open-addressing table mapping failed/unsafe KC declaration names
+ * (rendered as C strings) to status: 1 = FAILED (V-4/V-5), 2 = UNSAFE (V-6). */
+typedef struct { char *key; uint8_t kind; } FailSlot;
+typedef struct { FailSlot *slots; size_t cap, len; } FailSet;
+
+static uint64_t cstr_hash(const char *s) {
+    uint64_t h = 1469598103934665603ULL;
+    while (*s) { h ^= (uint8_t)*s++; h *= 1099511628211ULL; }
+    return h;
+}
+
+static void failset_grow(FailSet *fs) {
+    size_t ncap = fs->cap ? fs->cap * 2 : 256;
+    FailSlot *ns = (FailSlot *)xcalloc(ncap, sizeof(FailSlot));
+    size_t mask = ncap - 1;
+    for (size_t i = 0; i < fs->cap; i++) {
+        if (!fs->slots[i].key) continue;
+        size_t pos = (size_t)cstr_hash(fs->slots[i].key) & mask;
+        while (ns[pos].key) pos = (pos + 1) & mask;
+        ns[pos] = fs->slots[i];
+    }
+    free(fs->slots);
+    fs->slots = ns; fs->cap = ncap;
+}
+
+static void failset_put(FailSet *fs, const char *name, uint8_t kind) {
+    if (fs->len * 2 >= fs->cap) failset_grow(fs);
+    size_t mask = fs->cap - 1;
+    size_t pos = (size_t)cstr_hash(name) & mask;
+    while (fs->slots[pos].key) {
+        if (strcmp(fs->slots[pos].key, name) == 0) {
+            if (kind > fs->slots[pos].kind) fs->slots[pos].kind = kind;
+            return;
+        }
+        pos = (pos + 1) & mask;
+    }
+    size_t slen = strlen(name) + 1;
+    char *cp = (char *)xmalloc(slen);
+    memcpy(cp, name, slen);
+    fs->slots[pos].key = cp;
+    fs->slots[pos].kind = kind;
+    fs->len++;
+}
+
+static uint8_t failset_get(const FailSet *fs, const char *name) {
+    if (!fs->cap) return 0;
+    size_t mask = fs->cap - 1;
+    size_t pos = (size_t)cstr_hash(name) & mask;
+    while (fs->slots[pos].key) {
+        if (strcmp(fs->slots[pos].key, name) == 0) return fs->slots[pos].kind;
+        pos = (pos + 1) & mask;
+    }
+    return 0;
+}
+
+static void failset_free(FailSet *fs) {
+    for (size_t i = 0; i < fs->cap; i++) free(fs->slots[i].key);
+    free(fs->slots);
+    fs->slots = NULL; fs->cap = fs->len = 0;
+}
+
+static void failset_mark_list(FailSet *fs, Val names, uint8_t kind) {
+    while (val_is_con(names) && VAL_TO_OBJ(names)->tag == S_CONS) {
+        ConObj *c = (ConObj *)VAL_TO_OBJ(names);
+        char *s = kc_name_to_str(c->fields[0]);
+        failset_put(fs, s, kind);
+        free(s);
+        names = c->fields[1];
+    }
+}
+
+static bool failset_any_in_list(const FailSet *fs, Val names) {
+    if (fs->len == 0) return false;
+    while (val_is_con(names) && VAL_TO_OBJ(names)->tag == S_CONS) {
+        ConObj *c = (ConObj *)VAL_TO_OBJ(names);
+        char *s = kc_name_to_str(c->fields[0]);
+        uint8_t k = failset_get(fs, s);
+        free(s);
+        if (k != 0) return true;
+        names = c->fields[1];
+    }
+    return false;
+}
+
+/* Iterative scan of a KC Decl value for any referenced Const name in FailSet.
+ * Returns 2 if any referenced name is UNSAFE (V-6), 1 if FAILED (V-4), else 0. */
+static uint8_t decl_failed_dep(const FailSet *fs, Val decl, uint32_t s_const) {
+    if (fs->len == 0) return 0;
+    size_t cap = 256, sp = 0;
+    Val *stk = (Val *)xmalloc(cap * sizeof(Val));
+    stk[sp++] = decl;
+    /* Simple pointer-visited hash set so DAGs are walked linearly. */
+    size_t vcap = 1024, vlen = 0;
+    Val *vis = (Val *)xcalloc(vcap, sizeof(Val));
+    uint8_t worst = 0;
+    while (sp > 0) {
+        Val cur = stk[--sp];
+        if (!val_is_con(cur)) continue;
+        if (vlen * 2 >= vcap) {
+            size_t ncap = vcap * 2;
+            Val *nvis = (Val *)xcalloc(ncap, sizeof(Val));
+            size_t nmask = ncap - 1;
+            for (size_t i = 0; i < vcap; i++) {
+                if (!vis[i]) continue;
+                size_t p = (size_t)mix64(0x9e3779b97f4a7c15ULL, vis[i]) & nmask;
+                while (nvis[p]) p = (p + 1) & nmask;
+                nvis[p] = vis[i];
+            }
+            free(vis); vis = nvis; vcap = ncap;
+        }
+        size_t mask = vcap - 1;
+        size_t p = (size_t)mix64(0x9e3779b97f4a7c15ULL, cur) & mask;
+        bool seen = false;
+        while (vis[p]) { if (vis[p] == cur) { seen = true; break; } p = (p + 1) & mask; }
+        if (seen) continue;
+        vis[p] = cur; vlen++;
+        ConObj *c = (ConObj *)VAL_TO_OBJ(cur);
+        if (c->hdr.tag == s_const && c->hdr.len == 2) {
+            char *nm = kc_name_to_str(c->fields[0]);
+            uint8_t k = failset_get(fs, nm);
+            free(nm);
+            if (k > worst) { worst = k; if (worst == 2) break; }
+            continue;
+        }
+        if (sp + c->hdr.len > cap) {
+            while (sp + c->hdr.len > cap) cap *= 2;
+            stk = (Val *)xrealloc(stk, cap * sizeof(Val));
+        }
+        for (uint32_t i = 0; i < c->hdr.len; i++) stk[sp++] = c->fields[i];
+    }
+    free(vis); free(stk);
+    return worst;
+}
+
 static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms) {
     double t_start = now_sec();
     FILE *f = fopen(path, "rb");
@@ -2147,6 +2292,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     uint32_t S_ITEMS = intern("Items"), S_CHECK = intern("Check"), S_PENDING = intern("Pending");
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
     uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
+    uint32_t S_CONST_EX = intern("Const");
 
     uint8_t *cbuf = NULL;
     size_t ccap = 0, clen = 0, cnlines = 0;
@@ -2155,7 +2301,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     read_chunk_lines(f, &cbuf, &ccap, 1, &clen, &cnlines);
     if (clen == 0) {
         free(cbuf); fclose(f);
-        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
+        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
         printf("RESULT REJECTED [malformed] (empty file)\n");
         return 1;
     }
@@ -2167,11 +2313,11 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         free(cbuf); fclose(f);
         uint32_t tag = val_is_con(rh.v1) ? VAL_TO_OBJ(rh.v1)->tag : 0;
         if (tag == S_UNSUP) {
-            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tUNSUPPORTED\nCOUNT\t1\n"); return 2; }
+            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tUNSUPPORTED\t\nCOUNT\t1\n"); return 2; }
             printf("RESULT UNKNOWN [unsupported] (header version)\n");
             return 2;
         }
-        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
+        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
         printf("RESULT REJECTED [malformed] (header)\n");
         return 1;
     }
@@ -2192,11 +2338,11 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             g_ext_roots = NULL; g_next_roots = 0;
             uint32_t tag = val_is_con(rl.v1) ? VAL_TO_OBJ(rl.v1)->tag : 0;
             if (tag == S_REJECT || tag == S_MALFORMED) {
-                if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
+                if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
                 printf("RESULT REJECTED [malformed] (line %" PRId64 ")\n", line_no);
                 return 1;
             }
-            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\nCOUNT\t1\n"); return 2; }
+            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\t\nCOUNT\t1\n"); return 2; }
             printf("RESULT UNKNOWN [resource/internal] (read-lines)\n");
             return 2;
         }
@@ -2209,7 +2355,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     Result ri = kc_run("read-items", &st, 1, fuel);
     g_ext_roots = NULL; g_next_roots = 0;
     if (ri.is_abort || !val_is_con(ri.v1) || VAL_TO_OBJ(ri.v1)->tag != S_ITEMS) {
-        if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\nCOUNT\t1\n"); return 3; }
+        if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\nCOUNT\t1\n"); return 3; }
         printf("RESULT UNKNOWN [internal] (read-items)\n");
         return 3;
     }
@@ -2230,9 +2376,10 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     double t_check_start = now_sec();
     uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
     char **seen_axioms = NULL; size_t n_axioms = 0, cap_axioms = 0;
-    Val vname = g_val_nil;
-    Val *chk_roots[3] = { &env, &items, &vname };
-    g_ext_roots = chk_roots; g_next_roots = 3;
+    FailSet failed = { NULL, 0, 0 };
+    Val vname = g_val_nil, inames = g_val_nil;
+    Val *chk_roots[4] = { &env, &items, &vname, &inames };
+    g_ext_roots = chk_roots; g_next_roots = 4;
 
     while (val_is_con(items) && VAL_TO_OBJ(items)->tag == S_CONS) {
         ConObj *cell = (ConObj *)VAL_TO_OBJ(items);
@@ -2242,73 +2389,109 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
         if (!val_is_con(item)) {
             n_unk++;
-            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\n");
+            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n");
             continue;
         }
         ConObj *it = (ConObj *)VAL_TO_OBJ(item);
         if (it->hdr.tag == S_PENDING) {
+            Val pnames = it->fields[0];
+            bool is_unsafe = (it->hdr.len >= 2 && val_is_con(it->fields[1]) &&
+                              VAL_TO_OBJ(it->fields[1])->tag == S_TRUE);
+            failset_mark_list(&failed, pnames, is_unsafe ? 2 : 1);
             n_unk++;
             if (emit_tsv) {
-                Val pnames = it->fields[0];
                 fputs("VERDICT\t", stdout);
                 if (val_is_con(pnames) && VAL_TO_OBJ(pnames)->tag == S_CONS)
                     print_kc_name(((ConObj *)VAL_TO_OBJ(pnames))->fields[0], stdout);
                 else fputc('?', stdout);
-                fputs("\tUNKNOWN\tUNSUPPORTED\n", stdout);
+                fputs("\tUNKNOWN\tUNSUPPORTED\t\n", stdout);
             }
         } else if (it->hdr.tag == S_CHECK) {
             vname = it->fields[0];
+            inames = it->fields[1];
             Val decl = it->fields[2];
-            Val chk_args[2] = { env, decl };
-            Result rc = kc_run("check-declaration", chk_args, 2, fuel);
             const char *st_str = "UNKNOWN", *cat_str = "INTERNAL";
-            if (!rc.is_abort && val_is_con(rc.v1) && VAL_TO_OBJ(rc.v1)->tag == S_OK) {
-                env = ((ConObj *)VAL_TO_OBJ(rc.v1))->fields[0];
-                bool policy_fail = false;
-                if (!emit_tsv) {
+            char **decl_ax = NULL; size_t n_dax = 0, cap_dax = 0;
+            uint8_t dep_fail = 0;
+            if (failset_any_in_list(&failed, inames)) {
+                /* V-5: reusing a name from an earlier failed/pending item. */
+                failset_mark_list(&failed, inames, 1);
+                n_rej++; st_str = "REJECTED"; cat_str = "KERNEL-RULE";
+            } else if ((dep_fail = decl_failed_dep(&failed, decl, S_CONST_EX)) == 2) {
+                /* V-6: safe declaration uses an unsafe/partial constant. */
+                failset_mark_list(&failed, inames, 1);
+                n_rej++; st_str = "REJECTED"; cat_str = "KERNEL-RULE";
+            } else if (dep_fail == 1) {
+                /* V-4: depends on a declaration that was not accepted. */
+                failset_mark_list(&failed, inames, 1);
+                n_unk++; st_str = "UNKNOWN"; cat_str = "DEPENDENCY";
+            } else {
+                Val chk_args[2] = { env, decl };
+                Result rc = kc_run("check-declaration", chk_args, 2, fuel);
+                if (!rc.is_abort && val_is_con(rc.v1) && VAL_TO_OBJ(rc.v1)->tag == S_OK) {
+                    env = ((ConObj *)VAL_TO_OBJ(rc.v1))->fields[0];
                     Val lu_args[2] = { env, vname };
                     Result lu = kc_run("env-lookup", lu_args, 2, fuel);
-                    if (!lu.is_abort && val_is_con(lu.v1) && VAL_TO_OBJ(lu.v1)->tag == S_SOME) {
+                    if (lu.is_abort || !val_is_con(lu.v1) || VAL_TO_OBJ(lu.v1)->tag != S_SOME) {
+                        /* Fail closed if assumption extraction fails. */
+                        failset_mark_list(&failed, inames, 1);
+                        n_unk++; st_str = "UNKNOWN"; cat_str = "INTERNAL";
+                    } else {
                         Val cval = ((ConObj *)VAL_TO_OBJ(lu.v1))->fields[0];
-                        if (val_is_con(cval) && VAL_TO_OBJ(cval)->tag == S_CONSTANT && VAL_TO_OBJ(cval)->len >= 8) {
+                        if (!val_is_con(cval) || VAL_TO_OBJ(cval)->tag != S_CONSTANT || VAL_TO_OBJ(cval)->len < 8) {
+                            failset_mark_list(&failed, inames, 1);
+                            n_unk++; st_str = "UNKNOWN"; cat_str = "INTERNAL";
+                        } else {
+                            bool policy_fail = false;
                             Val ax = ((ConObj *)VAL_TO_OBJ(cval))->fields[7];
                             while (val_is_con(ax) && VAL_TO_OBJ(ax)->tag == S_CONS) {
                                 ConObj *ac = (ConObj *)VAL_TO_OBJ(ax);
                                 char *aname = kc_name_to_str(ac->fields[0]);
                                 axiom_set_add(&seen_axioms, &n_axioms, &cap_axioms, aname);
+                                if (emit_tsv) axiom_set_add(&decl_ax, &n_dax, &cap_dax, aname);
                                 free(aname);
                                 if (no_axioms) policy_fail = true;
                                 ax = ac->fields[1];
                             }
+                            if (policy_fail) {
+                                n_rej++; st_str = "REJECTED"; cat_str = "AXIOM-POLICY";
+                            } else {
+                                n_acc++; st_str = "ACCEPTED"; cat_str = "OK";
+                            }
                         }
                     }
-                }
-                if (policy_fail) {
-                    n_rej++;
-                    st_str = "REJECTED"; cat_str = "AXIOM-POLICY";
+                } else if (rc.is_abort && val_is_con(rc.v1)) {
+                    failset_mark_list(&failed, inames, 1);
+                    uint32_t tag = VAL_TO_OBJ(rc.v1)->tag;
+                    if (tag == S_REJECT) { n_rej++; st_str = "REJECTED"; cat_str = "KERNEL-RULE"; }
+                    else if (tag == S_MALFORMED) { n_rej++; st_str = "REJECTED"; cat_str = "MALFORMED"; }
+                    else if (tag == S_UNSUP) { n_unk++; st_str = "UNKNOWN"; cat_str = "UNSUPPORTED"; }
+                    else if (tag == S_OOF) { n_unk++; st_str = "UNKNOWN"; cat_str = "RESOURCE"; }
+                    else { n_unk++; st_str = "UNKNOWN"; cat_str = "INTERNAL"; }
                 } else {
-                    n_acc++;
-                    st_str = "ACCEPTED"; cat_str = "OK";
+                    failset_mark_list(&failed, inames, 1);
+                    n_unk++;
                 }
-            } else if (rc.is_abort && val_is_con(rc.v1)) {
-                uint32_t tag = VAL_TO_OBJ(rc.v1)->tag;
-                if (tag == S_REJECT) { n_rej++; st_str = "REJECTED"; cat_str = "KERNEL-RULE"; }
-                else if (tag == S_MALFORMED) { n_rej++; st_str = "REJECTED"; cat_str = "MALFORMED"; }
-                else if (tag == S_UNSUP) { n_unk++; st_str = "UNKNOWN"; cat_str = "UNSUPPORTED"; }
-                else if (tag == S_OOF) { n_unk++; st_str = "UNKNOWN"; cat_str = "RESOURCE"; }
-                else { n_unk++; st_str = "UNKNOWN"; cat_str = "INTERNAL"; }
-            } else {
-                n_unk++;
             }
             if (emit_tsv) {
                 fputs("VERDICT\t", stdout);
                 print_kc_name(vname, stdout);
-                printf("\t%s\t%s\n", st_str, cat_str);
+                printf("\t%s\t%s\t", st_str, cat_str);
+                if (n_dax > 0) {
+                    qsort(decl_ax, n_dax, sizeof(char *), cmp_cstr);
+                    for (size_t i = 0; i < n_dax; i++) {
+                        if (i > 0) fputc(',', stdout);
+                        fputs(decl_ax[i], stdout);
+                    }
+                }
+                fputc('\n', stdout);
             }
-            vname = g_val_nil;
+            for (size_t i = 0; i < n_dax; i++) free(decl_ax[i]);
+            free(decl_ax);
+            vname = g_val_nil; inames = g_val_nil;
         } else {
             n_unk++;
-            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\n");
+            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n");
         }
         if (g_vbytes > g_gc_threshold) {
             Val r2[2] = { env, items };
@@ -2322,12 +2505,13 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         }
     }
     g_ext_roots = NULL; g_next_roots = 0;
+    failset_free(&failed);
 
     if (emit_tsv) {
         printf("COUNT\t%" PRIu64 "\n", n_total);
         for (size_t i = 0; i < n_axioms; i++) free(seen_axioms[i]);
         free(seen_axioms);
-        return (n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0);
+        return (n_total == 0) ? 2 : ((n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0));
     }
     if (n_axioms > 0) {
         qsort(seen_axioms, n_axioms, sizeof(char *), cmp_cstr);
@@ -2344,10 +2528,10 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     free(seen_axioms);
     double t_check = now_sec() - t_check_start;
     double t_all = now_sec() - t_start;
-    const char *verdict = (n_rej > 0) ? "REJECTED" : ((n_unk > 0) ? "UNKNOWN" : "ACCEPTED");
+    const char *verdict = (n_total == 0) ? "UNKNOWN" : ((n_rej > 0) ? "REJECTED" : ((n_unk > 0) ? "UNKNOWN" : "ACCEPTED"));
     printf("RESULT %s (%" PRIu64 " accepted, %" PRIu64 " rejected, %" PRIu64 " unknown) in %.2fs (read %.2fs, check %.2fs)\n",
            verdict, n_acc, n_rej, n_unk, t_all, t_read, t_check);
-    return (n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0);
+    return (n_total == 0) ? 2 : ((n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0));
 }
 
 /* =====================================================================

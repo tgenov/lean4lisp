@@ -873,14 +873,21 @@ Return the new CONSTANT-INFOs of DECL."
               ;; of the translated block), the original constructor types and
               ;; the translated-back recursors go into a new extension that
               ;; has no auxiliary constant.  They are checked again there.
-              (let ((ext3 (%make-extension env)))
+              (let ((ext3t (%make-extension env))
+                    (ext3 (%make-extension env)))
                 (setf w (%original-view w specs)
-                      axioms (%block-axioms env spec-exprs names)
+                      axioms '()
+                      type-infos (mapcar (lambda (tw) (type-info tw names)) (iw-types w))
+                      *env* ext3t)
+                ;; I-CTOR checks original constructor types in E, I (without
+                ;; constructors in scope) before %block-axioms reads env.
+                (%stage ext3t type-infos)
+                (%check-original-ctors w specs)
+                (setf axioms (%block-axioms env spec-exprs names)
                       type-infos (mapcar (lambda (tw) (type-info tw names)) (iw-types w))
                       ctor-infos (ctor-infos (iw-types w))
                       *env* ext3)
                 (%stage ext3 (append type-infos ctor-infos))
-                (%check-original-ctors w specs)
                 (nested-check-bodies ni)
                 (setf gens (nested-restore-recursors ni gens names)
                       rec-infos (rec-infos gens))

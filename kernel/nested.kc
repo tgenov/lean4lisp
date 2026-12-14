@@ -734,10 +734,11 @@
   (match tr
     ((Translation sp origs auxes types bodies)
      (let* ((names (type-names origs))
-            (axioms (block-axioms env origs names))
             (oblk (original-view blk origs))
+            (env4t (stage-types env oblk is-rec is-refl (Nil)))
+            (ctors-ok (check-original-ctors env4t oblk sp origs))  ; I-CTOR in E, I (R-NEST-1)
+            (axioms (block-axioms env origs names))
             (env4 (stage-ctors (stage-types env oblk is-rec is-refl axioms) oblk axioms))
-            (ctors-ok (check-original-ctors env4 oblk sp origs))   ; I-CTOR (R-NEST-1)
             (bodies-ok (check-bodies tr bodies))
             (ogens (restore-gens tr gens 0 (length origs) axioms))
             (env5 (stage-recs env4 ogens))

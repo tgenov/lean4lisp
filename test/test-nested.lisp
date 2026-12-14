@@ -168,6 +168,26 @@
     (check (eq (constant-kind (env-lookup env (nm "T.aux_1"))) :constructor))
     (check (eq (recursor-val-induct (rec-val env "T.rec_1")) (nm "List")))))
 
+(deftest nested-dropped-param-sibling-ctor-rejected ()
+  ;; RED-TEAM.md §1.4: a nested inductive whose constructor mentions a sibling
+  ;; constructor inside a dropped parameter must be REJECTED (I-CTOR in E, I),
+  ;; never UNKNOWN [internal].
+  (let ((items (decls "(inductive () 2
+                         ((Phantom (pi ((a Type) (x a)) Type)
+                           ((Phantom.mk (pi ((a Type) (x a)) (Phantom a x)))))))
+                       (inductive () 0
+                         ((Bad Type
+                           ((Bad.c1 (-> (Phantom Bad Bad.c2) Bad))
+                            (Bad.c2 Bad)))))")))
+    (dolist (engine '(:cl :kc :kc-ref))
+      (let ((vs (check-all items :engine engine)))
+        (check (eq (verdict-status (first vs)) :accepted) "~A rejected Phantom" engine)
+        (check (eq (verdict-status (second vs)) :rejected)
+               "~A gave ~A [~A] instead of REJECTED on Bad"
+               engine (verdict-status (second vs)) (verdict-category (second vs)))
+        (check (eq (verdict-category (second vs)) :kernel-rule)
+               "~A gave category ~A instead of :KERNEL-RULE" engine (verdict-category (second vs)))))))
+
 (deftest nested-occurrence-behind-a-definition-is-unknown ()
   ;; The translation is syntactic (as in the reference kernel).  A nested
   ;; occurrence that only whnf exposes is not translated: UNKNOWN, never
