@@ -19,7 +19,7 @@ jobs:
         run: |
           L4L_SEED=1 make test
           make test
-      - name: KC differential test (CL reference, Python reference, compiled)
+      - name: KC differential test (CL reference, Python reference, C11 reference, compiled)
         run: make kc-diff
       - name: Executable exit codes
         run: |
@@ -61,6 +61,7 @@ jobs:
       - name: Curated mutation testing (every mutant must be killed)
         env:
           L4L_MUTANT_SHARD: ${{ matrix.shard }}/4
+          L4L_MUTANT_JOBS: 4
         run: make mutants
 
   nix:

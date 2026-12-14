@@ -15,13 +15,13 @@
     in {
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.sbcl pkgs.gnumake pkgs.ripgrep pkgs.fd ];
+          packages = [ pkgs.sbcl pkgs.gnumake pkgs.gcc pkgs.python3 pkgs.ripgrep pkgs.fd ];
         };
       });
 
       checks = forAll (pkgs: {
         test = pkgs.runCommand "lean4lisp-test" {
-          nativeBuildInputs = [ pkgs.sbcl pkgs.gnumake pkgs.ripgrep pkgs.fd ];
+          nativeBuildInputs = [ pkgs.sbcl pkgs.gnumake pkgs.python3 pkgs.ripgrep pkgs.fd ];
         } ''
           cp -r ${self} src && chmod -R u+w src && cd src
           export HOME=$TMPDIR XDG_CACHE_HOME=$TMPDIR/cache
