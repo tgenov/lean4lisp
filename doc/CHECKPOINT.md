@@ -423,7 +423,7 @@ So every root is explained by the conversion cache key alone; the inference and 
 
 Modules (CL): on `wp-mathlib-fuel` (16 GiB heap, loaded machine) `Init` ACCEPTED 58,547 in 73 s, 2.2 GB (WP-LEVELS: 3 min 26 s, 3.70 GB) and `Std` ACCEPTED 96,627 in 128 s, 3.3 GB (WP-LEVELS: 8 min 58 s, 7.52 GB). Re-measured on `dev` after merge (default 8 GiB heap + streaming CL reader): `Init` ACCEPTED 58,547 in 57.17 s, 1.78 GB RSS.
 
-Full Mathlib: `/home/todor/Code/mathlib-export` was removed before merge, so full Mathlib was not re-run here; re-export and re-run to confirm 0 remaining fuel roots across the full module.
+Full Mathlib (re-exported 2026-12-14 from `mathlib4` tag `v4.36.0` `fc4f59e5`, `Mathlib.ndjson` 5.9 GB, 721,845 declarations, exported in 4 m 41 s, 13.5 GB RSS; CL executable `make exe EXE_HEAP=49152`, default fuel `10^8`, streaming CL reader + ADR-040): **finished in 1 h 20 m 35 s**, peak RSS **27.45 GB** (`28,784,580 kB`, down from 49.4 GB before streaming; steady ~13.5–17 GB while checking): **721,841 ACCEPTED (99.99945 %), 0 REJECTED, 4 UNKNOWN** — **1 single root** (`AlgebraicGeometry.Proj.awayι_comp_map [resource] [DELTA]`) + 3 dependents (`awayι_comp_map_assoc`, `map_comp`, `map_id`), down from 87 roots / 10,462 UNKNOWN at 43 % after 10 h before ADR-040. Checking the closure of that single remaining root (`away_iota.ndjson`, 19,196 declarations, 136 MB) at `--fuel 200000000`: **RESULT ACCEPTED (19,196 declarations)** in 8 m 41 s.
 
 Arena (`scripts/run-arena.py`, 238 tests, 60 s timeout, default CL executable): **0 WRONG ACCEPT**, 133 correct accept, 94 correct reject, 0 wrong reject, 8 declined (`perf`), 0 error, 3 timeout (`perf/ite-taken-branch-bad`, `perf/magma-list-deep-n36`, `perf/shared-subterm`). 100 % on `bugs` (41/41), `corner-cases` (1/1), `init-prelude` (1/1), `other` (10/10), `tutorial` (141/141).
 
@@ -436,8 +436,9 @@ Feedback loop: `make test` 122,239 checks, 0 failures, 0 errors (44.73 s); `make
   - Standalone zero-dependency C11 reference interpreter (`kc/ref/interp.c`, mid-run copying GC) wired into `--certify-c` and `make kc-diff` (646 cases, 0 failures; `Init` standalone in 35m37s vs 4h07m on `interp.lisp`).
   - Streaming CL export reader (`--reader cl` without `--certify*`) and ADR-040 `expr-equal` term tables (`Init` 57.17 s, 1.78 GB RSS; 78/78 Mathlib fuel root closures ACCEPTED).
   - Parallel fail-fast mutation testing (`L4L_FAIL_FAST=1`, `L4L_MUTANT_JOBS=N`); full sweep 510 killed, 11 documented equivalents, 0 surviving, 0 stale in 35m48s.
+  - Full Mathlib v4.36.0 (721,845 decls, CL + ADR-040 + streaming reader, fuel `10^8`): **721,841 ACCEPTED, 0 REJECTED, 4 UNKNOWN** (1 root `AlgebraicGeometry.Proj.awayι_comp_map` + 3 dependents) in 1h20m35s, peak RSS 27.45 GB; that single root's closure (19,196 decls) **ACCEPTED** at `--fuel 200000000`.
 - **Remaining:**
-  - Re-export Mathlib and run full Mathlib end-to-end (CL with ADR-040 + streaming reader, and certified C on `Init`/`Std`/Mathlib to verify mid-run GC peak RSS).
+  - Optional: verify `build/kc-interp --check-export` mid-run GC peak RSS on full `Init` / `Std` / Mathlib.
   - Optional: remaining 11 `perf/` Arena cases (8 declined, 3 timeouts); KC stack depth on compiled KC Arena stack-exhaustion files.
 
 ## Resume notes
