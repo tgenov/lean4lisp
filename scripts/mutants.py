@@ -9,7 +9,7 @@ the working tree is never modified.
 
 Usage: python3 scripts/mutants.py [NAME-SUBSTRING]
 """
-import os, shutil, subprocess, sys, tempfile
+import concurrent.futures, os, shutil, subprocess, sys, tempfile
 
 # (name, file, old text, new text)
 MUTANTS = [
@@ -1234,13 +1234,13 @@ def run_mutant(root, rel, old, new):
     """Return 'stale', 'survived' or 'killed'."""
     with tempfile.TemporaryDirectory() as tmp:
         dst = os.path.join(tmp, "repo")
-        shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build"))
+        shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build", "corpus", "research"))
         path = os.path.join(dst, rel)
         text = open(path, encoding="utf-8").read()
         if text.count(old) != 1:
             return "stale"
         open(path, "w", encoding="utf-8").write(text.replace(old, new))
-        env = dict(os.environ, L4L_SEED="1", L4L_CASES="100",
+        env = dict(os.environ, L4L_SEED="1", L4L_CASES="100", L4L_FAIL_FAST="1",
                    XDG_CACHE_HOME=os.path.join(tmp, "cache"))
         try:
             r = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script", "scripts/test.lisp"], cwd=dst,
@@ -1251,38 +1251,59 @@ def run_mutant(root, rel, old, new):
             return "killed"
         return "survived" if r.returncode == 0 else "killed"
 
+def _run_entry(args):
+    root, is_eq, item = args
+    if is_eq:
+        name, rel, old, new, why = item
+        return (is_eq, name, rel, why, run_mutant(root, rel, old, new))
+    name, rel, old, new = item
+    return (is_eq, name, rel, "", run_mutant(root, rel, old, new))
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     only = sys.argv[1] if len(sys.argv) > 1 else ""
     # L4L_MUTANT_SHARD="i/n" runs only the mutants whose position modulo n
     # is i (CI runs n shards in parallel).  The default runs all of them.
     shard, shards = map(int, os.environ.get("L4L_MUTANT_SHARD", "0/1").split("/"))
+    jobs = max(1, int(os.environ.get("L4L_MUTANT_JOBS", "1")))
     def mine(k):
         return k % shards == shard
+    work = []
+    for k, item in enumerate(MUTANTS):
+        if (only and only not in item[0]) or not mine(k):
+            continue
+        work.append((root, False, item))
+    for k, item in enumerate(EQUIVALENT, len(MUTANTS)):
+        if (only and only not in item[0]) or not mine(k):
+            continue
+        work.append((root, True, item))
     failed = []
-    for k, (name, rel, old, new) in enumerate(MUTANTS):
-        if (only and only not in name) or not mine(k):
-            continue
-        r = run_mutant(root, rel, old, new)
-        if r == "stale":
-            print(f"STALE   {name}: pattern not found exactly once in {rel}")
-            failed.append(name)
-        elif r == "survived":
-            print(f"SURVIVED {name}")
-            failed.append(name)
+    def handle(res):
+        is_eq, name, rel, why, r = res
+        if not is_eq:
+            if r == "stale":
+                print(f"STALE   {name}: pattern not found exactly once in {rel}", flush=True)
+                failed.append(name)
+            elif r == "survived":
+                print(f"SURVIVED {name}", flush=True)
+                failed.append(name)
+            else:
+                print(f"killed   {name}", flush=True)
         else:
-            print(f"killed   {name}")
-    for k, (name, rel, old, new, why) in enumerate(EQUIVALENT, len(MUTANTS)):
-        if (only and only not in name) or not mine(k):
-            continue
-        r = run_mutant(root, rel, old, new)
-        if r == "stale":
-            print(f"STALE   {name} (equivalent): pattern not found exactly once in {rel}")
-            failed.append(name)
-        elif r == "survived":
-            print(f"equivalent (survived, documented) {name}: {why}")
-        else:
-            print(f"equivalent but KILLED — move back to MUTANTS: {name}")
+            if r == "stale":
+                print(f"STALE   {name} (equivalent): pattern not found exactly once in {rel}", flush=True)
+                failed.append(name)
+            elif r == "survived":
+                print(f"equivalent (survived, documented) {name}: {why}", flush=True)
+            else:
+                print(f"equivalent but KILLED — move back to MUTANTS: {name}", flush=True)
+    if jobs == 1:
+        for w in work:
+            handle(_run_entry(w))
+    else:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=jobs) as ex:
+            for res in ex.map(_run_entry, work):
+                handle(res)
     print(f"{len(failed)} surviving or stale mutants")
     sys.exit(1 if failed else 0)
 

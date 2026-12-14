@@ -1,6 +1,6 @@
 # O-LIT: soundness of the literal rules
 
-Status: sketched (written argument, not mechanised), 2026-12-01; `div`, `mod` and `shiftRight` added 2026-12-02 (ADR-025); `gcd`, `land`, `lor` and `xor` added 2026-12-02 (ADR-027). Obligations O-LIT-1 and O-LIT-2 of CORRECTNESS.md. Rules: SPECIFICATION.md §4.8 (T-NATLIT, T-STRLIT, NAT-SHAPE, BOOL-SHAPE, STR-SHAPE), §5.3 (R-NATOP), §6.1 (C-NATLIT, C-STRLIT), §7.3 (NATOP-VALID), §9.5 (extensions). Code: `kernel/literal.kc` (KC kernel) and `src/kernel/literal.lisp` (CL prototype). In the KC kernel the validation flag is the `validated` field of the constant, the Lisp functions of F6 are the KC functions `natop-compute`, `nat-pow`, `nat-gcd` and `bitwise` (from the primitives of calculus.md §3), and the recording of an assumed use is the `allowed` list of the mode (NatAssume allowed), which every constant checked in that mode records (kernel/encoding.md §5).
+Status: proved (written proof, not mechanised), 2026-12-13 (originally sketched 2026-12-01; `div`, `mod` and `shiftRight` added 2026-12-02, ADR-025; `gcd`, `land`, `lor` and `xor` added 2026-12-02, ADR-027; KC arithmetic and mode audit added 2026-12-13). Obligations O-LIT-1 and O-LIT-2 of CORRECTNESS.md. Rules: SPECIFICATION.md §4.8 (T-NATLIT, T-STRLIT, NAT-SHAPE, BOOL-SHAPE, STR-SHAPE), §5.3 (R-NATOP), §6.1 (C-NATLIT, C-STRLIT), §7.3 (NATOP-VALID), §9.5 (extensions). Code: `kernel/literal.kc` (KC kernel) and `src/kernel/literal.lisp` (CL prototype). In the KC kernel the validation flag is the `validated` field of the constant, the Lisp functions of F6 are the KC functions `natop-compute`, `nat-pow`, `nat-gcd` and `bitwise` (from the primitives of calculus.md §3), and the recording of an assumed use is the `allowed` list of the mode (NatAssume allowed), which every constant checked in that mode records (kernel/encoding.md §5).
 
 ## 1. Setting
 
@@ -146,4 +146,16 @@ The guard (SPECIFICATION.md §5.3) only decides whether to compute. A failed gua
 - (F6): 14 one-line Lisp forms and SBCL's integer arithmetic.
 - (F7): the checked-term builder of NATOP-TERM (`%t-*` in `literal.lisp`) applies the typing rules faithfully, and `%t-app-inversion`/`%fix-parts` type the parts of `WellFounded.Nat.fix` by the domains of its declared type (T-APP inversion on a checked value).
 - The list of 14 operation names. It affects only which operations can accelerate. It cannot cause a false ACCEPTED in mode `validated`, because acceleration there needs the validation flag. In mode `assume` it decides which uses are reported; a name that is not in the list (for example `Nat.log2`) never accelerates.
-- O-CONV-1, the soundness of the core conversion, which F3 uses.
+- O-CONV-1, the soundness of the core conversion, which F3 uses (discharged in `doc/proofs/O-CORE.md`).
+
+## 6. KC arithmetic and trust-mode verification (`kernel/literal.kc`)
+
+In the KC kernel, F6 rests only on KC's integer primitives `+`, `-`, `*`, `div`, `mod`, `<`, `=` (A-HOST, `calculus.md §3`):
+- **`bit-length` (`literal.kc:578-604`):** `square-powers a 1 2 (Nil)` produces `[(2^{J-1}, 2^{2^{J-1}}), …, (1, 2)]` with `a < 2^{2^J}` (for `a ≥ 1`). By induction on `pows`, `bit-length-down x pows acc` maintains `1 ≤ x < 2^{2k}` and adds `k` whenever `x ≥ 2^k` (replacing `x` by `⌊x / 2^k⌋`), returning `acc + (⌊log₂ x⌋ + 1)`; for `a = 0`, `bit-length` returns `0`.
+- **`nat-pow` (`literal.kc:612-616`):** square-and-multiply computes `a^b` with `0^0 = 1` (proved in `doc/proofs/O-READ.md` Lemma 2.1).
+- **`nat-gcd` (`literal.kc:623`):** Euclid's algorithm `(if (= b 0) a (nat-gcd b (mod a b)))` computes `gcd(a, b)` with `gcd(a, 0) = a` (by strong induction on `b`, since `b > 0 ⇒ a mod b < b` and `gcd(a, b) = gcd(b, a mod b)`).
+- **`bitwise` / `bitwise-split` / `bit-op` (`literal.kc:630-662`):** for `x, y ∈ {0, 1}`, `bit-op` computes `x · y` (`and`), `x + y - x · y` (`or`), and `(x + y) mod 2` (`xor`). By induction on `pows` with `x, y < 2^{2k}`, `bitwise-split` decomposes `x = q_x · 2^k + r_x`, `y = q_y · 2^k + r_y` (`0 ≤ q_x, q_y, r_x, r_y < 2^k`) and combines `2^k · op(q_x, q_y) + op(r_x, r_y) = op(x, y)`.
+- **`natop-compute` (`literal.kc:527-543`):** matches all 14 operations of F6 (including `a / 0 = 0`, `a % 0 = a`, truncated `sub`, and `a >> b = 0` when `b ≥ bit-length a`, else `⌊a / 2^b⌋`).
+- **Trust modes (`natop-step`, `natop-valid?`, `allowed-assumptions`, `literal.kc:450-469, 682-693`):**
+  - `natop-valid?` builds `env0 = (env-insert (env-with-mode env (NatOff)) name c)` so no R-NATOP step fires during validation (F3).
+  - `natop-step` accelerates an unvalidated operation only when mode is `(NatAssume allowed)` and `(Ext c) ∈ allowed` (else aborts `(NeedExtension)`), and `make-constant` / `decl-axioms` records every element of `allowed` via `allowed-assumptions` (A-EXT). ∎

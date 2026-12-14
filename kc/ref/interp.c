@@ -1,0 +1,2186 @@
+/* kc/ref/interp.c -- standalone C11 reference interpreter for KC.
+ *
+ * Implements doc/design/calculus.md §1-§4 and §10-§11 with zero external
+ * libraries (C11 standard library only).  Removes SBCL from the certified
+ * trust chain when used for certification.
+ *
+ * Parts:
+ *   (0) Arena, symbol table, tagged values, arbitrary-precision BigInt
+ *   (a) Reader (C-1)
+ *   (b) Desugaring (§2, C-6)
+ *   (c) Static check (§2, C-2..C-6, C-10, C-11)
+ *   (d) Explicit-stack CEK machine (§4, §7, C-9, C-12)
+ *   (e) Primitives (§3, C-7, C-8)
+ *   (f) Canonical printer (§11, C-12)
+ *   (g) Strategies S-1 (hash-consing) and S-2 (define-memo) (ADR-016, C-13)
+ *   (i) JSON step (C-14, assumption A-JSON)
+ *   (h) Command line (matches kc/ref/interp.py)
+ */
+#include <ctype.h>
+#include <inttypes.h>
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define DEFAULT_FUEL 10000000000LL
+#define HC_LIMIT     2000000U
+#define MEMO_LIMIT   2000000U
+#define GC_THRESHOLD (256ULL << 20)
+#define READ_CHUNK   20000U
+
+static jmp_buf g_err_jmp;
+static void fail(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "KC static error: ");
+    vfprintf(stderr, fmt, ap);
+    fprintf(stderr, "\n");
+    va_end(ap);
+    longjmp(g_err_jmp, 1);
+}
+
+static void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) { fprintf(stderr, "out of memory\n"); exit(3); }
+    return p;
+}
+static void *xcalloc(size_t c, size_t n) {
+    void *p = calloc(c ? c : 1, n ? n : 1);
+    if (!p) { fprintf(stderr, "out of memory\n"); exit(3); }
+    return p;
+}
+static void *xrealloc(void *p, size_t n) {
+    void *q = realloc(p, n ? n : 1);
+    if (!q) { fprintf(stderr, "out of memory\n"); exit(3); }
+    return q;
+}
+
+/* Two bump arenas: g_arena (permanent program/AST) and g_varena (reclaimable runtime values). */
+typedef struct ArenaChunk {
+    struct ArenaChunk *next;
+    size_t cap, used;
+    uint8_t data[];
+} ArenaChunk;
+
+static ArenaChunk *g_arena = NULL;
+static ArenaChunk *g_varena = NULL;
+static size_t g_vbytes = 0;
+static size_t g_gc_threshold = GC_THRESHOLD;
+
+static void *arena_alloc(ArenaChunk **head, size_t n, size_t *counter) {
+    n = (n + 7U) & ~7U;
+    if (!*head || (*head)->used + n > (*head)->cap) {
+        size_t cap = n > (1U << 20) ? n : (1U << 20);
+        ArenaChunk *c = (ArenaChunk *)xmalloc(sizeof(ArenaChunk) + cap);
+        c->next = *head;
+        c->cap = cap;
+        c->used = 0;
+        *head = c;
+    }
+    void *p = (*head)->data + (*head)->used;
+    (*head)->used += n;
+    if (counter) *counter += n;
+    return p;
+}
+static void *aalloc(size_t n) { return arena_alloc(&g_arena, n, NULL); }
+static void *valloc(size_t n) { return arena_alloc(&g_varena, n, &g_vbytes); }
+static void arena_free(ArenaChunk *c) {
+    while (c) { ArenaChunk *nx = c->next; free(c); c = nx; }
+}
+
+/* Hash mixing (splitmix64 finalizer). */
+static inline uint64_t mix64(uint64_t h, uint64_t x) {
+    h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
+    return h ^ (h >> 31);
+}
+
+/* =====================================================================
+ * (0a) Symbol table
+ * ===================================================================== */
+typedef struct {
+    char *name;
+    size_t len;
+    uint64_t hash;
+} SymEntry;
+
+static SymEntry *g_syms = NULL;
+static uint32_t g_nsyms = 0, g_syms_cap = 0;
+static uint32_t *g_sym_ht = NULL;
+static uint32_t g_sym_ht_cap = 0;
+
+static uint64_t hash_bytes(const char *s, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; i++) {
+        h ^= (uint8_t)s[i];
+        h *= 1099511628211ULL;
+    }
+    return h ? h : 1;
+}
+
+static void sym_rehash(uint32_t new_cap) {
+    uint32_t *ht = (uint32_t *)xmalloc(new_cap * sizeof(uint32_t));
+    memset(ht, 0xFF, new_cap * sizeof(uint32_t));
+    uint32_t mask = new_cap - 1;
+    for (uint32_t id = 0; id < g_nsyms; id++) {
+        uint32_t slot = (uint32_t)g_syms[id].hash & mask;
+        while (ht[slot] != UINT32_MAX) slot = (slot + 1) & mask;
+        ht[slot] = id;
+    }
+    free(g_sym_ht);
+    g_sym_ht = ht;
+    g_sym_ht_cap = new_cap;
+}
+
+static uint32_t intern_n(const char *s, size_t len) {
+    if (g_nsyms * 2 >= g_sym_ht_cap) sym_rehash(g_sym_ht_cap ? g_sym_ht_cap * 2 : 256);
+    uint64_t h = hash_bytes(s, len);
+    uint32_t mask = g_sym_ht_cap - 1;
+    uint32_t slot = (uint32_t)h & mask;
+    while (g_sym_ht[slot] != UINT32_MAX) {
+        uint32_t id = g_sym_ht[slot];
+        if (g_syms[id].len == len && memcmp(g_syms[id].name, s, len) == 0) return id;
+        slot = (slot + 1) & mask;
+    }
+    if (g_nsyms == g_syms_cap) {
+        g_syms_cap = g_syms_cap ? g_syms_cap * 2 : 128;
+        g_syms = (SymEntry *)xrealloc(g_syms, g_syms_cap * sizeof(SymEntry));
+    }
+    uint32_t id = g_nsyms++;
+    char *copy = (char *)aalloc(len + 1);
+    memcpy(copy, s, len);
+    copy[len] = '\0';
+    g_syms[id].name = copy;
+    g_syms[id].len = len;
+    g_syms[id].hash = h;
+    g_sym_ht[slot] = id;
+    return id;
+}
+
+static uint32_t intern(const char *s) { return intern_n(s, strlen(s)); }
+
+/* Pre-interned built-in symbols */
+static uint32_t S_FALSE, S_TRUE, S_NIL, S_CONS, S_TYPEERR, S_MATCHFAIL, S_OOF;
+static uint32_t S_DATA, S_DEFINE, S_DEF_MEMO, S_LAMBDA, S_CALL, S_LET, S_MATCH, S_ABORT;
+static uint32_t S_IF, S_LETSTAR, S_AND, S_OR, S_COND, S_ELSE, S_LIST, S_UNDER;
+static uint32_t S_ADD, S_SUB, S_MUL, S_DIV, S_MOD, S_LT, S_EQ, S_EQUAL, S_INTP;
+static uint32_t S_JNULL, S_JTRUE, S_JFALSE, S_JINT, S_JSTR, S_JARR, S_JOBJ, S_JBAD, S_JFIELD;
+
+/* =====================================================================
+ * (0b) Tagged Values & Arbitrary-Precision BigInt
+ *
+ * Val (uint64_t):
+ *   bit 0 == 0: signed 63-bit small int: (int64_t)v >> 1, range [-2^62, 2^62 - 1]
+ *   bit 0 == 1: Obj* pointer: (Obj*)(v & ~1ULL) (8-byte aligned)
+ *
+ * Obj.info:
+ *   bits 0..62: structural hash (63-bit)
+ *   bit 63:     1 iff value contains a closure at any depth
+ * ===================================================================== */
+typedef uint64_t Val;
+
+#define SMALL_INT_MIN (-(1LL << 62))
+#define SMALL_INT_MAX ((1LL << 62) - 1LL)
+#define VAL_IS_SMALL(v) (((v) & 1ULL) == 0ULL)
+#define VAL_SMALL(x)    ((Val)((uint64_t)(int64_t)(x) << 1))
+#define VAL_TO_SMALL(v) ((int64_t)(v) >> 1)
+#define VAL_OBJ(p)      ((Val)((uintptr_t)(p) | 1ULL))
+#define VAL_TO_OBJ(v)   ((Obj *)(uintptr_t)((v) & ~1ULL))
+#define INFO_CLOSURE_BIT (1ULL << 63)
+
+enum { OBJ_BIGINT = 1, OBJ_CON = 2, OBJ_CLOSURE = 3, OBJ_FWD = 4 };
+
+typedef struct {
+    uint32_t kind;
+    uint32_t tag;   /* OBJ_CON: ctor sym; OBJ_BIGINT: neg flag (0/1); OBJ_CLOSURE: arity */
+    uint32_t len;   /* OBJ_CON: arity; OBJ_BIGINT: nlimbs; OBJ_CLOSURE: 0 */
+    uint32_t pad;
+    uint64_t info;
+} Obj;
+
+typedef struct {
+    Obj hdr;
+    uint32_t limbs[];
+} BigInt;
+
+typedef struct {
+    Obj hdr;
+    Val fields[];
+} ConObj;
+
+typedef struct Expr Expr;
+typedef struct Env {
+    uint32_t sym;
+    Val val;
+    struct Env *next;
+} Env;
+
+typedef struct {
+    Obj hdr;
+    uint32_t *params;
+    Expr *body;
+    Env *env;
+} ClosureObj;
+
+static inline bool val_is_int(Val v) {
+    return VAL_IS_SMALL(v) || VAL_TO_OBJ(v)->kind == OBJ_BIGINT;
+}
+static inline bool val_is_con(Val v) {
+    return !VAL_IS_SMALL(v) && VAL_TO_OBJ(v)->kind == OBJ_CON;
+}
+static inline bool val_is_closure(Val v) {
+    return !VAL_IS_SMALL(v) && VAL_TO_OBJ(v)->kind == OBJ_CLOSURE;
+}
+static inline uint64_t val_info(Val v) {
+    if (VAL_IS_SMALL(v)) return mix64(0x123456789abcdef0ULL, v) & ~INFO_CLOSURE_BIT;
+    return VAL_TO_OBJ(v)->info;
+}
+static inline bool val_has_closure(Val v) {
+    return !VAL_IS_SMALL(v) && ((VAL_TO_OBJ(v)->info & INFO_CLOSURE_BIT) != 0);
+}
+
+/* ---- BigInt helpers ---- */
+static Val val_from_limbs(int neg, const uint32_t *limbs, uint32_t len) {
+    while (len > 0 && limbs[len - 1] == 0) len--;
+    if (len == 0) return VAL_SMALL(0);
+    if (len <= 2) {
+        uint64_t mag = (uint64_t)limbs[0] | (len == 2 ? ((uint64_t)limbs[1] << 32) : 0ULL);
+        if (!neg && mag <= (uint64_t)SMALL_INT_MAX) return VAL_SMALL((int64_t)mag);
+        if (neg && mag <= (1ULL << 62)) return VAL_SMALL(-(int64_t)mag);
+    }
+    BigInt *b = (BigInt *)valloc(sizeof(BigInt) + (size_t)len * sizeof(uint32_t));
+    b->hdr.kind = OBJ_BIGINT;
+    b->hdr.tag = (uint32_t)(neg ? 1 : 0);
+    b->hdr.len = len;
+    b->hdr.pad = 0;
+    memcpy(b->limbs, limbs, (size_t)len * sizeof(uint32_t));
+    uint64_t h = mix64(0x5555555555555555ULL, (uint64_t)b->hdr.tag);
+    for (uint32_t i = 0; i < len; i++) h = mix64(h, limbs[i]);
+    b->hdr.info = h & ~INFO_CLOSURE_BIT;
+    return VAL_OBJ(b);
+}
+
+static Val val_from_i64(int64_t x) {
+    if (x >= SMALL_INT_MIN && x <= SMALL_INT_MAX) return VAL_SMALL(x);
+    int neg = x < 0;
+    uint64_t mag = neg ? (uint64_t)(-(x + 1)) + 1ULL : (uint64_t)x;
+    uint32_t limbs[2] = { (uint32_t)mag, (uint32_t)(mag >> 32) };
+    return val_from_limbs(neg, limbs, limbs[1] ? 2 : 1);
+}
+
+static void val_to_mag(Val v, int *neg, const uint32_t **limbs, uint32_t *len, uint32_t tmp[2]) {
+    if (VAL_IS_SMALL(v)) {
+        int64_t x = VAL_TO_SMALL(v);
+        if (x == 0) { *neg = 0; *limbs = tmp; *len = 0; return; }
+        *neg = x < 0;
+        uint64_t mag = *neg ? (uint64_t)(-x) : (uint64_t)x;
+        tmp[0] = (uint32_t)mag;
+        tmp[1] = (uint32_t)(mag >> 32);
+        *limbs = tmp;
+        *len = tmp[1] ? 2 : 1;
+    } else {
+        BigInt *b = (BigInt *)VAL_TO_OBJ(v);
+        *neg = (int)b->hdr.tag;
+        *limbs = b->limbs;
+        *len = b->hdr.len;
+    }
+}
+
+static int u_cmp(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl) {
+    if (al != bl) return al < bl ? -1 : 1;
+    for (uint32_t i = al; i-- > 0;) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+static uint32_t *u_add(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl, uint32_t *out_len) {
+    uint32_t m = al > bl ? al : bl;
+    uint32_t *r = (uint32_t *)xmalloc((size_t)(m + 1) * sizeof(uint32_t));
+    uint64_t carry = 0;
+    for (uint32_t i = 0; i < m; i++) {
+        uint64_t s = carry + (i < al ? a[i] : 0ULL) + (i < bl ? b[i] : 0ULL);
+        r[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+    r[m] = (uint32_t)carry;
+    *out_len = m + (carry ? 1 : 0);
+    return r;
+}
+
+/* Precondition: a >= b */
+static uint32_t *u_sub(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl, uint32_t *out_len) {
+    uint32_t *r = (uint32_t *)xmalloc((size_t)(al ? al : 1) * sizeof(uint32_t));
+    int64_t borrow = 0;
+    for (uint32_t i = 0; i < al; i++) {
+        int64_t d = (int64_t)a[i] - (i < bl ? (int64_t)b[i] : 0LL) - borrow;
+        if (d < 0) { d += (1LL << 32); borrow = 1; } else borrow = 0;
+        r[i] = (uint32_t)d;
+    }
+    uint32_t rl = al;
+    while (rl > 0 && r[rl - 1] == 0) rl--;
+    *out_len = rl;
+    return r;
+}
+
+static uint32_t *u_mul(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl, uint32_t *out_len) {
+    if (al == 0 || bl == 0) { *out_len = 0; return (uint32_t *)xcalloc(1, sizeof(uint32_t)); }
+    uint32_t rl = al + bl;
+    uint32_t *r = (uint32_t *)xcalloc(rl, sizeof(uint32_t));
+    for (uint32_t i = 0; i < al; i++) {
+        uint64_t carry = 0, ai = a[i];
+        for (uint32_t j = 0; j < bl; j++) {
+            uint64_t p = ai * b[j] + r[i + j] + carry;
+            r[i + j] = (uint32_t)p;
+            carry = p >> 32;
+        }
+        r[i + bl] = (uint32_t)carry;
+    }
+    while (rl > 0 && r[rl - 1] == 0) rl--;
+    *out_len = rl;
+    return r;
+}
+
+static uint32_t clz32(uint32_t x) {
+    uint32_t n = 0;
+    if (x == 0) return 32;
+    while ((x & 0x80000000U) == 0) { n++; x <<= 1; }
+    return n;
+}
+
+/* Knuth Algorithm D: unsigned division a = q*b + r, b > 0. */
+static void u_divmod(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl,
+                     uint32_t **q_out, uint32_t *ql_out, uint32_t **r_out, uint32_t *rl_out) {
+    int cmp = u_cmp(a, al, b, bl);
+    if (cmp < 0) {
+        *q_out = (uint32_t *)xcalloc(1, sizeof(uint32_t)); *ql_out = 0;
+        *r_out = (uint32_t *)xmalloc((size_t)(al ? al : 1) * sizeof(uint32_t));
+        if (al) memcpy(*r_out, a, (size_t)al * sizeof(uint32_t));
+        *rl_out = al;
+        return;
+    }
+    if (bl == 1) {
+        uint32_t *q = (uint32_t *)xmalloc((size_t)al * sizeof(uint32_t));
+        uint64_t rem = 0, d = b[0];
+        for (uint32_t i = al; i-- > 0;) {
+            uint64_t cur = (rem << 32) | a[i];
+            q[i] = (uint32_t)(cur / d);
+            rem = cur % d;
+        }
+        uint32_t ql = al;
+        while (ql > 0 && q[ql - 1] == 0) ql--;
+        uint32_t *r = (uint32_t *)xmalloc(sizeof(uint32_t));
+        r[0] = (uint32_t)rem;
+        *q_out = q; *ql_out = ql;
+        *r_out = r; *rl_out = rem ? 1 : 0;
+        return;
+    }
+    uint32_t s = clz32(b[bl - 1]);
+    uint32_t *u = (uint32_t *)xcalloc((size_t)(al + 1), sizeof(uint32_t));
+    uint32_t *v = (uint32_t *)xcalloc((size_t)bl, sizeof(uint32_t));
+    if (s > 0) {
+        for (uint32_t i = bl - 1; i > 0; i--) v[i] = (b[i] << s) | (b[i - 1] >> (32 - s));
+        v[0] = b[0] << s;
+        u[al] = a[al - 1] >> (32 - s);
+        for (uint32_t i = al - 1; i > 0; i--) u[i] = (a[i] << s) | (a[i - 1] >> (32 - s));
+        u[0] = a[0] << s;
+    } else {
+        memcpy(v, b, (size_t)bl * sizeof(uint32_t));
+        memcpy(u, a, (size_t)al * sizeof(uint32_t));
+    }
+    uint32_t m = al - bl;
+    uint32_t *q = (uint32_t *)xcalloc((size_t)(m + 1), sizeof(uint32_t));
+    uint64_t vn1 = v[bl - 1], vn2 = v[bl - 2];
+    for (int64_t j = (int64_t)m; j >= 0; j--) {
+        uint64_t num = ((uint64_t)u[j + bl] << 32) | u[j + bl - 1];
+        uint64_t qhat = num / vn1, rhat = num % vn1;
+        while (qhat >= (1ULL << 32) || qhat * vn2 > ((rhat << 32) | u[j + bl - 2])) {
+            qhat--;
+            rhat += vn1;
+            if (rhat >= (1ULL << 32)) break;
+        }
+        int64_t borrow = 0;
+        for (uint32_t i = 0; i < bl; i++) {
+            uint64_t p = qhat * v[i];
+            int64_t t = (int64_t)u[j + i] - borrow - (int64_t)(p & 0xFFFFFFFFULL);
+            u[j + i] = (uint32_t)t;
+            borrow = (int64_t)(p >> 32) - (t >> 32);
+        }
+        int64_t t = (int64_t)u[j + bl] - borrow;
+        u[j + bl] = (uint32_t)t;
+        if (t < 0) {
+            qhat--;
+            uint64_t carry = 0;
+            for (uint32_t i = 0; i < bl; i++) {
+                uint64_t sum = (uint64_t)u[j + i] + v[i] + carry;
+                u[j + i] = (uint32_t)sum;
+                carry = sum >> 32;
+            }
+            u[j + bl] += (uint32_t)carry;
+        }
+        q[j] = (uint32_t)qhat;
+    }
+    uint32_t ql = m + 1;
+    while (ql > 0 && q[ql - 1] == 0) ql--;
+    uint32_t *r = (uint32_t *)xcalloc((size_t)bl, sizeof(uint32_t));
+    if (s > 0) {
+        for (uint32_t i = 0; i < bl - 1; i++) r[i] = (u[i] >> s) | (u[i + 1] << (32 - s));
+        r[bl - 1] = u[bl - 1] >> s;
+    } else {
+        memcpy(r, u, (size_t)bl * sizeof(uint32_t));
+    }
+    uint32_t rl = bl;
+    while (rl > 0 && r[rl - 1] == 0) rl--;
+    free(u); free(v);
+    *q_out = q; *ql_out = ql;
+    *r_out = r; *rl_out = rl;
+}
+
+static int int_cmp(Val va, Val vb) {
+    if (VAL_IS_SMALL(va) && VAL_IS_SMALL(vb)) {
+        int64_t a = VAL_TO_SMALL(va), b = VAL_TO_SMALL(vb);
+        return (a > b) - (a < b);
+    }
+    int na, nb; const uint32_t *la, *lb; uint32_t al, bl, ta[2], tb[2];
+    val_to_mag(va, &na, &la, &al, ta);
+    val_to_mag(vb, &nb, &lb, &bl, tb);
+    if (na != nb) return na ? -1 : 1;
+    int c = u_cmp(la, al, lb, bl);
+    return na ? -c : c;
+}
+
+static Val int_add_sub(Val va, Val vb, int sub) {
+    if (VAL_IS_SMALL(va) && VAL_IS_SMALL(vb)) {
+        int64_t a = VAL_TO_SMALL(va), b = VAL_TO_SMALL(vb);
+        int64_t res = sub ? (a - b) : (a + b); /* safe: |a|,|b| <= 2^62, |res| <= 2^63 */
+        if (res >= SMALL_INT_MIN && res <= SMALL_INT_MAX) return VAL_SMALL(res);
+        /* res is in (-2^63, -2^62) or [2^62, 2^63) - wait: (-2^62) - (2^62 - 1) = -2^63 + 1, safe! */
+        return val_from_i64(res);
+    }
+    int na, nb; const uint32_t *la, *lb; uint32_t al, bl, ta[2], tb[2];
+    val_to_mag(va, &na, &la, &al, ta);
+    val_to_mag(vb, &nb, &lb, &bl, tb);
+    if (sub && bl > 0) nb = !nb;
+    uint32_t rl, *r; int rneg;
+    if (na == nb) {
+        r = u_add(la, al, lb, bl, &rl);
+        rneg = na;
+    } else {
+        int c = u_cmp(la, al, lb, bl);
+        if (c == 0) return VAL_SMALL(0);
+        if (c > 0) { r = u_sub(la, al, lb, bl, &rl); rneg = na; }
+        else       { r = u_sub(lb, bl, la, al, &rl); rneg = nb; }
+    }
+    Val out = val_from_limbs(rneg, r, rl);
+    free(r);
+    return out;
+}
+
+static Val int_mul(Val va, Val vb) {
+    if (VAL_IS_SMALL(va) && VAL_IS_SMALL(vb)) {
+        int64_t a = VAL_TO_SMALL(va), b = VAL_TO_SMALL(vb);
+        __int128 p = (__int128)a * (__int128)b;
+        if (p >= SMALL_INT_MIN && p <= SMALL_INT_MAX) return VAL_SMALL((int64_t)p);
+    }
+    int na, nb; const uint32_t *la, *lb; uint32_t al, bl, ta[2], tb[2];
+    val_to_mag(va, &na, &la, &al, ta);
+    val_to_mag(vb, &nb, &lb, &bl, tb);
+    uint32_t rl, *r = u_mul(la, al, lb, bl, &rl);
+    Val out = val_from_limbs(na ^ nb, r, rl);
+    free(r);
+    return out;
+}
+
+static Val int_divmod(Val va, Val vb, int want_mod) {
+    if (VAL_IS_SMALL(va) && VAL_IS_SMALL(vb)) {
+        int64_t a = VAL_TO_SMALL(va), b = VAL_TO_SMALL(vb);
+        int64_t q = a / b, r = a % b;
+        if (r != 0 && ((r < 0) != (b < 0))) { q -= 1; r += b; }
+        return want_mod ? val_from_i64(r) : val_from_i64(q);
+    }
+    int na, nb; const uint32_t *la, *lb; uint32_t al, bl, ta[2], tb[2];
+    val_to_mag(va, &na, &la, &al, ta);
+    val_to_mag(vb, &nb, &lb, &bl, tb);
+    uint32_t *q, ql, *r, rl;
+    u_divmod(la, al, lb, bl, &q, &ql, &r, &rl);
+    Val out;
+    if (na == nb) {
+        out = want_mod ? val_from_limbs(nb, r, rl) : val_from_limbs(0, q, ql);
+    } else if (rl == 0) {
+        out = want_mod ? VAL_SMALL(0) : val_from_limbs(1, q, ql);
+    } else if (want_mod) {
+        uint32_t ml, *m = u_sub(lb, bl, r, rl, &ml);
+        out = val_from_limbs(nb, m, ml);
+        free(m);
+    } else {
+        uint32_t one = 1, ql2, *q2 = u_add(q, ql, &one, 1, &ql2);
+        out = val_from_limbs(1, q2, ql2);
+        free(q2);
+    }
+    free(q); free(r);
+    return out;
+}
+
+static Val parse_int_str(const char *s, size_t len) {
+    int neg = 0;
+    size_t i = 0;
+    if (i < len && s[i] == '-') { neg = 1; i++; }
+    while (i < len && s[i] == '0') i++;
+    if (i == len) return VAL_SMALL(0);
+    if (len - i <= 18) {
+        int64_t v = 0;
+        for (; i < len; i++) v = v * 10 + (s[i] - '0');
+        return val_from_i64(neg ? -v : v);
+    }
+    size_t cap = (len - i) / 9 + 4;
+    uint32_t *limbs = (uint32_t *)xcalloc(cap, sizeof(uint32_t));
+    uint32_t nl = 0;
+    while (i < len) {
+        uint64_t chunk = 0, base = 1;
+        for (int k = 0; k < 9 && i < len; k++, i++) { chunk = chunk * 10 + (uint64_t)(s[i] - '0'); base *= 10; }
+        uint64_t carry = chunk;
+        for (uint32_t j = 0; j < nl; j++) {
+            uint64_t v = (uint64_t)limbs[j] * base + carry;
+            limbs[j] = (uint32_t)v;
+            carry = v >> 32;
+        }
+        if (carry) limbs[nl++] = (uint32_t)carry;
+    }
+    Val out = val_from_limbs(neg, limbs, nl);
+    free(limbs);
+    return out;
+}
+
+static void print_int(Val v, FILE *out) {
+    if (VAL_IS_SMALL(v)) { fprintf(out, "%" PRId64, VAL_TO_SMALL(v)); return; }
+    BigInt *b = (BigInt *)VAL_TO_OBJ(v);
+    if (b->hdr.tag) fputc('-', out);
+    uint32_t nl = b->hdr.len;
+    uint32_t *tmp = (uint32_t *)xmalloc((size_t)nl * sizeof(uint32_t));
+    memcpy(tmp, b->limbs, (size_t)nl * sizeof(uint32_t));
+    size_t cap = (size_t)nl * 2 + 4, nchunks = 0;
+    uint32_t *chunks = (uint32_t *)xmalloc(cap * sizeof(uint32_t));
+    while (nl > 0) {
+        uint64_t rem = 0;
+        for (uint32_t i = nl; i-- > 0;) {
+            uint64_t cur = (rem << 32) | tmp[i];
+            tmp[i] = (uint32_t)(cur / 1000000000ULL);
+            rem = cur % 1000000000ULL;
+        }
+        while (nl > 0 && tmp[nl - 1] == 0) nl--;
+        if (nchunks == cap) { cap *= 2; chunks = (uint32_t *)xrealloc(chunks, cap * sizeof(uint32_t)); }
+        chunks[nchunks++] = (uint32_t)rem;
+    }
+    if (nchunks == 0) { fputc('0', out); }
+    else {
+        fprintf(out, "%u", chunks[nchunks - 1]);
+        for (size_t i = nchunks - 1; i-- > 0;) fprintf(out, "%09u", chunks[i]);
+    }
+    free(tmp); free(chunks);
+}
+
+/* =====================================================================
+ * (g) Strategies S-1 (hash-consing) and S-2 (define-memo)
+ * ===================================================================== */
+static ConObj **g_hc_tab = NULL;
+static uint32_t g_hc_cap = 0, g_hc_count = 0;
+
+static void hc_init(void) {
+    g_hc_cap = 1U << 23; /* 8M slots for <= 2M entries (<= 25% load factor) */
+    g_hc_tab = (ConObj **)xcalloc(g_hc_cap, sizeof(ConObj *));
+    g_hc_count = 0;
+}
+
+static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
+    uint64_t h = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash);
+    uint64_t cbit = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t fi = val_info(fields[i]);
+        h = mix64(h, fi);
+        cbit |= (fi & INFO_CLOSURE_BIT);
+    }
+    uint64_t info = (h & ~INFO_CLOSURE_BIT) | cbit;
+    if (g_hc_count >= HC_LIMIT) {
+        memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
+        g_hc_count = 0;
+    }
+    uint32_t mask = g_hc_cap - 1;
+    uint32_t slot = (uint32_t)info & mask;
+    while (g_hc_tab[slot] != NULL) {
+        ConObj *c = g_hc_tab[slot];
+        if (c->hdr.info == info && c->hdr.tag == sym && c->hdr.len == n) {
+            bool eq = true;
+            for (uint32_t i = 0; i < n; i++) {
+                if (c->fields[i] != fields[i]) { eq = false; break; }
+            }
+            if (eq) return VAL_OBJ(c);
+        }
+        slot = (slot + 1) & mask;
+    }
+    ConObj *c = (ConObj *)valloc(sizeof(ConObj) + (size_t)n * sizeof(Val));
+    c->hdr.kind = OBJ_CON;
+    c->hdr.tag = sym;
+    c->hdr.len = n;
+    c->hdr.pad = 0;
+    c->hdr.info = info;
+    for (uint32_t i = 0; i < n; i++) c->fields[i] = fields[i];
+    g_hc_tab[slot] = c;
+    g_hc_count++;
+    return VAL_OBJ(c);
+}
+
+static Val g_val_false, g_val_true, g_val_nil, g_val_typeerr, g_val_matchfail, g_val_oof;
+static Val mk_perm_con(uint32_t sym) {
+    ConObj *c = (ConObj *)aalloc(sizeof(ConObj));
+    c->hdr.kind = OBJ_CON;
+    c->hdr.tag = sym;
+    c->hdr.len = 0;
+    c->hdr.pad = 1; /* permanent: never moved by gc_collect */
+    c->hdr.info = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash) & ~INFO_CLOSURE_BIT;
+    return VAL_OBJ(c);
+}
+
+static void hc_insert_existing(ConObj *c) {
+    if (g_hc_count >= HC_LIMIT) return;
+    uint32_t mask = g_hc_cap - 1;
+    uint32_t slot = (uint32_t)c->hdr.info & mask;
+    while (g_hc_tab[slot] != NULL) {
+        if (g_hc_tab[slot] == c) return;
+        slot = (slot + 1) & mask;
+    }
+    g_hc_tab[slot] = c;
+    g_hc_count++;
+}
+
+static void hc_reseed_builtins(void) {
+    memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
+    g_hc_count = 0;
+    Val bs[6] = { g_val_false, g_val_true, g_val_nil, g_val_typeerr, g_val_matchfail, g_val_oof };
+    for (int i = 0; i < 6; i++) if (bs[i]) hc_insert_existing((ConObj *)VAL_TO_OBJ(bs[i]));
+}
+
+/* Copying GC between KC runs: preserves DAG sharing and reseeds g_hc_tab. */
+static Val gc_copy_one(Val v, ArenaChunk **new_arena, size_t *new_bytes, ConObj ***wk, size_t *wk_len, size_t *wk_cap) {
+    if (VAL_IS_SMALL(v)) return v;
+    Obj *o = VAL_TO_OBJ(v);
+    if (o->pad == 1) return v;
+    if (o->kind == OBJ_FWD) return (Val)o->info;
+    if (o->kind == OBJ_BIGINT) {
+        size_t sz = sizeof(BigInt) + (size_t)o->len * sizeof(uint32_t);
+        BigInt *nb = (BigInt *)arena_alloc(new_arena, sz, new_bytes);
+        memcpy(nb, o, sz);
+        Val nv = VAL_OBJ(nb);
+        o->kind = OBJ_FWD;
+        o->info = nv;
+        return nv;
+    }
+    if (o->kind == OBJ_CON) {
+        size_t sz = sizeof(ConObj) + (size_t)o->len * sizeof(Val);
+        ConObj *nc = (ConObj *)arena_alloc(new_arena, sz, new_bytes);
+        memcpy(nc, o, sz);
+        Val nv = VAL_OBJ(nc);
+        o->kind = OBJ_FWD;
+        o->info = nv;
+        if (*wk_len == *wk_cap) {
+            *wk_cap = *wk_cap ? (*wk_cap) * 2 : 1024;
+            *wk = (ConObj **)xrealloc(*wk, (*wk_cap) * sizeof(ConObj *));
+        }
+        (*wk)[(*wk_len)++] = nc;
+        return nv;
+    }
+    return v;
+}
+
+static void memo_clear(void);
+
+static void gc_collect(Val *roots, size_t nroots) {
+    ArenaChunk *new_arena = NULL;
+    size_t new_bytes = 0;
+    ConObj **wk = NULL;
+    size_t wk_len = 0, wk_cap = 0;
+    memo_clear();
+    hc_reseed_builtins();
+    for (size_t i = 0; i < nroots; i++)
+        roots[i] = gc_copy_one(roots[i], &new_arena, &new_bytes, &wk, &wk_len, &wk_cap);
+    for (size_t idx = 0; idx < wk_len; idx++) {
+        ConObj *nc = wk[idx];
+        for (uint32_t f = 0; f < nc->hdr.len; f++)
+            nc->fields[f] = gc_copy_one(nc->fields[f], &new_arena, &new_bytes, &wk, &wk_len, &wk_cap);
+        hc_insert_existing(nc);
+    }
+    free(wk);
+    arena_free(g_varena);
+    g_varena = new_arena;
+    g_vbytes = new_bytes;
+    g_gc_threshold = (new_bytes * 2 > GC_THRESHOLD) ? (new_bytes * 2) : GC_THRESHOLD;
+}
+
+static inline Val kc_bool(bool b) { return b ? g_val_true : g_val_false; }
+static Val kc_list(const Val *items, size_t n) {
+    Val acc = g_val_nil;
+    for (size_t i = n; i-- > 0;) {
+        Val pair[2] = { items[i], acc };
+        acc = mk_con(S_CONS, 2, pair);
+    }
+    return acc;
+}
+
+/* Explicit-worklist structural equality on closure-free values (C-8, C-12). */
+typedef struct { Val a, b; } ValPair;
+static bool kc_equal(Val a, Val b) {
+    if (a == b) return true;
+    if (val_info(a) != val_info(b)) return false;
+    size_t cap = 64, top = 0;
+    ValPair *stk = (ValPair *)xmalloc(cap * sizeof(ValPair));
+    stk[top++] = (ValPair){ a, b };
+    bool res = true;
+    while (top > 0) {
+        Val x = stk[--top].a, y = stk[top].b;
+        if (x == y) continue;
+        if (val_info(x) != val_info(y)) { res = false; break; }
+        if (VAL_IS_SMALL(x) || VAL_IS_SMALL(y)) { res = false; break; }
+        Obj *ox = VAL_TO_OBJ(x), *oy = VAL_TO_OBJ(y);
+        if (ox->kind != oy->kind || ox->tag != oy->tag || ox->len != oy->len) { res = false; break; }
+        if (ox->kind == OBJ_BIGINT) {
+            BigInt *bx = (BigInt *)ox, *by = (BigInt *)oy;
+            if (memcmp(bx->limbs, by->limbs, (size_t)ox->len * sizeof(uint32_t)) != 0) { res = false; break; }
+        } else if (ox->kind == OBJ_CON) {
+            ConObj *cx = (ConObj *)ox, *cy = (ConObj *)oy;
+            if (top + ox->len > cap) {
+                while (top + ox->len > cap) cap *= 2;
+                stk = (ValPair *)xrealloc(stk, cap * sizeof(ValPair));
+            }
+            for (uint32_t i = 0; i < ox->len; i++) stk[top++] = (ValPair){ cx->fields[i], cy->fields[i] };
+        } else {
+            res = false; break;
+        }
+    }
+    free(stk);
+    return res;
+}
+
+/* S-2 Memo table: open addressing, cleared at run start and at MEMO_LIMIT (2M). */
+typedef struct {
+    uint64_t hash;
+    uint32_t gsym;
+    uint32_t arity;
+    Val *args;
+    Val res;
+} MemoEntry;
+
+static MemoEntry *g_memo = NULL;
+static uint32_t g_memo_cap = 0, g_memo_count = 0;
+
+static void memo_clear(void) {
+    if (!g_memo) {
+        g_memo_cap = 1U << 22; /* 4M slots for 2M entries (<= 50% load) */
+        g_memo = (MemoEntry *)xcalloc(g_memo_cap, sizeof(MemoEntry));
+    } else if (g_memo_count > 0) {
+        memset(g_memo, 0, g_memo_cap * sizeof(MemoEntry));
+    }
+    g_memo_count = 0;
+}
+
+static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_out, Val *res_out) {
+    for (uint32_t i = 0; i < n; i++) {
+        if (val_has_closure(vals[i])) { *h_out = 0; return false; }
+    }
+    uint64_t h = mix64(0x243f6a8885a308d3ULL, g_syms[gsym].hash);
+    for (uint32_t i = 0; i < n; i++) h = mix64(h, val_info(vals[i]));
+    if (h == 0) h = 1;
+    *h_out = h;
+    uint32_t mask = g_memo_cap - 1;
+    uint32_t slot = (uint32_t)h & mask;
+    while (g_memo[slot].hash != 0) {
+        MemoEntry *e = &g_memo[slot];
+        if (e->hash == h && e->gsym == gsym && e->arity == n) {
+            bool eq = true;
+            for (uint32_t i = 0; i < n; i++) {
+                if (!kc_equal(e->args[i], vals[i])) { eq = false; break; }
+            }
+            if (eq) { *res_out = e->res; return true; }
+        }
+        slot = (slot + 1) & mask;
+    }
+    return false;
+}
+
+static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, Val res) {
+    if (g_memo_count >= MEMO_LIMIT) memo_clear();
+    uint32_t mask = g_memo_cap - 1;
+    uint32_t slot = (uint32_t)h & mask;
+    while (g_memo[slot].hash != 0) slot = (slot + 1) & mask;
+    Val *copy = (Val *)valloc((size_t)n * sizeof(Val));
+    if (n) memcpy(copy, vals, (size_t)n * sizeof(Val));
+    g_memo[slot] = (MemoEntry){ h, gsym, n, copy, res };
+    g_memo_count++;
+}
+
+/* =====================================================================
+ * UTF-8 decoding helper (strict, shared by KC source and JSON step)
+ * ===================================================================== */
+static uint32_t *utf8_decode(const uint8_t *buf, size_t start, size_t end, size_t *out_len) {
+    size_t cap = (end - start) + 1, n = 0;
+    uint32_t *out = (uint32_t *)xmalloc(cap * sizeof(uint32_t));
+    size_t i = start;
+    while (i < end) {
+        uint8_t b = buf[i];
+        int k; uint32_t c, min_c;
+        if (b < 0x80)               { k = 0; c = b;          min_c = 0; }
+        else if (b >= 0xC2 && b <= 0xDF) { k = 1; c = b & 0x1F; min_c = 0x80; }
+        else if (b >= 0xE0 && b <= 0xEF) { k = 2; c = b & 0x0F; min_c = 0x800; }
+        else if (b >= 0xF0 && b <= 0xF4) { k = 3; c = b & 0x07; min_c = 0x10000; }
+        else { free(out); return NULL; }
+        for (int j = 1; j <= k; j++) {
+            if (i + (size_t)j >= end || (buf[i + j] & 0xC0) != 0x80) { free(out); return NULL; }
+            c = (c << 6) | (buf[i + j] & 0x3F);
+        }
+        if (c < min_c || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) { free(out); return NULL; }
+        out[n++] = c;
+        i += (size_t)(k + 1);
+    }
+    *out_len = n;
+    return out;
+}
+
+static uint8_t *read_octets(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    if (!f) fail("cannot open %s", path);
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); fail("cannot seek %s", path); }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); fail("cannot tell %s", path); }
+    rewind(f);
+    uint8_t *buf = (uint8_t *)xmalloc((size_t)sz + 1);
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[got] = 0;
+    *out_len = got;
+    return buf;
+}
+
+/* =====================================================================
+ * (a) Reader (C-1)
+ * ===================================================================== */
+enum { SX_INT = 1, SX_SYM = 2, SX_STR = 3, SX_LIST = 4 };
+
+typedef struct Sexpr {
+    int kind;
+    Val ival;
+    uint32_t sym;
+    uint32_t *cps;
+    size_t len;
+    struct Sexpr **items;
+} Sexpr;
+
+static bool sym_char(uint32_t c) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) return true;
+    return c == '_' || c == '!' || c == '?' || c == '*' || c == '<' || c == '>' || c == '=' || c == '+' || c == '-';
+}
+
+static Sexpr *parse_token(const uint32_t *cps, size_t len) {
+    char *buf = (char *)xmalloc(len + 1);
+    for (size_t i = 0; i < len; i++) buf[i] = (char)cps[i];
+    buf[len] = '\0';
+    size_t ds = (buf[0] == '-') ? 1 : 0;
+    bool all_digits = (len > ds);
+    for (size_t i = ds; i < len; i++) if (buf[i] < '0' || buf[i] > '9') { all_digits = false; break; }
+    Sexpr *s = (Sexpr *)aalloc(sizeof(Sexpr));
+    if (all_digits) {
+        s->kind = SX_INT;
+        s->ival = parse_int_str(buf, len);
+    } else if ((buf[0] >= '0' && buf[0] <= '9') ||
+               (len > 1 && (buf[0] == '+' || buf[0] == '-') && buf[1] >= '0' && buf[1] <= '9')) {
+        free(buf);
+        fail("bad token");
+    } else {
+        s->kind = SX_SYM;
+        s->sym = intern_n(buf, len);
+    }
+    free(buf);
+    return s;
+}
+
+typedef struct { Sexpr **items; size_t len, cap; } SxVec;
+static void sxvec_push(SxVec *v, Sexpr *x) {
+    if (v->len == v->cap) { v->cap = v->cap ? v->cap * 2 : 8; v->items = (Sexpr **)xrealloc(v->items, v->cap * sizeof(Sexpr *)); }
+    v->items[v->len++] = x;
+}
+
+static SxVec read_source(const uint8_t *bytes, size_t blen) {
+    size_t n = 0;
+    uint32_t *cps = utf8_decode(bytes, 0, blen, &n);
+    if (!cps) fail("invalid UTF-8 in source");
+    size_t scap = 64, stop = 0;
+    SxVec *stk = (SxVec *)xcalloc(scap, sizeof(SxVec));
+    SxVec top = { NULL, 0, 0 };
+    size_t i = 0;
+    while (i < n) {
+        uint32_t c = cps[i];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f') { i++; }
+        else if (c == ';') { while (i < n && cps[i] != '\n') i++; }
+        else if (c == '(') {
+            if (stop == scap) { scap *= 2; stk = (SxVec *)xrealloc(stk, scap * sizeof(SxVec)); }
+            stk[stop++] = top;
+            top = (SxVec){ NULL, 0, 0 };
+            i++;
+        } else if (c == ')') {
+            if (stop == 0) { free(cps); fail("unbalanced )"); }
+            Sexpr *lst = (Sexpr *)aalloc(sizeof(Sexpr));
+            lst->kind = SX_LIST;
+            lst->len = top.len;
+            lst->items = top.len ? (Sexpr **)aalloc(top.len * sizeof(Sexpr *)) : NULL;
+            if (top.len) memcpy(lst->items, top.items, top.len * sizeof(Sexpr *));
+            free(top.items);
+            top = stk[--stop];
+            sxvec_push(&top, lst);
+            i++;
+        } else if (c == '"') {
+            size_t cap = 32, slen = 0;
+            uint32_t *sc = (uint32_t *)xmalloc(cap * sizeof(uint32_t));
+            i++;
+            for (;;) {
+                if (i >= n) { free(sc); free(cps); fail("unterminated string"); }
+                if (cps[i] == '"') { i++; break; }
+                if (cps[i] == '\\') {
+                    i++;
+                    if (i >= n || (cps[i] != '"' && cps[i] != '\\')) { free(sc); free(cps); fail("bad string escape"); }
+                }
+                if (slen == cap) { cap *= 2; sc = (uint32_t *)xrealloc(sc, cap * sizeof(uint32_t)); }
+                sc[slen++] = cps[i++];
+            }
+            Sexpr *str = (Sexpr *)aalloc(sizeof(Sexpr));
+            str->kind = SX_STR;
+            str->len = slen;
+            str->cps = slen ? (uint32_t *)aalloc(slen * sizeof(uint32_t)) : NULL;
+            if (slen) memcpy(str->cps, sc, slen * sizeof(uint32_t));
+            free(sc);
+            sxvec_push(&top, str);
+        } else if (sym_char(c)) {
+            size_t j = i;
+            while (j < n && sym_char(cps[j])) j++;
+            sxvec_push(&top, parse_token(cps + i, j - i));
+            i = j;
+        } else {
+            free(cps);
+            fail("character U+%04X is not allowed", c);
+        }
+    }
+    free(cps);
+    if (stop != 0) fail("unbalanced (");
+    free(stk);
+    return top;
+}
+
+/* =====================================================================
+ * (b) & (c) Desugaring and Static Check (§2, C-2..C-6, C-10, C-11)
+ * ===================================================================== */
+enum {
+    ENT_NONE = 0, ENT_KEYWORD, ENT_PRIM, ENT_TYPE, ENT_CTOR, ENT_GLOBAL
+};
+
+typedef struct {
+    int kind;
+    uint32_t arity;
+    uint32_t *params;
+    Sexpr *raw_body;
+    Expr *body;
+    bool memo;
+} ProgEntry;
+
+static ProgEntry *g_prog = NULL;
+static uint32_t g_prog_cap = 0;
+
+static ProgEntry *prog_get(uint32_t sym) {
+    if (sym >= g_prog_cap) {
+        uint32_t nc = g_prog_cap ? g_prog_cap : 256;
+        while (nc <= sym) nc *= 2;
+        g_prog = (ProgEntry *)xrealloc(g_prog, nc * sizeof(ProgEntry));
+        memset(g_prog + g_prog_cap, 0, (nc - g_prog_cap) * sizeof(ProgEntry));
+        g_prog_cap = nc;
+    }
+    return &g_prog[sym];
+}
+
+enum {
+    EX_INT = 1, EX_VAR, EX_CON, EX_GLOBAL, EX_PRIM, EX_LAM, EX_CALL, EX_LET, EX_ABORT, EX_MATCH
+};
+
+typedef struct {
+    bool is_default;
+    uint32_t ctor;
+    uint32_t nvars;
+    uint32_t *vars;
+    Expr *body;
+} Clause;
+
+struct Expr {
+    int kind;
+    Val ival;
+    uint32_t sym;
+    uint32_t n;
+    uint32_t *params;
+    Expr **args;
+    Expr *e1, *e2;
+    Clause *clauses;
+};
+
+static Expr *mk_expr(int kind) {
+    Expr *e = (Expr *)aalloc(sizeof(Expr));
+    memset(e, 0, sizeof(Expr));
+    e->kind = kind;
+    return e;
+}
+
+static bool sx_head_is(Sexpr *s, uint32_t sym) {
+    return s->kind == SX_LIST && s->len > 0 && s->items[0]->kind == SX_SYM && s->items[0]->sym == sym;
+}
+
+static uint32_t *check_params(Sexpr *s, uint32_t *out_n) {
+    if (s->kind != SX_LIST) fail("bad parameter list");
+    uint32_t n = (uint32_t)s->len;
+    uint32_t *ps = n ? (uint32_t *)aalloc(n * sizeof(uint32_t)) : NULL;
+    for (uint32_t i = 0; i < n; i++) {
+        if (s->items[i]->kind != SX_SYM) fail("parameter is not a symbol");
+        uint32_t sym = s->items[i]->sym;
+        if (prog_get(sym)->kind != ENT_NONE) fail("%s cannot be a variable", g_syms[sym].name);
+        for (uint32_t j = 0; j < i; j++) if (ps[j] == sym) fail("%s occurs twice", g_syms[sym].name);
+        ps[i] = sym;
+    }
+    *out_n = n;
+    return ps;
+}
+
+static bool in_scope(uint32_t sym, const uint32_t *scope, size_t nscope) {
+    for (size_t i = 0; i < nscope; i++) if (scope[i] == sym) return true;
+    return false;
+}
+
+static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope);
+
+static Expr *check_list_of_exprs(Expr **es, size_t n) {
+    Expr *acc = mk_expr(EX_CON);
+    acc->sym = S_NIL; acc->n = 0;
+    for (size_t i = n; i-- > 0;) {
+        Expr *c = mk_expr(EX_CON);
+        c->sym = S_CONS; c->n = 2;
+        c->args = (Expr **)aalloc(2 * sizeof(Expr *));
+        c->args[0] = es[i];
+        c->args[1] = acc;
+        acc = c;
+    }
+    return acc;
+}
+
+static Expr *mk_if_expr(Expr *cond, Expr *then_e, Expr *else_e) {
+    Expr *m = mk_expr(EX_MATCH);
+    m->e1 = cond;
+    m->n = 2;
+    m->clauses = (Clause *)aalloc(2 * sizeof(Clause));
+    m->clauses[0] = (Clause){ false, S_TRUE, 0, NULL, then_e };
+    m->clauses[1] = (Clause){ false, S_FALSE, 0, NULL, else_e };
+    return m;
+}
+
+static Expr *mk_bool_expr(uint32_t sym) {
+    Expr *c = mk_expr(EX_CON);
+    c->sym = sym; c->n = 0;
+    return c;
+}
+
+static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
+    if (s->kind == SX_INT) {
+        Expr *e = mk_expr(EX_INT);
+        e->ival = s->ival;
+        return e;
+    }
+    if (s->kind == SX_STR) {
+        /* Desugar string iteratively into Cons/Nil of code points (C-12 safe!). */
+        Expr *acc = mk_expr(EX_CON);
+        acc->sym = S_NIL; acc->n = 0;
+        for (size_t i = s->len; i-- > 0;) {
+            Expr *ch = mk_expr(EX_INT);
+            ch->ival = VAL_SMALL((int64_t)s->cps[i]);
+            Expr *c = mk_expr(EX_CON);
+            c->sym = S_CONS; c->n = 2;
+            c->args = (Expr **)aalloc(2 * sizeof(Expr *));
+            c->args[0] = ch;
+            c->args[1] = acc;
+            acc = c;
+        }
+        return acc;
+    }
+    if (s->kind == SX_SYM) {
+        if (!in_scope(s->sym, scope, nscope)) fail("unbound variable %s", g_syms[s->sym].name);
+        Expr *e = mk_expr(EX_VAR);
+        e->sym = s->sym;
+        return e;
+    }
+    /* SX_LIST */
+    if (s->len == 0 || s->items[0]->kind != SX_SYM) fail("not an expression");
+    uint32_t h = s->items[0]->sym;
+    size_t nargs = s->len - 1;
+    Sexpr **args = s->items + 1;
+    ProgEntry *ent = prog_get(h);
+    if (ent->kind == ENT_CTOR || ent->kind == ENT_GLOBAL || ent->kind == ENT_PRIM) {
+        if (nargs != ent->arity) fail("%s needs %u arguments", g_syms[h].name, ent->arity);
+        Expr *e = mk_expr(ent->kind == ENT_CTOR ? EX_CON : (ent->kind == ENT_GLOBAL ? EX_GLOBAL : EX_PRIM));
+        e->sym = h;
+        e->n = (uint32_t)nargs;
+        e->args = nargs ? (Expr **)aalloc(nargs * sizeof(Expr *)) : NULL;
+        for (size_t i = 0; i < nargs; i++) e->args[i] = check_expr(args[i], scope, nscope);
+        return e;
+    }
+    if (ent->kind != ENT_KEYWORD) fail("%s is not a constructor or function", g_syms[h].name);
+
+    /* Core keywords and derived forms (§2, C-6) */
+    if (h == S_IF) {
+        if (nargs != 3) fail("if needs 3 arguments");
+        return mk_if_expr(check_expr(args[0], scope, nscope),
+                          check_expr(args[1], scope, nscope),
+                          check_expr(args[2], scope, nscope));
+    }
+    if (h == S_AND) {
+        if (nargs != 2) fail("and needs 2 arguments");
+        return mk_if_expr(check_expr(args[0], scope, nscope),
+                          check_expr(args[1], scope, nscope),
+                          mk_bool_expr(S_FALSE));
+    }
+    if (h == S_OR) {
+        if (nargs != 2) fail("or needs 2 arguments");
+        return mk_if_expr(check_expr(args[0], scope, nscope),
+                          mk_bool_expr(S_TRUE),
+                          check_expr(args[1], scope, nscope));
+    }
+    if (h == S_LIST) {
+        Expr **es = nargs ? (Expr **)xmalloc(nargs * sizeof(Expr *)) : NULL;
+        for (size_t i = 0; i < nargs; i++) es[i] = check_expr(args[i], scope, nscope);
+        Expr *r = check_list_of_exprs(es, nargs);
+        free(es);
+        return r;
+    }
+    if (h == S_COND) {
+        if (nargs < 1) fail("cond needs clauses");
+        for (size_t i = 0; i < nargs; i++) {
+            if (args[i]->kind != SX_LIST || args[i]->len != 2) fail("bad cond clause");
+            if (sx_head_is(args[i], S_ELSE)) {
+                if (i + 1 != nargs) fail("else must be last");
+            } else if (i + 1 == nargs) {
+                fail("cond must end with else");
+            }
+        }
+        Expr *acc = check_expr(args[nargs - 1]->items[1], scope, nscope);
+        for (size_t i = nargs - 1; i-- > 0;) {
+            acc = mk_if_expr(check_expr(args[i]->items[0], scope, nscope),
+                             check_expr(args[i]->items[1], scope, nscope), acc);
+        }
+        return acc;
+    }
+    if (h == S_LETSTAR) {
+        if (nargs != 2 || args[0]->kind != SX_LIST) fail("bad let*");
+        Sexpr *bs = args[0];
+        size_t nb = bs->len;
+        uint32_t *nsc = (uint32_t *)xmalloc((nscope + nb) * sizeof(uint32_t));
+        if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
+        uint32_t *bvars = nb ? (uint32_t *)xmalloc(nb * sizeof(uint32_t)) : NULL;
+        Expr **bvals = nb ? (Expr **)xmalloc(nb * sizeof(Expr *)) : NULL;
+        for (size_t i = 0; i < nb; i++) {
+            if (bs->items[i]->kind != SX_LIST || bs->items[i]->len != 2 || bs->items[i]->items[0]->kind != SX_SYM)
+                fail("bad let* binding");
+            uint32_t vsym = bs->items[i]->items[0]->sym;
+            if (prog_get(vsym)->kind != ENT_NONE) fail("%s cannot be a variable", g_syms[vsym].name);
+            bvars[i] = vsym;
+            bvals[i] = check_expr(bs->items[i]->items[1], nsc, nscope + i);
+            nsc[nscope + i] = vsym;
+        }
+        Expr *acc = check_expr(args[1], nsc, nscope + nb);
+        for (size_t i = nb; i-- > 0;) {
+            Expr *le = mk_expr(EX_LET);
+            le->sym = bvars[i];
+            le->e1 = bvals[i];
+            le->e2 = acc;
+            acc = le;
+        }
+        free(nsc); free(bvars); free(bvals);
+        return acc;
+    }
+    if (h == S_LAMBDA) {
+        if (nargs != 2) fail("lambda needs 2 arguments");
+        uint32_t np = 0;
+        uint32_t *ps = check_params(args[0], &np);
+        uint32_t *nsc = (uint32_t *)xmalloc((nscope + np) * sizeof(uint32_t));
+        if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
+        if (np) memcpy(nsc + nscope, ps, np * sizeof(uint32_t));
+        Expr *e = mk_expr(EX_LAM);
+        e->n = np; e->params = ps;
+        e->e1 = check_expr(args[1], nsc, nscope + np);
+        free(nsc);
+        return e;
+    }
+    if (h == S_CALL) {
+        if (nargs < 1) fail("call needs a function");
+        Expr *e = mk_expr(EX_CALL);
+        e->n = (uint32_t)nargs;
+        e->args = (Expr **)aalloc(nargs * sizeof(Expr *));
+        for (size_t i = 0; i < nargs; i++) e->args[i] = check_expr(args[i], scope, nscope);
+        return e;
+    }
+    if (h == S_LET) {
+        if (nargs != 3 || args[0]->kind != SX_SYM) fail("bad let");
+        uint32_t vsym = args[0]->sym;
+        if (prog_get(vsym)->kind != ENT_NONE) fail("%s cannot be a variable", g_syms[vsym].name);
+        Expr *e = mk_expr(EX_LET);
+        e->sym = vsym;
+        e->e1 = check_expr(args[1], scope, nscope);
+        uint32_t *nsc = (uint32_t *)xmalloc((nscope + 1) * sizeof(uint32_t));
+        if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
+        nsc[nscope] = vsym;
+        e->e2 = check_expr(args[2], nsc, nscope + 1);
+        free(nsc);
+        return e;
+    }
+    if (h == S_ABORT) {
+        if (nargs != 2) fail("abort needs 2 arguments");
+        Expr *e = mk_expr(EX_ABORT);
+        e->n = 2;
+        e->args = (Expr **)aalloc(2 * sizeof(Expr *));
+        e->args[0] = check_expr(args[0], scope, nscope);
+        e->args[1] = check_expr(args[1], scope, nscope);
+        return e;
+    }
+    if (h == S_MATCH) {
+        if (nargs < 1) fail("match needs an expression");
+        Expr *e = mk_expr(EX_MATCH);
+        e->e1 = check_expr(args[0], scope, nscope);
+        e->n = (uint32_t)(nargs - 1);
+        e->clauses = e->n ? (Clause *)aalloc(e->n * sizeof(Clause)) : NULL;
+        for (uint32_t i = 0; i < e->n; i++) {
+            Sexpr *cl = args[i + 1];
+            if (cl->kind != SX_LIST || cl->len != 2) fail("bad match clause");
+            Sexpr *pat = cl->items[0];
+            if (pat->kind == SX_SYM && pat->sym == S_UNDER) {
+                e->clauses[i] = (Clause){ true, 0, 0, NULL, check_expr(cl->items[1], scope, nscope) };
+            } else if (pat->kind == SX_LIST && pat->len >= 1 && pat->items[0]->kind == SX_SYM) {
+                uint32_t csym = pat->items[0]->sym;
+                ProgEntry *ce = prog_get(csym);
+                if (ce->kind != ENT_CTOR) fail("bad pattern constructor");
+                Sexpr tmp = { SX_LIST, 0, 0, NULL, pat->len - 1, pat->items + 1 };
+                uint32_t nv = 0;
+                uint32_t *vs = check_params(&tmp, &nv);
+                if (nv != ce->arity) fail("bad pattern arity");
+                uint32_t *nsc = (uint32_t *)xmalloc((nscope + nv) * sizeof(uint32_t));
+                if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
+                if (nv) memcpy(nsc + nscope, vs, nv * sizeof(uint32_t));
+                e->clauses[i] = (Clause){ false, csym, nv, vs, check_expr(cl->items[1], nsc, nscope + nv) };
+                free(nsc);
+            } else {
+                fail("bad pattern");
+            }
+        }
+        return e;
+    }
+    fail("%s is not allowed here", g_syms[h].name);
+    return NULL;
+}
+
+static void declare_name(uint32_t sym, ProgEntry info) {
+    ProgEntry *e = prog_get(sym);
+    if (e->kind != ENT_NONE) fail("%s is declared twice", g_syms[sym].name);
+    *e = info;
+}
+
+static void declare_decl(Sexpr *d) {
+    if (sx_head_is(d, S_DATA) && d->len >= 3) {
+        if (d->items[1]->kind != SX_SYM) fail("bad data name");
+        declare_name(d->items[1]->sym, (ProgEntry){ ENT_TYPE, 0, NULL, NULL, NULL, false });
+        for (size_t i = 2; i < d->len; i++) {
+            Sexpr *c = d->items[i];
+            if (c->kind != SX_LIST || c->len < 1) fail("bad constructor");
+            for (size_t j = 0; j < c->len; j++) if (c->items[j]->kind != SX_SYM) fail("bad constructor field");
+            for (size_t j = 1; j < c->len; j++)
+                for (size_t k = j + 1; k < c->len; k++)
+                    if (c->items[j]->sym == c->items[k]->sym) fail("duplicate constructor field");
+            declare_name(c->items[0]->sym, (ProgEntry){ ENT_CTOR, (uint32_t)(c->len - 1), NULL, NULL, NULL, false });
+        }
+    } else if ((sx_head_is(d, S_DEFINE) || sx_head_is(d, S_DEF_MEMO)) && d->len == 3 &&
+               d->items[1]->kind == SX_LIST && d->items[1]->len >= 1 && d->items[1]->items[0]->kind == SX_SYM) {
+        uint32_t gsym = d->items[1]->items[0]->sym;
+        Sexpr *hdr = d->items[1];
+        Sexpr *plist = (Sexpr *)aalloc(sizeof(Sexpr));
+        *plist = (Sexpr){ SX_LIST, 0, 0, NULL, hdr->len - 1, hdr->items + 1 };
+        declare_name(gsym, (ProgEntry){ ENT_GLOBAL, (uint32_t)(hdr->len - 1), (uint32_t *)plist, d->items[2], NULL,
+                                        sx_head_is(d, S_DEF_MEMO) });
+    } else {
+        fail("bad declaration");
+    }
+}
+
+static void init_builtins(void) {
+    S_FALSE = intern("False"); S_TRUE = intern("True");
+    S_NIL = intern("Nil"); S_CONS = intern("Cons");
+    S_TYPEERR = intern("TypeError"); S_MATCHFAIL = intern("MatchFailure"); S_OOF = intern("OutOfFuel");
+    S_DATA = intern("data"); S_DEFINE = intern("define"); S_DEF_MEMO = intern("define-memo");
+    S_LAMBDA = intern("lambda"); S_CALL = intern("call"); S_LET = intern("let");
+    S_MATCH = intern("match"); S_ABORT = intern("abort"); S_IF = intern("if");
+    S_LETSTAR = intern("let*"); S_AND = intern("and"); S_OR = intern("or");
+    S_COND = intern("cond"); S_ELSE = intern("else"); S_LIST = intern("list"); S_UNDER = intern("_");
+    S_ADD = intern("+"); S_SUB = intern("-"); S_MUL = intern("*"); S_DIV = intern("div"); S_MOD = intern("mod");
+    S_LT = intern("<"); S_EQ = intern("="); S_EQUAL = intern("equal"); S_INTP = intern("int?");
+    S_JNULL = intern("JNull"); S_JTRUE = intern("JTrue"); S_JFALSE = intern("JFalse");
+    S_JINT = intern("JInt"); S_JSTR = intern("JStr"); S_JARR = intern("JArr");
+    S_JOBJ = intern("JObj"); S_JBAD = intern("JBad"); S_JFIELD = intern("JField");
+
+    hc_init();
+    g_val_false = mk_perm_con(S_FALSE);
+    g_val_true  = mk_perm_con(S_TRUE);
+    g_val_nil   = mk_perm_con(S_NIL);
+    g_val_typeerr = mk_perm_con(S_TYPEERR);
+    g_val_matchfail = mk_perm_con(S_MATCHFAIL);
+    g_val_oof = mk_perm_con(S_OOF);
+    hc_reseed_builtins();
+
+    uint32_t kws[] = { S_DATA, S_DEFINE, S_DEF_MEMO, S_LAMBDA, S_CALL, S_LET, S_MATCH, S_ABORT,
+                       S_IF, S_LETSTAR, S_AND, S_OR, S_COND, S_ELSE, S_LIST, S_UNDER };
+    for (size_t i = 0; i < sizeof(kws) / sizeof(kws[0]); i++)
+        prog_get(kws[i])->kind = ENT_KEYWORD;
+
+    struct { uint32_t s; uint32_t a; } prims[] = {
+        { S_ADD, 2 }, { S_SUB, 2 }, { S_MUL, 2 }, { S_DIV, 2 }, { S_MOD, 2 },
+        { S_LT, 2 }, { S_EQ, 2 }, { S_EQUAL, 2 }, { S_INTP, 1 }
+    };
+    for (size_t i = 0; i < sizeof(prims) / sizeof(prims[0]); i++) {
+        ProgEntry *e = prog_get(prims[i].s);
+        e->kind = ENT_PRIM; e->arity = prims[i].a;
+    }
+
+    const char *builtin_src =
+        "(data Bool (False) (True)) (data List (Nil) (Cons head tail)) "
+        "(data Fault (TypeError) (MatchFailure) (OutOfFuel))";
+    SxVec ds = read_source((const uint8_t *)builtin_src, strlen(builtin_src));
+    for (size_t i = 0; i < ds.len; i++) declare_decl(ds.items[i]);
+    free(ds.items);
+}
+
+static void kc_load_program(char **files, int nfiles) {
+    init_builtins();
+    for (int f = 0; f < nfiles; f++) {
+        size_t len = 0;
+        uint8_t *bytes = read_octets(files[f], &len);
+        SxVec ds = read_source(bytes, len);
+        free(bytes);
+        for (size_t i = 0; i < ds.len; i++) declare_decl(ds.items[i]);
+        free(ds.items);
+    }
+    for (uint32_t sym = 0; sym < g_nsyms; sym++) {
+        ProgEntry *e = prog_get(sym);
+        if (e->kind == ENT_GLOBAL) {
+            Sexpr *plist = (Sexpr *)e->params;
+            uint32_t np = 0;
+            e->params = check_params(plist, &np);
+            e->arity = np;
+            e->body = check_expr(e->raw_body, e->params, np);
+        }
+    }
+}
+
+static Val eval_const_expr(Expr *e) {
+    if (e->kind == EX_INT) return e->ival;
+    if (e->kind == EX_CON) {
+        Val *fs = e->n ? (Val *)xmalloc(e->n * sizeof(Val)) : NULL;
+        for (uint32_t i = 0; i < e->n; i++) fs[i] = eval_const_expr(e->args[i]);
+        Val r = mk_con(e->sym, e->n, fs);
+        free(fs);
+        return r;
+    }
+    fail("an argument must be a constant value");
+    return 0;
+}
+
+static Val *kc_parse_values(const uint8_t *bytes, size_t blen, size_t *out_n) {
+    SxVec forms = read_source(bytes, blen);
+    Val *vals = forms.len ? (Val *)xmalloc(forms.len * sizeof(Val)) : NULL;
+    for (size_t i = 0; i < forms.len; i++) {
+        Expr *e = check_expr(forms.items[i], NULL, 0);
+        vals[i] = eval_const_expr(e);
+    }
+    *out_n = forms.len;
+    free(forms.items);
+    return vals;
+}
+
+/* =====================================================================
+ * (e) Primitives (§3, C-7, C-8)
+ * ===================================================================== */
+typedef struct { bool is_abort; Val v1, v2; } Result;
+
+static Result apply_prim(uint32_t sym, uint32_t n, const Val *vals) {
+    if (sym == S_INTP) return (Result){ false, kc_bool(val_is_int(vals[0])), 0 };
+    if (sym == S_EQUAL) {
+        if (val_has_closure(vals[0]) || val_has_closure(vals[1]))
+            return (Result){ true, g_val_typeerr, kc_list(vals, 2) };
+        return (Result){ false, kc_bool(kc_equal(vals[0], vals[1])), 0 };
+    }
+    if (!val_is_int(vals[0]) || !val_is_int(vals[1]))
+        return (Result){ true, g_val_typeerr, kc_list(vals, n) };
+    if (sym == S_ADD) return (Result){ false, int_add_sub(vals[0], vals[1], 0), 0 };
+    if (sym == S_SUB) return (Result){ false, int_add_sub(vals[0], vals[1], 1), 0 };
+    if (sym == S_MUL) return (Result){ false, int_mul(vals[0], vals[1]), 0 };
+    if (sym == S_LT)  return (Result){ false, kc_bool(int_cmp(vals[0], vals[1]) < 0), 0 };
+    if (sym == S_EQ)  return (Result){ false, kc_bool(int_cmp(vals[0], vals[1]) == 0), 0 };
+    if (sym == S_DIV || sym == S_MOD) {
+        if (vals[1] == VAL_SMALL(0)) return (Result){ true, g_val_typeerr, kc_list(vals, 2) };
+        return (Result){ false, int_divmod(vals[0], vals[1], sym == S_MOD), 0 };
+    }
+    return (Result){ true, g_val_typeerr, kc_list(vals, n) };
+}
+
+/* =====================================================================
+ * (d) Explicit-stack CEK machine (§4, §7, C-9, C-12)
+ * ===================================================================== */
+enum { FR_ARGS = 1, FR_LET = 2, FR_MATCH = 3, FR_MEMO = 4 };
+enum { MODE_EVAL = 1, MODE_NEXT = 2, MODE_RETURN = 3 };
+
+typedef struct {
+    int kind;
+    Expr *node;
+    Env *env;
+    uint32_t idx;
+    Val *vals;
+    uint32_t gsym;
+    uint64_t mhash;
+} Frame;
+
+static inline Env *env_push(Env *next, uint32_t sym, Val val) {
+    Env *e = (Env *)valloc(sizeof(Env));
+    e->sym = sym; e->val = val; e->next = next;
+    return e;
+}
+
+static inline Env *env_bind(Env *base, uint32_t n, const uint32_t *syms, const Val *vals) {
+    Env *e = base;
+    for (uint32_t i = 0; i < n; i++) e = env_push(e, syms[i], vals[i]);
+    return e;
+}
+
+static inline Val env_lookup(Env *e, uint32_t sym) {
+    while (e) { if (e->sym == sym) return e->val; e = e->next; }
+    return VAL_SMALL(0); /* unreachable after static check */
+}
+
+static Result machine(Expr *ctl, Env *env, int64_t fuel) {
+    int mode = MODE_EVAL;
+    Val val = 0;
+    size_t cap = 256, sp = 0;
+    Frame *stk = (Frame *)xmalloc(cap * sizeof(Frame));
+
+    #define PUSH_FRAME(f) do { \
+        if (sp == cap) { cap *= 2; stk = (Frame *)xrealloc(stk, cap * sizeof(Frame)); } \
+        stk[sp++] = (f); \
+    } while (0)
+
+    for (;;) {
+        if (mode == MODE_EVAL) {
+            switch (ctl->kind) {
+            case EX_INT:
+                val = ctl->ival; mode = MODE_RETURN; break;
+            case EX_VAR:
+                val = env_lookup(env, ctl->sym); mode = MODE_RETURN; break;
+            case EX_LAM: {
+                ClosureObj *cl = (ClosureObj *)valloc(sizeof(ClosureObj));
+                cl->hdr.kind = OBJ_CLOSURE;
+                cl->hdr.tag = ctl->n;
+                cl->hdr.len = 0;
+                cl->hdr.pad = 0;
+                cl->hdr.info = INFO_CLOSURE_BIT | 7ULL;
+                cl->params = ctl->params;
+                cl->body = ctl->e1;
+                cl->env = env;
+                val = VAL_OBJ(cl);
+                mode = MODE_RETURN;
+                break;
+            }
+            case EX_LET:
+                PUSH_FRAME(((Frame){ FR_LET, ctl, env, 0, NULL, 0, 0 }));
+                ctl = ctl->e1;
+                break;
+            case EX_MATCH:
+                PUSH_FRAME(((Frame){ FR_MATCH, ctl, env, 0, NULL, 0, 0 }));
+                ctl = ctl->e1;
+                break;
+            default: {
+                Val *buf = ctl->n ? (Val *)xmalloc(ctl->n * sizeof(Val)) : NULL;
+                PUSH_FRAME(((Frame){ FR_ARGS, ctl, env, 0, buf, 0, 0 }));
+                mode = MODE_NEXT;
+                break;
+            }
+            }
+        } else if (mode == MODE_NEXT) {
+            Frame *fr = &stk[sp - 1];
+            Expr *node = fr->node;
+            if (fr->idx < node->n) {
+                ctl = node->args[fr->idx];
+                env = fr->env;
+                mode = MODE_EVAL;
+            } else {
+                Val *vals = fr->vals;
+                uint32_t n = node->n;
+                sp--;
+                switch (node->kind) {
+                case EX_CON:
+                    val = mk_con(node->sym, n, vals);
+                    free(vals);
+                    mode = MODE_RETURN;
+                    break;
+                case EX_PRIM: {
+                    Result r = apply_prim(node->sym, n, vals);
+                    free(vals);
+                    if (r.is_abort) {
+                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
+                        free(stk);
+                        return r;
+                    }
+                    val = r.v1; mode = MODE_RETURN;
+                    break;
+                }
+                case EX_ABORT: {
+                    Result r = { true, vals[0], vals[1] };
+                    free(vals);
+                    for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
+                    free(stk);
+                    return r;
+                }
+                case EX_GLOBAL: {
+                    ProgEntry *def = prog_get(node->sym);
+                    if (fuel <= 0) {
+                        free(vals);
+                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
+                        free(stk);
+                        return (Result){ true, g_val_oof, VAL_SMALL(0) };
+                    }
+                    fuel--;
+                    uint64_t mh = 0;
+                    if (def->memo) {
+                        if (memo_find(node->sym, n, vals, &mh, &val)) {
+                            free(vals);
+                            mode = MODE_RETURN;
+                            break;
+                        }
+                        if (mh != 0) {
+                            PUSH_FRAME(((Frame){ FR_MEMO, NULL, NULL, n, vals, node->sym, mh }));
+                            env = env_bind(NULL, n, def->params, vals);
+                            ctl = def->body;
+                            mode = MODE_EVAL;
+                            break;
+                        }
+                    }
+                    env = env_bind(NULL, n, def->params, vals);
+                    free(vals);
+                    ctl = def->body;
+                    mode = MODE_EVAL;
+                    break;
+                }
+                case EX_CALL: {
+                    Val fv = vals[0];
+                    uint32_t nxs = n - 1;
+                    if (!val_is_closure(fv) || VAL_TO_OBJ(fv)->tag != nxs) {
+                        free(vals);
+                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
+                        free(stk);
+                        return (Result){ true, g_val_typeerr, fv };
+                    }
+                    if (fuel <= 0) {
+                        free(vals);
+                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
+                        free(stk);
+                        return (Result){ true, g_val_oof, VAL_SMALL(0) };
+                    }
+                    fuel--;
+                    ClosureObj *cl = (ClosureObj *)VAL_TO_OBJ(fv);
+                    env = env_bind(cl->env, nxs, cl->params, vals + 1);
+                    free(vals);
+                    ctl = cl->body;
+                    mode = MODE_EVAL;
+                    break;
+                }
+                }
+            }
+        } else { /* MODE_RETURN */
+            if (sp == 0) { free(stk); return (Result){ false, val, 0 }; }
+            Frame *fr = &stk[sp - 1];
+            if (fr->kind == FR_ARGS) {
+                fr->vals[fr->idx++] = val;
+                mode = MODE_NEXT;
+            } else if (fr->kind == FR_LET) {
+                Expr *node = fr->node;
+                Env *fenv = fr->env;
+                sp--;
+                env = env_push(fenv, node->sym, val);
+                ctl = node->e2;
+                mode = MODE_EVAL;
+            } else if (fr->kind == FR_MEMO) {
+                memo_store(fr->gsym, fr->idx, fr->vals, fr->mhash, val);
+                free(fr->vals);
+                sp--;
+            } else { /* FR_MATCH */
+                Expr *node = fr->node;
+                Env *fenv = fr->env;
+                sp--;
+                Clause *hit = NULL;
+                bool is_c = val_is_con(val);
+                uint32_t ctag = is_c ? VAL_TO_OBJ(val)->tag : 0;
+                for (uint32_t i = 0; i < node->n; i++) {
+                    if (node->clauses[i].is_default || (is_c && node->clauses[i].ctor == ctag)) {
+                        hit = &node->clauses[i];
+                        break;
+                    }
+                }
+                if (!hit) {
+                    for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
+                    free(stk);
+                    return (Result){ true, g_val_matchfail, val };
+                }
+                if (hit->is_default) {
+                    env = fenv; ctl = hit->body; mode = MODE_EVAL;
+                } else {
+                    ConObj *co = (ConObj *)VAL_TO_OBJ(val);
+                    env = env_bind(fenv, hit->nvars, hit->vars, co->fields);
+                    ctl = hit->body; mode = MODE_EVAL;
+                }
+            }
+        }
+    }
+    #undef PUSH_FRAME
+}
+
+static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
+    uint32_t sym = intern(fn_name);
+    ProgEntry *def = prog_get(sym);
+    if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call %s/%zu", fn_name, nargs);
+    memo_clear();
+    if (fuel <= 0) return (Result){ true, g_val_oof, VAL_SMALL(0) };
+    Env *env = env_bind(NULL, (uint32_t)nargs, def->params, args);
+    return machine(def->body, env, fuel - 1);
+}
+
+/* =====================================================================
+ * (f) Canonical printer (§11, C-12 explicit worklist)
+ * ===================================================================== */
+typedef struct { int is_str; const char *s; Val v; } PrintItem;
+
+static void kc_print_value(Val v, FILE *out) {
+    size_t cap = 128, top = 0;
+    PrintItem *stk = (PrintItem *)xmalloc(cap * sizeof(PrintItem));
+    stk[top++] = (PrintItem){ 0, NULL, v };
+    while (top > 0) {
+        PrintItem it = stk[--top];
+        if (it.is_str) { fputs(it.s, out); continue; }
+        Val x = it.v;
+        if (val_is_int(x)) {
+            print_int(x, out);
+        } else if (val_is_closure(x)) {
+            fprintf(out, "#<closure %u>", VAL_TO_OBJ(x)->tag);
+        } else {
+            ConObj *c = (ConObj *)VAL_TO_OBJ(x);
+            fprintf(out, "(%s", g_syms[c->hdr.tag].name);
+            size_t need = 1 + (size_t)c->hdr.len * 2;
+            if (top + need > cap) { while (top + need > cap) cap *= 2; stk = (PrintItem *)xrealloc(stk, cap * sizeof(PrintItem)); }
+            stk[top++] = (PrintItem){ 1, ")", 0 };
+            for (uint32_t i = c->hdr.len; i-- > 0;) {
+                stk[top++] = (PrintItem){ 0, NULL, c->fields[i] };
+                stk[top++] = (PrintItem){ 1, " ", 0 };
+            }
+        }
+    }
+    free(stk);
+}
+
+static void kc_print_result(Result r, FILE *out) {
+    if (!r.is_abort) {
+        fputs("(value ", out); kc_print_value(r.v1, out); fputs(")\n", out);
+    } else {
+        fputs("(abort ", out); kc_print_value(r.v1, out); fputc(' ', out); kc_print_value(r.v2, out); fputs(")\n", out);
+    }
+}
+
+/* =====================================================================
+ * (i) JSON step (C-14, assumption A-JSON)
+ * ===================================================================== */
+typedef struct {
+    const uint32_t *s;
+    size_t i, n;
+    jmp_buf bad;
+} JParser;
+
+static void j_bad(JParser *p) { longjmp(p->bad, 1); }
+static inline int32_t j_peek(JParser *p) { return p->i < p->n ? (int32_t)p->s[p->i] : -1; }
+static inline uint32_t j_next(JParser *p) { if (p->i >= p->n) j_bad(p); return p->s[p->i++]; }
+static inline void j_expect(JParser *p, uint32_t c) { if (j_next(p) != c) j_bad(p); }
+static void j_ws(JParser *p) {
+    while (p->i < p->n) {
+        uint32_t c = p->s[p->i];
+        if (c == 32 || c == 9 || c == 10 || c == 13) p->i++; else break;
+    }
+}
+static uint32_t j_hex4(JParser *p) {
+    uint32_t v = 0;
+    for (int k = 0; k < 4; k++) {
+        uint32_t c = j_next(p);
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else j_bad(p);
+        v = (v << 4) | d;
+    }
+    return v;
+}
+static uint32_t j_escape_u(JParser *p) {
+    uint32_t hi = j_hex4(p);
+    if (hi >= 0xDC00 && hi <= 0xDFFF) j_bad(p);
+    if (hi < 0xD800 || hi > 0xDBFF) return hi;
+    j_expect(p, '\\'); j_expect(p, 'u');
+    uint32_t lo = j_hex4(p);
+    if (lo < 0xDC00 || lo > 0xDFFF) j_bad(p);
+    return 0x10000U + ((hi - 0xD800U) << 10) + (lo - 0xDC00U);
+}
+static Val j_str(JParser *p) {
+    j_expect(p, '"');
+    size_t cap = 32, len = 0;
+    Val *out = (Val *)xmalloc(cap * sizeof(Val));
+    for (;;) {
+        uint32_t c = j_next(p);
+        if (c == '"') break;
+        if (c < 32) { free(out); j_bad(p); }
+        if (c == '\\') {
+            uint32_t e = j_next(p);
+            switch (e) {
+            case '"':  c = '"'; break;
+            case '\\': c = '\\'; break;
+            case '/':  c = '/'; break;
+            case 'b':  c = 8; break;
+            case 'f':  c = 12; break;
+            case 'n':  c = 10; break;
+            case 'r':  c = 13; break;
+            case 't':  c = 9; break;
+            case 'u':  c = j_escape_u(p); break;
+            default:   free(out); j_bad(p);
+            }
+        }
+        if (len == cap) { cap *= 2; out = (Val *)xrealloc(out, cap * sizeof(Val)); }
+        out[len++] = VAL_SMALL((int64_t)c);
+    }
+    Val r = kc_list(out, len);
+    free(out);
+    return r;
+}
+static Val j_num(JParser *p) {
+    size_t start = p->i;
+    if (j_peek(p) == '-') p->i++;
+    if (j_peek(p) == '0') { p->i++; }
+    else if (j_peek(p) >= '1' && j_peek(p) <= '9') {
+        while (j_peek(p) >= '0' && j_peek(p) <= '9') p->i++;
+    } else j_bad(p);
+    size_t len = p->i - start;
+    char *buf = (char *)xmalloc(len + 1);
+    for (size_t k = 0; k < len; k++) buf[k] = (char)p->s[start + k];
+    buf[len] = '\0';
+    Val iv = parse_int_str(buf, len);
+    free(buf);
+    return mk_con(S_JINT, 1, &iv);
+}
+static Val j_value(JParser *p, int depth);
+static Val j_arr(JParser *p, int depth) {
+    p->i++; j_ws(p);
+    size_t cap = 16, len = 0;
+    Val *items = (Val *)xmalloc(cap * sizeof(Val));
+    if (j_peek(p) != ']') {
+        for (;;) {
+            Val v = j_value(p, depth + 1);
+            if (len == cap) { cap *= 2; items = (Val *)xrealloc(items, cap * sizeof(Val)); }
+            items[len++] = v;
+            if (j_peek(p) == ',') p->i++; else break;
+        }
+    }
+    if (j_peek(p) != ']') { free(items); j_bad(p); }
+    p->i++;
+    Val lst = kc_list(items, len);
+    free(items);
+    return mk_con(S_JARR, 1, &lst);
+}
+static Val j_obj(JParser *p, int depth) {
+    p->i++; j_ws(p);
+    size_t cap = 16, len = 0;
+    Val *fields = (Val *)xmalloc(cap * sizeof(Val));
+    if (j_peek(p) != '}') {
+        for (;;) {
+            j_ws(p);
+            if (j_peek(p) != '"') { free(fields); j_bad(p); }
+            Val k = j_str(p);
+            j_ws(p);
+            if (j_peek(p) != ':') { free(fields); j_bad(p); }
+            p->i++;
+            Val v = j_value(p, depth + 1);
+            Val kv[2] = { k, v };
+            Val fld = mk_con(S_JFIELD, 2, kv);
+            if (len == cap) { cap *= 2; fields = (Val *)xrealloc(fields, cap * sizeof(Val)); }
+            fields[len++] = fld;
+            if (j_peek(p) == ',') p->i++; else break;
+        }
+    }
+    if (j_peek(p) != '}') { free(fields); j_bad(p); }
+    p->i++;
+    Val lst = kc_list(fields, len);
+    free(fields);
+    return mk_con(S_JOBJ, 1, &lst);
+}
+static Val j_word(JParser *p, const char *w, uint32_t sym) {
+    for (size_t k = 0; w[k]; k++) j_expect(p, (uint8_t)w[k]);
+    return mk_con(sym, 0, NULL);
+}
+static Val j_value(JParser *p, int depth) {
+    if (depth > 512) j_bad(p);
+    j_ws(p);
+    int32_t c = j_peek(p);
+    Val v;
+    if (c == '{') v = j_obj(p, depth);
+    else if (c == '[') v = j_arr(p, depth);
+    else if (c == '"') { Val s = j_str(p); v = mk_con(S_JSTR, 1, &s); }
+    else if (c == 't') v = j_word(p, "true", S_JTRUE);
+    else if (c == 'f') v = j_word(p, "false", S_JFALSE);
+    else if (c == 'n') v = j_word(p, "null", S_JNULL);
+    else if (c == '-' || (c >= '0' && c <= '9')) v = j_num(p);
+    else j_bad(p);
+    j_ws(p);
+    return v;
+}
+static Val json_line(const uint8_t *buf, size_t start, size_t end) {
+    size_t n = 0;
+    uint32_t *cps = utf8_decode(buf, start, end, &n);
+    if (!cps) return mk_con(S_JBAD, 0, NULL);
+    JParser p;
+    p.s = cps; p.i = 0; p.n = n;
+    Val v;
+    if (setjmp(p.bad) != 0) {
+        v = mk_con(S_JBAD, 0, NULL);
+    } else {
+        v = j_value(&p, 0);
+        if (p.i < p.n) v = mk_con(S_JBAD, 0, NULL);
+    }
+    free(cps);
+    return v;
+}
+static Val kc_json_lines(const uint8_t *octets, size_t len) {
+    size_t cap = 64, nlines = 0, start = 0;
+    Val *lines = (Val *)xmalloc(cap * sizeof(Val));
+    while (start < len) {
+        size_t end = start;
+        while (end < len && octets[end] != 10) end++;
+        if (nlines == cap) { cap *= 2; lines = (Val *)xrealloc(lines, cap * sizeof(Val)); }
+        lines[nlines++] = json_line(octets, start, end);
+        start = end + 1;
+    }
+    Val r = kc_list(lines, nlines);
+    free(lines);
+    return r;
+}
+
+/* =====================================================================
+ * Standalone export checker (--check-export FILE.ndjson)
+ *   Runs kernel/export.kc (read-header, chunked read-lines, read-items)
+ *   and kernel/decl.kc (empty-env, check-declaration) completely outside SBCL.
+ * ===================================================================== */
+static double now_sec(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static void print_utf8_cp(uint32_t cp, FILE *out) {
+    if (cp < 0x80) {
+        fputc((int)cp, out);
+    } else if (cp < 0x800) {
+        fputc((int)(0xC0 | (cp >> 6)), out);
+        fputc((int)(0x80 | (cp & 0x3F)), out);
+    } else if (cp < 0x10000) {
+        fputc((int)(0xE0 | (cp >> 12)), out);
+        fputc((int)(0x80 | ((cp >> 6) & 0x3F)), out);
+        fputc((int)(0x80 | (cp & 0x3F)), out);
+    } else {
+        fputc((int)(0xF0 | (cp >> 18)), out);
+        fputc((int)(0x80 | ((cp >> 12) & 0x3F)), out);
+        fputc((int)(0x80 | ((cp >> 6) & 0x3F)), out);
+        fputc((int)(0x80 | (cp & 0x3F)), out);
+    }
+}
+
+static void print_kc_name(Val v, FILE *out) {
+    uint32_t S_ANON = intern("Anon"), S_STR = intern("Str"), S_NUM = intern("Num");
+    if (!val_is_con(v)) { fputc('?', out); return; }
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    if (c->hdr.tag == S_ANON) { fputs("[anonymous]", out); return; }
+    if (c->hdr.tag == S_STR && c->hdr.len == 2) {
+        Val p = c->fields[0], cs = c->fields[1];
+        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
+            print_kc_name(p, out);
+            fputc('.', out);
+        }
+        while (val_is_con(cs) && VAL_TO_OBJ(cs)->tag == S_CONS) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(cs);
+            if (VAL_IS_SMALL(cell->fields[0])) print_utf8_cp((uint32_t)VAL_TO_SMALL(cell->fields[0]), out);
+            cs = cell->fields[1];
+        }
+        return;
+    }
+    if (c->hdr.tag == S_NUM && c->hdr.len == 2) {
+        Val p = c->fields[0], k = c->fields[1];
+        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
+            print_kc_name(p, out);
+            fputc('.', out);
+        }
+        print_int(k, out);
+        return;
+    }
+    fputc('?', out);
+}
+
+static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv) {
+    double t_start = now_sec();
+    size_t flen = 0;
+    uint8_t *octets = read_octets(path, &flen);
+
+    uint32_t S_ITEMS = intern("Items"), S_CHECK = intern("Check"), S_PENDING = intern("Pending");
+    uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
+    uint32_t S_UNSUP = intern("Unsupported");
+
+    /* Line 1 -> read-header */
+    if (flen == 0) {
+        free(octets);
+        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
+        printf("RESULT REJECTED [malformed] (empty file)\n");
+        return 1;
+    }
+    size_t pos = 0;
+    while (pos < flen && octets[pos] != 10) pos++;
+    Val line1 = json_line(octets, 0, pos);
+    pos = (pos < flen) ? pos + 1 : flen;
+
+    Result rh = kc_run("read-header", &line1, 1, fuel);
+    if (rh.is_abort) {
+        free(octets);
+        uint32_t tag = val_is_con(rh.v1) ? VAL_TO_OBJ(rh.v1)->tag : 0;
+        if (tag == S_UNSUP) {
+            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tUNSUPPORTED\nCOUNT\t1\n"); return 2; }
+            printf("RESULT UNKNOWN [unsupported] (header version)\n");
+            return 2;
+        }
+        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
+        printf("RESULT REJECTED [malformed] (header)\n");
+        return 1;
+    }
+    Val st = rh.v1;
+
+    /* Chunked read-lines (20,000 lines per chunk, ADR-038) */
+    int64_t line_no = 2;
+    while (pos < flen) {
+        size_t chunk_start = pos;
+        size_t nlines = 0;
+        while (pos < flen && nlines < READ_CHUNK) {
+            while (pos < flen && octets[pos] != 10) pos++;
+            if (pos < flen) pos++;
+            nlines++;
+        }
+        Val lines = kc_json_lines(octets + chunk_start, pos - chunk_start);
+        Val rl_args[3] = { lines, VAL_SMALL(line_no), st };
+        Result rl = kc_run("read-lines", rl_args, 3, fuel);
+        if (rl.is_abort) {
+            free(octets);
+            uint32_t tag = val_is_con(rl.v1) ? VAL_TO_OBJ(rl.v1)->tag : 0;
+            if (tag == S_REJECT || tag == S_MALFORMED) {
+                if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\nCOUNT\t1\n"); return 1; }
+                printf("RESULT REJECTED [malformed] (line %" PRId64 ")\n", line_no);
+                return 1;
+            }
+            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\nCOUNT\t1\n"); return 2; }
+            printf("RESULT UNKNOWN [resource/internal] (read-lines)\n");
+            return 2;
+        }
+        st = rl.v1;
+        line_no += (int64_t)nlines;
+        if (g_vbytes > g_gc_threshold) gc_collect(&st, 1);
+    }
+    free(octets);
+
+    Result ri = kc_run("read-items", &st, 1, fuel);
+    if (ri.is_abort || !val_is_con(ri.v1) || VAL_TO_OBJ(ri.v1)->tag != S_ITEMS) {
+        if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\nCOUNT\t1\n"); return 3; }
+        printf("RESULT UNKNOWN [internal] (read-items)\n");
+        return 3;
+    }
+    Val items = ((ConObj *)VAL_TO_OBJ(ri.v1))->fields[0];
+    double t_read = now_sec() - t_start;
+    if (progress) {
+        fprintf(stderr, "[kc-c] read done in %.2fs (live %.1f MB)\n", t_read, (double)g_vbytes / (1024.0 * 1024.0));
+        fflush(stderr);
+    }
+
+    Result re = kc_run("empty-env", NULL, 0, fuel);
+    if (re.is_abort) { printf("RESULT UNKNOWN [internal] (empty-env)\n"); return 3; }
+    Val env = re.v1;
+    Val roots[2] = { env, items };
+    gc_collect(roots, 2);
+    env = roots[0]; items = roots[1];
+
+    double t_check_start = now_sec();
+    uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
+
+    while (val_is_con(items) && VAL_TO_OBJ(items)->tag == S_CONS) {
+        ConObj *cell = (ConObj *)VAL_TO_OBJ(items);
+        Val item = cell->fields[0];
+        items = cell->fields[1];
+        n_total++;
+
+        if (!val_is_con(item)) {
+            n_unk++;
+            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\n");
+            continue;
+        }
+        ConObj *it = (ConObj *)VAL_TO_OBJ(item);
+        if (it->hdr.tag == S_PENDING) {
+            n_unk++;
+            if (emit_tsv) {
+                Val pnames = it->fields[0];
+                fputs("VERDICT\t", stdout);
+                if (val_is_con(pnames) && VAL_TO_OBJ(pnames)->tag == S_CONS)
+                    print_kc_name(((ConObj *)VAL_TO_OBJ(pnames))->fields[0], stdout);
+                else fputc('?', stdout);
+                fputs("\tUNKNOWN\tUNSUPPORTED\n", stdout);
+            }
+        } else if (it->hdr.tag == S_CHECK) {
+            Val vname = it->fields[0];
+            Val decl = it->fields[2];
+            Val chk_args[2] = { env, decl };
+            Result rc = kc_run("check-declaration", chk_args, 2, fuel);
+            const char *st_str = "UNKNOWN", *cat_str = "INTERNAL";
+            if (!rc.is_abort && val_is_con(rc.v1) && VAL_TO_OBJ(rc.v1)->tag == S_OK) {
+                env = ((ConObj *)VAL_TO_OBJ(rc.v1))->fields[0];
+                n_acc++;
+                st_str = "ACCEPTED"; cat_str = "OK";
+            } else if (rc.is_abort && val_is_con(rc.v1)) {
+                uint32_t tag = VAL_TO_OBJ(rc.v1)->tag;
+                if (tag == S_REJECT) { n_rej++; st_str = "REJECTED"; cat_str = "KERNEL-RULE"; }
+                else if (tag == S_MALFORMED) { n_rej++; st_str = "REJECTED"; cat_str = "MALFORMED"; }
+                else if (tag == S_UNSUP) { n_unk++; st_str = "UNKNOWN"; cat_str = "UNSUPPORTED"; }
+                else if (tag == S_OOF) { n_unk++; st_str = "UNKNOWN"; cat_str = "RESOURCE"; }
+                else { n_unk++; st_str = "UNKNOWN"; cat_str = "INTERNAL"; }
+            } else {
+                n_unk++;
+            }
+            if (emit_tsv) {
+                fputs("VERDICT\t", stdout);
+                print_kc_name(vname, stdout);
+                printf("\t%s\t%s\n", st_str, cat_str);
+            }
+        } else {
+            n_unk++;
+            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\n");
+        }
+        if (g_vbytes > g_gc_threshold) {
+            Val r2[2] = { env, items };
+            gc_collect(r2, 2);
+            env = r2[0]; items = r2[1];
+        }
+        if (progress && (n_total % 5000 == 0)) {
+            fprintf(stderr, "[kc-c] %" PRIu64 " decls: %" PRIu64 " acc, %" PRIu64 " rej, %" PRIu64 " unk (%.1fs)\n",
+                    n_total, n_acc, n_rej, n_unk, now_sec() - t_check_start);
+            fflush(stderr);
+        }
+    }
+
+    if (emit_tsv) {
+        printf("COUNT\t%" PRIu64 "\n", n_total);
+        return (n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0);
+    }
+    double t_check = now_sec() - t_check_start;
+    double t_all = now_sec() - t_start;
+    const char *verdict = (n_rej > 0) ? "REJECTED" : ((n_unk > 0) ? "UNKNOWN" : "ACCEPTED");
+    printf("RESULT %s (%" PRIu64 " accepted, %" PRIu64 " rejected, %" PRIu64 " unknown) in %.2fs (read %.2fs, check %.2fs)\n",
+           verdict, n_acc, n_rej, n_unk, t_all, t_read, t_check);
+    return (n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0);
+}
+
+/* =====================================================================
+ * (h) Command line
+ *   kc-interp PROGRAM.kc... --call FN [--args TEXT | --args-file PATH]
+ *             [--json-file PATH] [--fuel N] [--time]
+ *   kc-interp KERNEL_FILES... --check-export FILE.ndjson [--fuel N] [--progress]
+ * ===================================================================== */
+int main(int argc, char **argv) {
+    char **files = (char **)xmalloc((size_t)(argc + 1) * sizeof(char *));
+    int nfiles = 0;
+    const char *call_fn = NULL, *args_text = "", *args_file = NULL, *json_file = NULL, *check_export = NULL;
+    int64_t fuel = DEFAULT_FUEL;
+    bool show_time = false, progress = false, emit_tsv = false;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--call") == 0 && i + 1 < argc) call_fn = argv[++i];
+        else if (strcmp(argv[i], "--args") == 0 && i + 1 < argc) args_text = argv[++i];
+        else if (strcmp(argv[i], "--args-file") == 0 && i + 1 < argc) args_file = argv[++i];
+        else if (strcmp(argv[i], "--json-file") == 0 && i + 1 < argc) json_file = argv[++i];
+        else if (strcmp(argv[i], "--check-export") == 0 && i + 1 < argc) check_export = argv[++i];
+        else if (strcmp(argv[i], "--certify-export") == 0 && i + 1 < argc) { check_export = argv[++i]; emit_tsv = true; }
+        else if (strcmp(argv[i], "--fuel") == 0 && i + 1 < argc) fuel = strtoll(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--time") == 0) show_time = true;
+        else if (strcmp(argv[i], "--progress") == 0) progress = true;
+        else files[nfiles++] = argv[i];
+    }
+    if (!call_fn && !check_export) {
+        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson | --certify-export FILE.ndjson)\n");
+        return 1;
+    }
+
+    if (setjmp(g_err_jmp) != 0) {
+        printf("(static-error)\n");
+        return 0;
+    }
+    kc_load_program(files, nfiles);
+
+    if (check_export) {
+        return run_check_export(check_export, fuel, progress, emit_tsv);
+    }
+
+    Val *args = NULL;
+    size_t nargs = 0;
+    if (args_file) {
+        size_t alen = 0;
+        uint8_t *ab = read_octets(args_file, &alen);
+        args = kc_parse_values(ab, alen, &nargs);
+        free(ab);
+    } else {
+        args = kc_parse_values((const uint8_t *)args_text, strlen(args_text), &nargs);
+    }
+    if (json_file) {
+        size_t jlen = 0;
+        uint8_t *jb = read_octets(json_file, &jlen);
+        args = (Val *)xrealloc(args, (nargs + 1) * sizeof(Val));
+        args[nargs++] = kc_json_lines(jb, jlen);
+        free(jb);
+    }
+    /* Entry check only (C-10) */
+    (void)kc_run(call_fn, args, nargs, 0);
+
+    struct timespec t0, t1;
+    if (show_time) clock_gettime(CLOCK_MONOTONIC, &t0);
+    Result r = kc_run(call_fn, args, nargs, fuel);
+    if (show_time) {
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double dt = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-9;
+        fprintf(stderr, "eval-seconds %.6f\n", dt);
+    }
+    kc_print_result(r, stdout);
+    return 0;
+}

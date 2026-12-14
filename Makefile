@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-diff kc-bench kc-kernel-bench kc-reader-diff
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -23,7 +23,7 @@ build:
 test:
 	$(SBCL) --script scripts/test.lisp
 
-exe:
+exe: kc-c
 	# The saved image keeps this heap size (Init needs more than 4 GiB).
 	sbcl --dynamic-space-size $(EXE_HEAP) --script scripts/build-exe.lisp
 
@@ -38,6 +38,21 @@ clean:
 
 traceability:
 	$(SBCL) --script scripts/traceability.lisp
+
+meta-audit:
+	$(SBCL) --script scripts/meta-audit.lisp
+
+meta-export-lean:
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCModel.lean
+
+meta-trace:
+	$(SBCL) --script scripts/meta-trace.lisp
+
+meta-mutate:
+	$(SBCL) --script scripts/meta-mutate.lisp
+
+meta-opt-bench:
+	$(SBCL) --script scripts/meta-opt-bench.lisp
 
 mutants:
 	python3 scripts/mutants.py
@@ -56,8 +71,13 @@ kc-test:
 	L4L_TEST=kc $(SBCL) --script scripts/test.lisp
 	$(SBCL) --script kc/test/level-bench.lisp 200 1
 
-# Differential test: CL reference, Python reference, compiled path.
-kc-diff:
+# Standalone C11 reference interpreter for KC (zero external dependencies).
+kc-c:
+	mkdir -p build
+	$(CC) -std=c11 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
+
+# Differential test: CL reference, Python reference, C reference, compiled path.
+kc-diff: kc-c
 	scripts/kc-diff.sh
 
 kc-bench:

@@ -6,9 +6,10 @@
 ;;;;   (run-all-tests)                run everything; T iff all pass
 ;;;;
 ;;;; Environment variables:
-;;;;   L4L_TEST    run only tests whose name contains this substring
-;;;;   L4L_SEED    seed for property tests (deterministic replay)
-;;;;   L4L_CASES   number of cases per property (default 200)
+;;;;   L4L_TEST      run only tests whose name contains this substring
+;;;;   L4L_SEED      seed for property tests (deterministic replay)
+;;;;   L4L_CASES     number of cases per property (default 200)
+;;;;   L4L_FAIL_FAST if "1", stop on the first failing check or error
 
 (defpackage #:lean4lisp.test
   (:use #:common-lisp #:lean4lisp.kernel #:lean4lisp)
@@ -21,6 +22,7 @@
 (defvar *failures* 0)
 (defvar *checks* 0)
 (defvar *current-test* nil)
+(defvar *fail-fast* nil)
 
 (defmacro deftest (name () &body body)
   `(progn
@@ -30,7 +32,8 @@
 
 (defun %fail (fmt &rest args)
   (incf *failures*)
-  (format t "~&  FAIL in ~A: ~?~%" *current-test* fmt args))
+  (format t "~&  FAIL in ~A: ~?~%" *current-test* fmt args)
+  (when *fail-fast* (throw 'fail-fast nil)))
 
 (defmacro check (form &optional fmt &rest args)
   `(progn
@@ -54,16 +57,19 @@
 
 (defun run-all-tests ()
   (let ((*failures* 0) (*checks* 0) (errors 0)
+        (*fail-fast* (equal (uiop:getenv "L4L_FAIL_FAST") "1"))
         (filter (uiop:getenv "L4L_TEST"))
         (start (get-internal-real-time)))
-    (dolist (entry (reverse *tests*))
-      (let ((*current-test* (car entry)))
-        (when (or (null filter) (zerop (length filter))
-                  (search (string-upcase filter) (symbol-name (car entry))))
-          (handler-case (funcall (cdr entry))
-            (serious-condition (c)
-              (incf errors)
-              (format t "~&  ERROR in ~A: ~A: ~A~%" *current-test* (type-of c) c))))))
+    (catch 'fail-fast
+      (dolist (entry (reverse *tests*))
+        (let ((*current-test* (car entry)))
+          (when (or (null filter) (zerop (length filter))
+                    (search (string-upcase filter) (symbol-name (car entry))))
+            (handler-case (funcall (cdr entry))
+              (serious-condition (c)
+                (incf errors)
+                (format t "~&  ERROR in ~A: ~A: ~A~%" *current-test* (type-of c) c)
+                (when *fail-fast* (throw 'fail-fast nil))))))))
     (format t "~&~D checks, ~D failures, ~D errors (~,2Fs)~%"
             *checks* *failures* errors
             (/ (- (get-internal-real-time) start) internal-time-units-per-second))

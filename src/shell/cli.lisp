@@ -30,6 +30,10 @@
 ;;;;                         verdict for every declaration; else print each
 ;;;;                         difference and exit 3 (doc/design/calculus.md §8,
 ;;;;                         item 3)
+;;;;     --certify-c         like --certify (ndjson only), but runs the
+;;;;                         standalone C11 reference interpreter
+;;;;                         (build/kc-interp, kc/ref/interp.c) in a separate
+;;;;                         OS process (no SBCL in the certified trust chain)
 ;;;;     --quiet             print only the final status
 ;;;;     --no-infer-cache    check without the inference cache (ADR-018); for
 ;;;;                         the transparency comparison on real input
@@ -83,7 +87,102 @@ locale of the process is."
         (coerce out '(simple-array (unsigned-byte 8) (*))))
       (lean4lisp.kc:kc-read-octets path)))
 
-(defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify
+(defun %find-kc-c-interp ()
+  "Locate the standalone C11 KC reference interpreter (build/kc-interp)."
+  (let ((candidates
+          (remove nil
+                  (list (sb-ext:posix-getenv "L4L_KC_C_INTERP")
+                        (and sb-ext:*runtime-pathname*
+                             (namestring (merge-pathnames "kc-interp" sb-ext:*runtime-pathname*)))
+                        "build/kc-interp"
+                        (handler-case
+                            (namestring (asdf:system-relative-pathname "lean4lisp" "build/kc-interp"))
+                          (error () nil))))))
+    (find-if #'probe-file candidates)))
+
+(defun %find-kc-kernel-files ()
+  "Locate kernel/*.kc for the external C11 reference interpreter."
+  (or (handler-case
+          (let ((ps (kc-kernel-pathnames)))
+            (and (every #'probe-file ps) ps))
+        (error () nil))
+      (let ((ps (mapcar (lambda (f) (format nil "kernel/~A.kc" f)) *kc-kernel-files*)))
+        (and (every #'probe-file ps) ps))))
+
+(defun %split-tabs (line)
+  (loop with start = 0
+        for pos = (position #\Tab line :start start)
+        collect (subseq line start pos)
+        while pos do (setf start (1+ pos))))
+
+(defun %certify-with-c (octets verdicts fuel)
+  "Re-read OCTETS and re-check every declaration in the standalone C11 KC
+reference interpreter (kc/ref/interp.c).  Return (VALUES report count)."
+  (let ((bin (%find-kc-c-interp))
+        (kfiles (%find-kc-kernel-files)))
+    (unless bin
+      (return-from %certify-with-c
+        (values (list "C KC reference interpreter not found (run `make kc-c` or set L4L_KC_C_INTERP)") 0)))
+    (unless kfiles
+      (return-from %certify-with-c
+        (values (list "kernel/*.kc files not found for C KC reference interpreter") 0)))
+    (let* ((tmp (format nil "~A/lean4lisp-certc-~36R-~36R.ndjson"
+                        (string-right-trim "/" (or (sb-ext:posix-getenv "TMPDIR") "/tmp"))
+                        (get-universal-time) (random (expt 36 8) (make-random-state t))))
+           (kc-fuel (* fuel *kc-fuel-per-cl-tick*)))
+      (unwind-protect
+           (progn
+             (with-open-file (out tmp :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
+               (write-sequence octets out))
+             (let* ((stdout-str
+                      (with-output-to-string (out)
+                        (let ((proc (sb-ext:run-program
+                                     bin
+                                     (append kfiles (list "--certify-export" tmp
+                                                          "--fuel" (format nil "~D" kc-fuel)))
+                                     :output out :error *error-output* :wait t)))
+                          (unless (eq (sb-ext:process-status proc) :exited)
+                            (return-from %certify-with-c
+                              (values (list (format nil "C KC interpreter ended abnormally: ~A"
+                                                    (sb-ext:process-status proc)))
+                                      0))))))
+                    (c-verdicts '())
+                    (c-count nil))
+               (with-input-from-string (in stdout-str)
+                 (loop for line = (read-line in nil nil)
+                       while line
+                       do (let ((cols (%split-tabs line)))
+                            (cond ((and (string= (first cols) "VERDICT") (= (length cols) 4))
+                                   (push (rest cols) c-verdicts))
+                                  ((and (string= (first cols) "COUNT") (= (length cols) 2))
+                                   (setf c-count (parse-integer (second cols) :junk-allowed t)))))))
+               (setf c-verdicts (nreverse c-verdicts))
+               (let ((diffs '()))
+                 (cond
+                   ((null c-count)
+                    (push "C KC interpreter did not finish (missing COUNT line)" diffs))
+                   ((/= c-count (length c-verdicts))
+                    (push (format nil "C KC interpreter count ~D /= parsed verdicts ~D"
+                                  c-count (length c-verdicts)) diffs))
+                   ((/= (length c-verdicts) (length verdicts))
+                    (push (format nil "verdict count differs: engine ~D vs C ref ~D"
+                                  (length verdicts) (length c-verdicts)) diffs))
+                   (t
+                    (loop for v in verdicts
+                          for cv in c-verdicts
+                          for idx from 1
+                          do (let* ((ename (if (verdict-name v) (name-to-string (verdict-name v)) "?"))
+                                    (estatus (string-upcase (symbol-name (verdict-status v))))
+                                    (cname (first cv))
+                                    (cstatus (second cv)))
+                               (unless (and (string= ename cname) (string= estatus cstatus))
+                                 (push (format nil "#~D: engine (~A ~A) vs C ref (~A ~A)"
+                                               idx ename estatus cname cstatus)
+                                       diffs))))))
+                 (values (nreverse diffs) (or c-count 0)))))
+        (when (probe-file tmp) (delete-file tmp))))))
+
+(defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify certify-c
                              (fuel +default-fuel+) quiet (stream *standard-output*)
                              (nat-extension :validated) (reader :cl))
   "Check PATH (\"-\" means standard input).  Return the exit code.
@@ -97,7 +196,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
              (if (string= path "-")
                  (funcall fn (%stdin-utf-8))
                  (with-open-file (in path :external-format :utf-8) (funcall fn in)))))
-      (let* ((report nil) (certified-count 0) (printed 0)
+      (let* ((report nil) (certified-count 0) (c-report nil) (c-certified-count 0) (printed 0)
+             (ndjson-octets nil)
              ;; Incremental output: each verdict is printed as soon as it is
              ;; decided.  The RESULT line comes last, and the exit code (from
              ;; the supervised child's status file) stays authoritative.
@@ -140,7 +240,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                              :reference-read (lambda () (kc-read-export octets :kc-ref))
                                              :nat-extension nat-extension
                                              :on-verdict on-verdict))))
-                   (setf report (third items) certified-count (or (fourth items) 0))
+                   (setf ndjson-octets octets
+                         report (third items) certified-count (or (fourth items) 0))
                    (first items)))
                 (t (give-up :unsupported "input format ~A is not implemented" format)))))
         (let ((status (aggregate-status verdicts)))
@@ -159,6 +260,22 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                      (dolist (line report) (format stream "  ~A~%" line))
                      (format *error-output* "CERTIFICATION FAILED (~D differences)~%" (length report))
                      (return-from check-file 3))))
+          (when certify-c
+            (if (null ndjson-octets)
+                (progn
+                  (format stream "CERTIFICATION FAILED: --certify-c supports ndjson exports only~%")
+                  (return-from check-file 4))
+                (multiple-value-bind (crep cn) (%certify-with-c ndjson-octets verdicts fuel)
+                  (setf c-report crep c-certified-count cn)
+                  (cond ((and (null c-report) (zerop c-certified-count))
+                         (format stream "NOT CERTIFIED: no declaration was checked~%"))
+                        ((null c-report)
+                         (format stream "CERTIFIED (C KC reference interpreter, ~D declarations re-checked)~%"
+                                 c-certified-count))
+                        (t (format stream "CERTIFICATION FAILED: the C KC reference interpreter disagrees~%")
+                           (dolist (line c-report) (format stream "  ~A~%" line))
+                           (format *error-output* "CERTIFICATION FAILED (~D differences)~%" (length c-report))
+                           (return-from check-file 3))))))
           (status-exit-code status
                             (and (eq status :unknown)
                                  (some (lambda (v) (eq (verdict-category v) :internal)) verdicts)
@@ -170,7 +287,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--allow-axioms A,B | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--allow-axioms A,B | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -181,7 +298,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
           ((equal cmd "check")
            (let ((format nil) (allowed :any) (extensions :any) (fuel +default-fuel+)
                  (quiet nil) (file nil) (nat-extension :validated) (engine :cl) (certify nil)
-                 (reader :cl))
+                 (certify-c nil) (reader :cl))
              (loop while args
                    do (let ((a (pop args)))
                         (cond ((equal a "--format") (setf format (pop args)))
@@ -209,6 +326,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                               ((equal a "--no-hints") (setf *use-hints* nil))
                               ((equal a "--no-whnf-cache") (setf *use-whnf-cache* nil))
                               ((equal a "--certify") (setf certify t))
+                              ((equal a "--certify-c") (setf certify-c t))
                               ((equal a "--engine")
                                (let ((e (pop args)))
                                  (setf engine (cond ((equal e "cl") :cl) ((equal e "kc") :kc)
@@ -230,7 +348,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
              (if file
                  (check-file file :format format :fuel fuel :quiet quiet :reader reader
                                   :policy (make-axiom-policy :allowed allowed :extensions extensions)
-                                  :nat-extension nat-extension :engine engine :certify certify)
+                                  :nat-extension nat-extension :engine engine :certify certify
+                                  :certify-c certify-c)
                  (progn (usage *error-output*) 4))))
           (t (usage *error-output*) 4)))
     (serious-condition (c)

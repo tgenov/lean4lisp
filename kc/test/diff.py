@@ -31,6 +31,7 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PY_INTERP = os.path.join(ROOT, "kc", "ref", "interp.py")
+C_INTERP = os.path.join(ROOT, "build", "kc-interp")
 DEFAULT_FUEL = 10000000000  # C-9; kc/ref/interp.py (ADR-034)
 
 
@@ -241,6 +242,13 @@ def run_python(files, fn, args, fuel, json=""):
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
+def run_c(files, fn, args, fuel, json=""):
+    cmd = [C_INTERP] + files + ["--call", fn, "--args", args, "--fuel", str(fuel)]
+    if json:
+        cmd += ["--json-file", json]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
 def main(argv):
     seed, count, keep = 1, 300, None
     i = 0
@@ -284,20 +292,31 @@ def main(argv):
         for line in f:
             cid, ref, comp = line.rstrip("\n").split("\t")
             lisp_results[cid] = (ref, comp)
+    use_c = os.path.exists(C_INTERP)
     failures, counts = 0, {}
+    t_py, t_c = 0.0, 0.0
     for cid, files, fn, args, fuel, expected, json in cases:
+        tp0 = time.time()
         py = run_python(files, fn, args, fuel, json)
+        t_py += time.time() - tp0
+        if use_c:
+            tc0 = time.time()
+            c_out = run_c(files, fn, args, fuel, json)
+            t_c += time.time() - tc0
+        else:
+            c_out = py
         ref, comp = lisp_results.get(cid, ("<missing>", "<missing>"))
         kind = py.split(" ", 1)[0].strip("()")
         counts[kind] = counts.get(kind, 0) + 1
-        bad = not (py == ref == comp) or (expected is not None and py != expected)
+        bad = not (py == ref == comp == c_out) or (expected is not None and py != expected)
         if bad:
             failures += 1
-            print("FAIL %s\n  python:   %s\n  lisp-ref: %s\n  compiled: %s\n  expected: %s"
-                  % (cid, py[:300], ref[:300], comp[:300], expected))
-    print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; lisp %.1fs, python %.1fs"
+            print("FAIL %s\n  python:   %s\n  c-ref:    %s\n  lisp-ref: %s\n  compiled: %s\n  expected: %s"
+                  % (cid, py[:300], c_out[:300], ref[:300], comp[:300], expected))
+    c_note = ", c %.1fs" % t_c if use_c else ""
+    print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; lisp %.1fs, python %.1fs%s"
           % (len(cases), ", ".join("%s %d" % kv for kv in sorted(counts.items())), count, seed, failures,
-             t1 - t0, time.time() - t1))
+             t1 - t0, t_py, c_note))
     return 1 if failures else 0
 
 
