@@ -19,9 +19,12 @@
 ;;;; is a false REJECTED, never a false ACCEPTED (SOUNDNESS.md R-PI-1).
 ;;;;
 ;;;; Conversion cache [PERF] (ARCHITECTURE.md ADR-007, SOUNDNESS.md R-CACHE-1).
-;;;; DEFEQ-P stores each result in *DEFEQ-CACHE* under the key (a, b), by EQ
-;;;; identity of the two nodes.  The cache lives for one declaration.
-;;;;   * Key.  Nodes are immutable, so EQ nodes are the same term.  Each FVAR
+;;;; DEFEQ-P stores each result in *DEFEQ-CACHE* under the key (a, b).  Keys
+;;;; are compared with EXPR-EQUAL (a term table, expr.lisp, ADR-040), so a
+;;;; rebuilt copy of a pair finds the entry.  The cache lives for one
+;;;; declaration.
+;;;;   * Key.  Nodes are immutable, and EXPR-EQUAL nodes are the same term of
+;;;;     the calculus (they differ at most in binder names and info).  Each FVAR
 ;;;;     has a unique id and carries its own type, so the local context is part
 ;;;;     of the term.  *ENV* and *LEVEL-PARAMS* do not change during one
 ;;;;     declaration.  So the result is a function of the key.
@@ -148,20 +151,21 @@ constructor has zero fields."
 
 (defun %cache-get (a b)
   "The cached result for (A, B): :EQUAL, :UNEQUAL or NIL (no entry).
-The entry of A is an alist (B . result), or, after 16 entries, an EQ hash
-table from B to the result [PERF]."
+The entry of A is an alist (B . result), or, after 16 entries, a term
+table from B to the result [PERF].  Keys are compared with EXPR-EQUAL
+(MAKE-TERM-TABLE, ADR-040)."
   (and *defeq-cache*
        (let ((entry (gethash a *defeq-cache*)))
          (if (hash-table-p entry)
              (values (gethash b entry))
-             (cdr (assoc b entry :test #'eq))))))
+             (cdr (assoc b entry :test #'expr-equal))))))
 
 (defun %cache-put (a b result)
   (when *defeq-cache*
     (let ((entry (gethash a *defeq-cache*)))
       (cond ((hash-table-p entry) (setf (gethash b entry) result))
             ((< (length entry) 16) (push (cons b result) (gethash a *defeq-cache*)))
-            (t (let ((table (make-hash-table :test 'eq)))
+            (t (let ((table (make-term-table)))
                  ;; Older entries first, so the newest one wins, as in the alist.
                  (dolist (pair (reverse entry)) (setf (gethash (car pair) table) (cdr pair)))
                  (setf (gethash b table) result

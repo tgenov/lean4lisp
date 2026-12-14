@@ -485,7 +485,7 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 
 **Inference inside conversion.** C-ETA and C-PROOF-IRREL call `infer-type`. It always checks every premise (there is no infer-only mode), so their typing premises are derived, not assumed. The precondition below is necessary only for completeness. If it is false, `infer-type` signals a rejection, never an acceptance (SOUNDNESS.md R-PI-1).
 
-**Conversion cache [PERF].** `defeq-p` stores T and NIL results for one declaration. The key is the EQ identity of both terms (SOUNDNESS.md R-CACHE-1).
+**Conversion cache [PERF].** `defeq-p` stores T and NIL results for one declaration. The key is the pair of terms, compared with `expr-equal` (alpha-equivalence; ARCHITECTURE.md ADR-040, Proposed; SOUNDNESS.md R-CACHE-1, R-CACHE-4).
 
 **Precondition [MATH].** Both arguments are well typed in the current context. They are checked terms, or reducts of checked terms.
 

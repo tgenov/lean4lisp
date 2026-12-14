@@ -358,6 +358,29 @@ ends the whole comparison."
                             (eqv (proj-struct a) (proj-struct b)))))))
       (eqv a b))))
 
+;;; Term tables [PERF] (ARCHITECTURE.md ADR-040, SOUNDNESS.md R-CACHE-1..3).
+;;; The conversion, inference and reduction caches are hash tables whose keys
+;;; are compared with EXPR-EQUAL, as the reference kernel compares the keys of
+;;; its caches structurally (expr_map, expr_pair_set).  A cache keyed by EQ
+;;; identity misses every rebuilt copy of a term: delta, beta and level
+;;; instantiation build new nodes for the same term again and again.
+;;;   * Equality.  Two keys are the same key iff EXPR-EQUAL holds: the same
+;;;     node kinds, de Bruijn indices, fvar ids, constant names, levels
+;;;     (syntactically) and literals.  They may differ only in binder names
+;;;     and binder info, which no rule of the kernel reads; de Bruijn terms
+;;;     that differ only there are the same term of the calculus.  Fvar ids
+;;;     are unique (MK-FVAR is the only constructor, and the input has no
+;;;     fvar), so equal ids are the same local with the same type and value.
+;;;   * Hash.  EXPR-HASH (E-2) only chooses the bucket.  The table compares a
+;;;     candidate with EXPR-EQUAL, never by the hash alone (the hash ignores
+;;;     levels, so c.{0} and c.{1} share a bucket).  A wrong hash can only
+;;;     cause a miss.
+(sb-ext:define-hash-table-test expr-equal expr-hash)
+
+(defun make-term-table ()
+  "A new hash table whose keys are terms compared with EXPR-EQUAL."
+  (make-hash-table :test 'expr-equal))
+
 (defun %fold-expr (fn e acc)
   "Call FN once on every distinct subterm (DAG node, by EQ identity) of E,
 threading ACC.  Iterative (explicit stack), so a deeply nested input cannot

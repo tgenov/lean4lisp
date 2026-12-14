@@ -47,7 +47,7 @@ empty cache for each check.")
 
 (defvar *whnf-cache* nil
   "NIL, or the reduction cache of the current declaration: a list
-(LEVEL-PARAMS CORE-TABLE WHNF-TABLE) of EQ tables from a term to its
+(LEVEL-PARAMS CORE-TABLE WHNF-TABLE) of term tables (MAKE-TERM-TABLE) from a term to its
 WHNF-CORE and its WHNF.  Used only while *LEVEL-PARAMS* is LEVEL-PARAMS.")
 
 (defvar *use-whnf-cache* t
@@ -65,12 +65,11 @@ comparison (lean4lisp check --no-hints).")
 
 (defmacro with-checking-context ((env level-params &key (fuel '+default-fuel+)) &body body)
   `(let* ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
-          (*defeq-cache* (make-hash-table :test 'eq))
+          (*defeq-cache* (make-term-table))
           (*infer-cache* (and *use-infer-cache*
-                              (cons *level-params* (make-hash-table :test 'eq))))
+                              (cons *level-params* (make-term-table))))
           (*whnf-cache* (and *use-whnf-cache*
-                             (list *level-params* (make-hash-table :test 'eq)
-                                   (make-hash-table :test 'eq)))))
+                             (list *level-params* (make-term-table) (make-term-table)))))
      (%start-heap-budget)
      ,@body))
 
@@ -404,7 +403,8 @@ results as a full one (R-CACHE-1..3)."
 evaluate BODY and store its value.  [PERF] (ARCHITECTURE.md ADR-020,
 SOUNDNESS.md R-CACHE-3).  The value of BODY is a reduct of E: E ~>* value by
 the rules of SPEC §5.1.  That is a fact about the term E (nodes are
-immutable, a fvar carries its type and value), about the environment, which
+immutable, a fvar carries its type and value; the table compares keys with
+EXPR-EQUAL, which identifies only copies of the same term, ADR-040), about the environment, which
 only grows while the table lives (ENV-2: a reduction step in E is a step in
 each extension), and about the trust mode of the Nat operations, which does
 not change during a check.  Only a normal return is stored."

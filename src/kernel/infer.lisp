@@ -197,8 +197,11 @@
 variables.
 
 Inference cache [PERF] (ARCHITECTURE.md ADR-018, SOUNDNESS.md R-CACHE-2).
-The type of E is stored in *INFER-CACHE* under the key E, by EQ identity.
-  * Key.  Nodes are immutable, so EQ nodes are the same term.  E has no
+The type of E is stored in *INFER-CACHE* under the key E, compared with
+EXPR-EQUAL (a term table, expr.lisp, ADR-040).
+  * Key.  Nodes are immutable, and EXPR-EQUAL nodes are the same term of
+    the calculus (they differ at most in binder names and info, which no
+    rule reads; the stored type is then alpha-equivalent).  E has no
     loose bound variables (else %INFER-TYPE signals MALFORMED-INPUT), and
     each FVAR has a unique id and carries its own type and value, so the
     local context is part of the term (the arena bug class

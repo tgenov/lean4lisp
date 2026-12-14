@@ -234,6 +234,54 @@ names (binder names are printed, so the key is finer than alpha-equivalence)."
                         (expr-to-string (first c)) (expr-to-string (first u))))))
     (check (plusp hits))))
 
+;;; Term tables (ARCHITECTURE.md ADR-040, SOUNDNESS.md R-CACHE-1..4): the
+;;; caches compare keys with EXPR-EQUAL.
+
+(deftest prop-term-table-cache-transparency ()
+  ;; Precondition: the pool holds closed subterms of a well-typed closed
+  ;; term, and two copies of each that are other nodes: a parse of the
+  ;; alpha-renamed form and a maximally shared copy.  The queries ask the
+  ;; originals first, so the copies find their entries through keys that are
+  ;; EXPR-EQUAL but not EQ.  Conversion, inference and reduction give the
+  ;; same results with the caches on and off.
+  (let ((env (church-env)) (copy-hits 0))
+    (for-all (g :cases (max 1 (floor (env-int "L4L_CASES" 200) 2)))
+      (let* ((form (gen-term g (gen-type g 2) '() 4))
+             (orig (append (closed-subterms (parse-expr form)) (list (ex "(add two two)"))))
+             (copies (append (closed-subterms (parse-expr (rename-vars form)))
+                             (closed-subterms (hash-cons (parse-expr form)))
+                             (list (ex "(add two two)"))))
+             (pool (coerce (append orig copies) 'vector))
+             (pairs (loop repeat 16
+                          collect (cons (aref pool (rand-below g (length pool)))
+                                        (aref pool (rand-below g (length pool))))))
+             (pairs (append pairs (mapcar (lambda (p) (cons (aref pool (rand-below g (length pool)))
+                                                            (cdr p)))
+                                          pairs)))
+             (queries (append orig copies)))
+        (flet ((run (cached)
+                 (with-checking-context (env '())
+                   (unless cached
+                     (setf *defeq-cache* nil *infer-cache* nil *whnf-cache* nil))
+                   (list (mapcar (lambda (e)
+                                   (when (and cached (member e copies :test #'eq)
+                                              (nth-value 1 (gethash e (cdr *infer-cache*))))
+                                     (incf copy-hits))
+                                   (%infer-outcome e))
+                                 queries)
+                         (mapcar (lambda (e) (list (whnf e) (whnf-core e))) queries)
+                         (mapcar (lambda (p) (defeq-p (car p) (cdr p))) pairs)))))
+          (destructuring-bind (ci cw cd) (run t)
+            (destructuring-bind (ui uw ud) (run nil)
+              (loop for c in ci for u in ui
+                    do (check (if (eq c :rejected) (eq u :rejected) (and (expr-p u) (expr-equal c u)))
+                              "inference: cache changed a result"))
+              (loop for c in cw for u in uw
+                    do (check (and (expr-equal (first c) (first u)) (expr-equal (second c) (second u)))
+                              "reduction: cache changed a reduct"))
+              (check (equal cd ud) "conversion: cache changed a result: ~S vs ~S" cd ud))))))
+    (check (plusp copy-hits))))
+
 (deftest prop-expr-hash-consistent ()
   ;; E-2: EXPR-EQUAL terms have equal hashes: a term, its alpha-renamed copy
   ;; and its maximally shared copy.

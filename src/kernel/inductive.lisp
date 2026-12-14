@@ -696,10 +696,9 @@ types use (as %BLOCK-AXIOMS)."
   "Add INFOS to the staging extension EXT and start a new conversion cache:
 the environment changed, so R-CACHE-1 needs a new table."
   (dolist (i infos) (%env-add ext i))
-  (setf *defeq-cache* (make-hash-table :test 'eq)
-        *infer-cache* (and *infer-cache* (cons *level-params* (make-hash-table :test 'eq)))
-        *whnf-cache* (and *whnf-cache* (list *level-params* (make-hash-table :test 'eq)
-                                             (make-hash-table :test 'eq)))))
+  (setf *defeq-cache* (make-term-table)
+        *infer-cache* (and *infer-cache* (cons *level-params* (make-term-table)))
+        *whnf-cache* (and *whnf-cache* (list *level-params* (make-term-table) (make-term-table)))))
 
 (defun check-inductive (env decl &key (fuel +default-fuel+))
   "Check the inductive declaration DECL against ENV.  Return the list of the

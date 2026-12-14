@@ -403,6 +403,32 @@ Runs (executable of this tree, `make exe EXE_HEAP=40960`; the machine ran the fu
 
 Feedback loop: `make test` 101,732 checks, 0 failures (final tree; the count varies with the random seed); `make traceability` no diff; `make kc-diff` 639 cases + 300 random, 0 failures; `make tcb-size`: `kernel/*.kc` unchanged (3,524), `interp.lisp` 427 → 433, `kc-driver.lisp` 245 → 266, certified path 4,447 → 4,474 (+27; the driver's share is mostly docstrings, which count as code). Full `make mutants` (7 shards, about 3 h 30 min alongside the runs): 481 killed, 11 documented equivalents unchanged, 2 survivors, both new: `kc-ref-kept-info-ignored` (the test checked the INFO table before calling INFO) and `kc-ref-div-by-zero-unchecked` (`make test` had no division by zero on the reference path; `make kc-diff` has one). After strengthening `kc-ref-s1-run-values-are-kept` and adding the two division-by-zero cases to `kc-programs-agree`, both are killed (re-run one by one).
 
+## WP-MATHLIB-FUEL: the 78 Mathlib fuel roots (2026-12-08, merged to `dev` 2026-12-14)
+
+Goal: the 78 roots `[resource] reduction fuel exhausted` of the full Mathlib run (WP-FUEL, CL, fuel 10^8) ACCEPTED without raising the fuel. Change: **ADR-040 (Approved 2026-12-14)**: the conversion, inference and reduction caches compare their keys with `expr-equal` (term tables) instead of EQ identity. CL kernel only; no rule changes; KC unchanged.
+
+Method. One closure per root: `lake env leanexport Mathlib -- <root>` (20 s each), 78 files of 3 to 219 MB, 1,046 to 34,277 declarations (`/home/todor/Code/mathlib-export/exports/mf/NN.ndjson`; **the whole `/home/todor/Code/mathlib-export` directory was deleted by someone else during this work package**, so the closures, `taylor.ndjson`, `levels9.ndjson` and the Lake project are gone; re-create with `lake update` and the exports). A scratch harness (session scratchpad `mfuel/harness.lisp`) loads a tree, checks a file, and for one root counts cache misses, misses that are `expr-equal` to an earlier miss of the same declaration, delta steps per constant, and fuel.
+
+Cause (one, for all 78): the caches were keyed by EQ identity, and delta, beta and level instantiation rebuild the same terms as new nodes. `PresheafOfModules` (closure 1,046 declarations): 24.27 × 10^6 conversion-cache misses, 99.1 % repeats of an earlier pair; 53.4 × 10^6 inference misses, 98.9 % repeats; 4.4 × 10^6 delta steps, mostly abbreviation projections. At `--fuel 10^9` it stops at the heap limit (16 GiB build) after 1.2 × 10^8 steps. `--engine kc` (structural memo, ADR-016) accepts the closure in 2.2 s. The reference kernel's caches are structural (`expr_map`, `expr_pair_set`, ADR-040). Per-cache experiment on `PresheafOfModules`: conversion cache by `expr-equal` alone ACCEPTED (7.9 × 10^6 steps, 1.7 s); inference alone, reduction alone: UNKNOWN; all three: 7.8 × 10^6 steps.
+
+Classification of the 78 (closures, fuel 10^8):
+
+| Build | ACCEPTED closures | Time (sum) |
+|---|---:|---:|
+| baseline (dev f7eff24), closures 01–29 only (the rest were deleted before they ran) | 2 of 29 (27 UNKNOWN [resource]) | 4,831 s for the 29 |
+| conversion cache by `expr-equal` only (scratch build) | 78 of 78 | 1,678 s |
+| ADR-040 (all three caches) | 78 of 78 | 979 s (the same 29: 257 s) |
+
+So every root is explained by the conversion cache key alone; the inference and reduction keys roughly halve the remaining time. A closure is not a replica of the full run: in closure 01 the baseline fails at `continuousMultilinearCurryRightEquiv._proof_2` (INFER-APP), which the full run accepted (the full run failed at the parent, PROJ-REDUCE); in 03 at `…_proof_2`, not `_proof_16`; in 23, 27 and 29 at an earlier declaration of the closure; closures 20 (`ContinuousLinearMap.smulRightL._proof_1`, 111 s) and 28 (`AdicCompletion.map._proof_15`, 276 s) are ACCEPTED at baseline. All within the bound only by chance of sharing and of cache clearing under heap pressure.
+
+Modules (CL): on `wp-mathlib-fuel` (16 GiB heap, loaded machine) `Init` ACCEPTED 58,547 in 73 s, 2.2 GB (WP-LEVELS: 3 min 26 s, 3.70 GB) and `Std` ACCEPTED 96,627 in 128 s, 3.3 GB (WP-LEVELS: 8 min 58 s, 7.52 GB). Re-measured on `dev` after merge (default 8 GiB heap + streaming CL reader): `Init` ACCEPTED 58,547 in 57.17 s, 1.78 GB RSS.
+
+Full Mathlib: `/home/todor/Code/mathlib-export` was removed before merge, so full Mathlib was not re-run here; re-export and re-run to confirm 0 remaining fuel roots across the full module.
+
+Arena (`scripts/run-arena.py`, 238 tests, 60 s timeout, default CL executable): **0 WRONG ACCEPT**, 133 correct accept, 94 correct reject, 0 wrong reject, 8 declined (`perf`), 0 error, 3 timeout (`perf/ite-taken-branch-bad`, `perf/magma-list-deep-n36`, `perf/shared-subterm`). 100 % on `bugs` (41/41), `corner-cases` (1/1), `init-prelude` (1/1), `other` (10/10), `tutorial` (141/141).
+
+Feedback loop: `make test` 122,239 checks, 0 failures, 0 errors (44.73 s); `make traceability` no diff; `make tcb-size`: trusted CL 4,500 → 4,507 (`expr.lisp` +`make-term-table` and the hash-table test), `kernel/*.kc` 3,542 and certified path 4,492 unchanged; `make kc-diff` 646 cases + 300 random, 0 failures (KC is unchanged). Mutants (ADR-040 + cache subset, `L4L_MUTANT_JOBS=6`): 10 killed (`term-table-*`, `cache-*`, `infer-cache-*`, `defeq-cache-alist-compares-hash-only`, `whnf-cache-wrong-entry`, `reduction-cache-ignores-pressure`), 1 documented equivalent (`whnf-cache-ignores-level-params`), 0 surviving or stale.
+
 ## Then (roadmap)
 
 - `--certify` on full Init and Std: done in WP-CERTIFY (both CERTIFIED: Init 4 h 46 min on a loaded machine, Std 4 h 3 min; the default 8 GiB heap is untested, peak RSS was 7.4 and 10.6 GB). Next: the per-step cost of the reference interpreter (the check of a few heavy declarations dominates), and a bound for `*KEPT*`; fuel by number size.

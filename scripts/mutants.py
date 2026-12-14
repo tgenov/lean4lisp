@@ -113,7 +113,7 @@ MUTANTS = [
      "(when (and (decl-hint decl) (not (eq kind :definition)))", "(when nil"),
     # --- Milestone 2: conversion cache (SOUNDNESS.md R-CACHE-1) ---
     ("cache-key-ignores-second-term", "src/kernel/defeq.lisp",
-     "(cdr (assoc b entry :test #'eq))",
+     "(cdr (assoc b entry :test #'expr-equal))",
      "(cdr (first entry))"),
     ("cache-failure-stored-as-success", "src/kernel/defeq.lisp",
      "(%cache-put a b (if result :equal :unequal))", "(%cache-put a b :equal)"),
@@ -139,7 +139,23 @@ MUTANTS = [
     # deterministically by nested-prop-block-eliminates-into-prop and
     # kc-kernel-m3-corpus-agrees.
     ("infer-cache-not-reset-on-stage", "src/kernel/inductive.lisp",
-     "        *infer-cache* (and *infer-cache* (cons *level-params* (make-hash-table :test 'eq)))\n", "        *infer-cache* *infer-cache*\n"),
+     "        *infer-cache* (and *infer-cache* (cons *level-params* (make-term-table)))\n", "        *infer-cache* *infer-cache*\n"),
+    # --- Term tables (ADR-040, R-CACHE-4): cache keys are compared with
+    # EXPR-EQUAL.  The hash ignores levels, so a comparison by hash alone
+    # conflates c.{0} and c.{1}.  Killed by r-cache-4-* tests. ---
+    ("term-table-compares-hash-only", "src/kernel/expr.lisp",
+     "  (make-hash-table :test 'expr-equal))",
+     "  (make-hash-table :test (lambda (a b) (= (expr-hash a) (expr-hash b))) :hash-function #'expr-hash))"),
+    ("defeq-cache-alist-compares-hash-only", "src/kernel/defeq.lisp",
+     "(cdr (assoc b entry :test #'expr-equal))",
+     "(cdr (assoc b entry :test (lambda (x y) (= (expr-hash x) (expr-hash y)))))"),
+    # [PERF] keys by EQ identity again (the state before ADR-040): killed by
+    # term-tables-find-rebuilt-copies (fuel 2 is not enough for a recomputation).
+    ("term-table-eq-keys", "src/kernel/expr.lisp",
+     "  (make-hash-table :test 'expr-equal))", "  (make-hash-table :test 'eq))"),
+    ("term-table-ignores-fvar-id", "src/kernel/expr.lisp",
+     "  (make-hash-table :test 'expr-equal))",
+     "  (make-hash-table :test (lambda (a b) (or (expr-equal a b) (and (fvar-p a) (fvar-p b)))) :hash-function (lambda (e) (if (fvar-p e) 2 (expr-hash e)))))"),
     # --- Reduction cache and structural hash (ADR-020, R-CACHE-3, E-2) ---
     ("whnf-cache-wrong-entry", "src/kernel/reduce.lisp",
      "(multiple-value-bind (,val ,hit) (gethash ,e ,table)",

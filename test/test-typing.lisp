@@ -195,6 +195,63 @@
         (check (eq :exhausted (handler-case (let ((*fuel* 2)) (defeq-p lhs rhs))
                                 (resource-exhausted () :exhausted))))))))
 
+;;; --- Term tables (ARCHITECTURE.md ADR-040, SOUNDNESS.md R-CACHE-4) -----
+
+(deftest r-cache-4-term-tables-compare-levels ()
+  ;; The structural hash ignores levels: Sort 0 and Sort 1, and K.{0} and
+  ;; K.{1}, have equal hashes.  A cache that compared its keys by the hash
+  ;; alone would answer a query with the entry of the other term.
+  (let ((env (make-empty-environment))
+        (s0 (mk-sort (level-zero))) (s1 (mk-sort (level-of-nat 1)))
+        (k0 (mk-const (nm "K") (list (level-zero))))
+        (k1 (mk-const (nm "K") (list (level-of-nat 1)))))
+    (add-declaration env (first (decls "(axiom K (u) (Sort u))")))
+    (check (= (lean4lisp.kernel::expr-hash s0) (lean4lisp.kernel::expr-hash s1)))
+    (check (= (lean4lisp.kernel::expr-hash k0) (lean4lisp.kernel::expr-hash k1)))
+    (with-checking-context (env '())
+      ;; Conversion cache: (s0, s0) is T, then (s0, s1) and (s1, s0) are NIL.
+      (check (defeq-p s0 s0))
+      (check (not (defeq-p s0 s1)))
+      (check (not (defeq-p s1 s0)))
+      (check (defeq-p s1 s1))
+      (check (not (defeq-p k0 k1)))
+      ;; Inference cache.
+      (check (expr-equal (infer-type k0) s0))
+      (check (expr-equal (infer-type k1) s1))
+      (check (expr-equal (infer-type s0) s1))
+      (check (expr-equal (infer-type s1) (mk-sort (level-of-nat 2)))))))
+
+(deftest r-cache-4-term-tables-compare-fvar-ids ()
+  ;; Two locals with the same name and other ids are other terms.
+  (let ((env (fixture-env)))
+    (with-checking-context (env '())
+      (let ((x (fresh-local (nm "x") (ex "A")))
+            (y (fresh-local (nm "x") (ex "B"))))
+        (check (expr-equal (infer-type x) (ex "A")))
+        (check (expr-equal (infer-type y) (ex "B")))
+        (check (defeq-p x x))
+        (check (not (defeq-p x y)))
+        (check (not (defeq-p y x)))))))
+
+(deftest term-tables-find-rebuilt-copies ()
+  ;; ADR-040: a structurally equal copy of a query (another node, other
+  ;; binder names) finds the cache entry, at the cost of one unit of fuel.
+  ;; With caches keyed by EQ identity each copy is computed again.
+  (let ((env (church-env)))
+    (with-checking-context (env '())
+      (let ((lhs (ex "(add two two)"))
+            (rhs (ex "(fun ((X Type) (s (-> X X)) (z X)) (s (s (s (s z)))))")))
+        (check (eq t (defeq-p lhs rhs)))
+        (let ((ty (infer-type lhs)) (w (whnf lhs)) (wc (whnf-core lhs))
+              (lhs2 (ex "(add two two)"))
+              (rhs2 (ex "(fun ((Y Type) (q (-> Y Y)) (w Y)) (q (q (q (q w)))))")))
+          (check (not (eq lhs lhs2)))
+          (check (not (eq rhs rhs2)))
+          (check (eq t (let ((*fuel* 2)) (defeq-p lhs2 rhs2))))
+          (check (eq ty (let ((*fuel* 2)) (infer-type lhs2))))
+          (check (eq w (let ((*fuel* 2)) (whnf lhs2))))
+          (check (eq wc (let ((*fuel* 2)) (whnf-core lhs2)))))))))
+
 (deftest typing-conversion-sort-levels ()
   ;; Sort (max u v) ≡ Sort (max v u)
   (accepts "(def t (u v) (Sort (succ (max u v))) (Sort (max v u)))"))
