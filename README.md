@@ -20,43 +20,49 @@ We measure success by:
 
 ## Status
 
-Milestone 1 is complete: a minimal dependent type theory. It has:
+The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`, 4,507 trusted LOC) and the minimal kernel calculus KC (`kernel/*.kc`, 3,542 LOC):
 
-- sorts with universe polymorphism and a complete level decision procedure;
-- dependent functions, lambda, application and let;
-- locally nameless binding;
-- weak-head reduction (beta, zeta, delta) with fuel;
-- definitional equality (congruence, lazy delta, eta);
-- axioms, definitions and theorems;
-- transitive axiom tracking and an axiom policy.
+- sorts with universe polymorphism and a complete level decision procedure (ADR-037 zero-relevant `imax` splitting);
+- dependent functions, lambda, application, let, and locally nameless binding;
+- weak-head reduction (beta, zeta, delta, iota, K-iota, projections, quotients, validated Nat/String literals) with fuel;
+- definitional equality (congruence, lazy delta, eta, structure/unit eta, proof irrelevance) with `expr-equal` term-table caches (ADR-040);
+- axioms, definitions, theorems, opaques, mutual/reflexive/nested inductive types, quotients, and transitive axiom tracking;
+- Lean export format 3.1.0 (NDJSON) reader in both CL (`src/shell/export.lisp`, streaming) and KC (`kernel/export.kc`).
 
-The checker reads the Lean export format 3.1.0 (NDJSON): `lean4lisp check FILE.ndjson`, or `lean4lisp check --format ndjson -` for standard input.
+### Verification & Benchmarks
 
-Milestone 2 added proof irrelevance and opaque declarations. Not implemented yet: inductive types, quotients, literals and projections. These constructs give the verdict **UNKNOWN**, never ACCEPTED. See [ROADMAP.md](ROADMAP.md).
+| Suite | Result | Details |
+|---|---|---|
+| **Full Mathlib v4.36.0** (721,845 decls, CL, fuel `10^8`) | **721,841 ACCEPTED, 0 REJECTED, 4 UNKNOWN** | 1h20m35s, peak RSS 27.45 GB; 1 remaining root (`AlgebraicGeometry.Proj.awayι_comp_map`) + 3 dependents; that root's 19,196-decl closure is **ACCEPTED** at `--fuel 200000000` (8m41s). |
+| **Init** (58,547 decls) | **ACCEPTED** (CL & certified KC) | CL: 57.2s, 1.78 GB RSS; `--certify` (Lisp ref): CERTIFIED; standalone C11 ref (`build/kc-interp`): 58,547 ACCEPTED in 35m37s. |
+| **Std** (96,627 decls) | **ACCEPTED** (CL & certified KC) | CL: 128s, 3.3 GB RSS; `--certify` (Lisp ref): CERTIFIED. |
+| **Lean 4 Kernel Arena** (238 tests, 60s timeout) | **0 WRONG ACCEPT, 0 wrong reject** | 133 correct accept, 94 correct reject, 8 declined (`perf`), 0 error, 3 timeout (`perf`); 100% on `bugs`, `corner-cases`, `init-prelude`, `other`, `tutorial`. |
+| **Unit, property & differential suite** (`make test`) | **123,976 checks, 0 failures** | ~46s; includes CL/KC differential checks across unit, M3, natop, and export corpora. |
+| **Mutation testing** (`L4L_MUTANT_JOBS=8 make mutants`) | **510 killed, 0 surviving** | 11 documented equivalents, 0 stale (~36 min at 8 jobs). |
+| **Correctness proofs** ([CORRECTNESS.md](CORRECTNESS.md)) | **23 / 23 obligations discharged** | Written prose proofs in [doc/proofs/](doc/proofs/). |
 
 ## KC: the kernel calculus
 
-The trusted kernel is moving into KC, a minimal calculus specified in [doc/design/calculus.md](doc/design/calculus.md) (ARCHITECTURE.md ADR-015). Status:
+The certified kernel is written in KC, a minimal pure first-order calculus specified in [doc/design/calculus.md](doc/design/calculus.md) (ARCHITECTURE.md ADR-015):
 
-- Done: two independent reference interpreters (`kc/ref/interp.lisp`, `kc/ref/interp.py`), a compiler from KC to SBCL (`kc/compile.lisp`, not trusted), and a differential harness that compares the three paths byte for byte.
-- Done: the KC kernel for the Milestone 1 and 2 fragment (`kernel/*.kc`, encoding in [kernel/encoding.md](kernel/encoding.md)): names, levels, locally nameless expressions with de Bruijn levels for free variables, an AVL environment, whnf, definitional equality (lazy delta, eta, proof irrelevance), inference, and axiom, definition, theorem and opaque declarations with axiom tracking. Every function has a CONTRACT header (CORRECTNESS.md).
-- Done: engine selection and certification in the CLI. The differential tests give the same verdict on the CL and KC kernels for the whole unit corpus, the M3 test inputs, generated terms and the export fixtures.
-- Arena (234 files, `perf/magma` skipped, timeout 120 s, after the KC port of M2-LIT and I-NESTED, 2026-12-01; timeouts run again alone): mode validated: `--engine cl` 0 wrong, 119 correct accept, 90 correct reject, 21 declined, 4 timeout; `--engine kc` 0 wrong, 121 correct accept, 92 correct reject, 2 declined, 10 error, 9 timeout. Mode assume: cl 0 / 120 / 91 / 22 declined / 1 timeout; kc 0 / 123 / 92 / 1 declined / 7 error / 11 timeout. No test is decided differently by the two kernels. KC decides six files that CL declines (memo table, ADR-016); CL decides `perf/beta-ladder` and `perf/let-ladder` (validated) and `perf/prop-struct-projections` (assume), which KC does not finish in 120 s. The KC "error" files (exit 3) are inputs that CL declines at its recursion depth limit: the compiled KC path exhausts the host stack, and the verdict layer then treats the image as unreliable (V-3, SOUNDNESS.md R-KC-2). `--engine kc --certify`: every accepted file that finishes is CERTIFIED (116 in the full run; 6 more after a run alone); `perf/prop-struct-projections` (accepted by KC in about 105 s) does not finish certification in 1200 s, because the reference interpreter checks everything again.
-- Done (2026-12-01): Nat and String literals with validated or reported acceleration (`kernel/literal.kc`; trust modes in the environment, ARCHITECTURE.md ADR-023) and nested inductive types through the auxiliary mutual translation (`kernel/nested.kc`). The differential tests have no allowance: any CL/KC difference fails, including the axioms and extension IDs of accepted declarations.
-- Done: inductive types (mutual, reflexive, nested), generated recursors with the I-EXPORT comparison, iota and K-iota, projections, structure and unit eta, and quotients in the KC kernel (`kernel/inductive.kc`, `kernel/quot.kc`), with the sharing strategies of ADR-016 in all three KC paths.
-- Done (2026-12-02, ADR-025, ADR-027): NATOP-VALID validates all 14 accelerated Nat operations in both kernels (`div`, `mod`, `shiftRight` by their fuel recursion; `gcd`, `land`, `lor`, `xor` by the step of `WellFounded.Nat.fix.go`), so in mode `validated` they compute on literals with no assumption, and `--certify` agrees on inputs that compute with them.
-- Done (2026-12-02, ARCHITECTURE.md ADR-024, ROADMAP.md WP-R): the export reader in KC (`kernel/export.kc`, SPECIFICATION.md §8.7) after a fixed JSON step in each reference interpreter (calculus.md §10 C-14). A CERTIFIED verdict now depends on the reference interpreter with its JSON step, `kernel/*.kc`, the driver `src/shell/kc-driver.lisp` and `verdict.lisp`; the Common Lisp reader and `kc-bridge.lisp` are the differential oracle (SOUNDNESS.md §2.4). Arena with the KC reader (2026-12-01, `--engine kc`, 60 s, `--jobs 4`, SBCL 2.6.11): 122 correct accept, 92 correct reject, 0 wrong, 14 error (host stack exhaustion, verdict UNKNOWN), 10 timeout; the same class as `--reader cl` on all 238 tests. Arena with `--certify` (2026-12-02, `--engine cl`, same settings): 208 CERTIFIED (116 accept, 92 reject), 0 wrong, 27 timeout, 3 not certified (the CL engine gives UNKNOWN [resource] where the reference run accepts; exit 3).
+- **Kernel (`kernel/*.kc`, 3,542 LOC):** complete Lean 4 kernel (including nested inductives, validated Nat/String literals, and the NDJSON export reader `kernel/export.kc`). Every function has a `CONTRACT` header; all 23 proof obligations in [CORRECTNESS.md](CORRECTNESS.md) are discharged in [doc/proofs/](doc/proofs/).
+- **Three independent reference interpreters** + **untrusted SBCL compiler** (`kc/compile.lisp`), verified byte-for-byte by `make kc-diff` (646 cases including 300 random programs, 0 failures):
+  - `kc/ref/interp.lisp` (433 LOC; certified path with CL driver: 4,492 LOC)
+  - `kc/ref/interp.py` (451 LOC; 3,993 LOC with `kernel/*.kc`)
+  - `kc/ref/interp.c` (2,054 LOC, zero-dependency C11 with mid-run copying GC; **5,596 LOC total with `kernel/*.kc` and zero SBCL/CL dependency**).
+- **Certification:** `--certify` re-reads and re-checks the export on `kc/ref/interp.lisp`; `--certify-c` runs the standalone C11 interpreter (`build/kc-interp`) in a subprocess, removing SBCL from the certified trust chain.
 
 ```sh
-lean4lisp check --engine cl FILE        # CL prototype kernel (default)
-lean4lisp check --engine kc FILE        # KC kernel, compiled to SBCL
-lean4lisp check --engine kc-ref FILE    # KC kernel on the reference interpreter
+lean4lisp check --engine cl FILE               # CL kernel (default, streaming)
+lean4lisp check --engine kc FILE               # KC kernel, compiled to SBCL
+lean4lisp check --engine kc-ref FILE           # KC kernel on the Lisp reference interpreter
 lean4lisp check --engine kc --reader kc FILE   # read the export file with kernel/export.kc
-lean4lisp check --certify FILE          # then read the file again with kernel/export.kc and
-                                        # re-check every declaration on the KC reference
-                                        # interpreter: CERTIFIED or exit 3
+lean4lisp check --certify FILE                 # re-read & re-check via kc/ref/interp.lisp
+lean4lisp check --certify-c FILE               # re-read & re-check via C11 build/kc-interp (no SBCL)
+build/kc-interp --check-export FILE kernel/*.kc # standalone C11 certified checker
+make kc-c         # compile build/kc-interp (C11, -Wall -Wextra)
 make kc-test      # Lisp tests of the KC paths, then the level benchmark
-make kc-diff      # CL reference, Python reference and compiled path must agree
+make kc-diff      # CL ref, Python ref, C11 ref and compiled path must agree (4-way)
 make kc-kernel-bench   # CL vs KC kernels on the unit corpus and the arena corpus
 make kc-reader-diff ARENA_DIR=corpus/arena   # CL vs KC export reader on the arena corpus
 python3 -I kc/ref/interp.py kernel/level.kc kc/test/programs/level.kc --call t-dist
@@ -86,7 +92,7 @@ make exe EXE_HEAP=49152                       # same, 48 GiB heap (full Mathlib)
 ./build/lean4lisp check --no-axioms examples/accept-basics.l4l
 ./build/lean4lisp rules                       # list the inference rules
 make tcb-size                                 # trusted code size
-make mutants                                  # curated mutation testing (~2 min)
+L4L_MUTANT_JOBS=8 make mutants                # parallel fail-fast mutation testing (~36 min)
 ```
 
 Replay a failing property test deterministically:
@@ -103,6 +109,9 @@ L4L_SEED=12345 L4L_TEST=prop-defeq make test
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Design and decision records. |
 | [SOUNDNESS.md](SOUNDNESS.md) | Trusted computing base, invariants, risk register. |
 | [ROADMAP.md](ROADMAP.md) | Milestones and exit criteria. |
+| [CORRECTNESS.md](CORRECTNESS.md) | Proof obligations (23/23 discharged) and audit structure. |
+| [doc/proofs/](doc/proofs/) | Written prose soundness proofs for `kernel/*.kc` and `kc/ref/`. |
+| [doc/CHECKPOINT.md](doc/CHECKPOINT.md) | Chronological work-package log and benchmark history. |
 | [doc/TRACEABILITY.md](doc/TRACEABILITY.md) | Generated rule-to-code table. |
 | [doc/research/](doc/research/) | Research notes on the export format, the Arena and the kernel rules. |
 
