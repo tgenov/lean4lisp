@@ -219,6 +219,7 @@ typedef struct Env {
     uint32_t sym;
     Val val;
     struct Env *next;
+    struct Env *fwd;
 } Env;
 
 typedef struct {
@@ -659,21 +660,32 @@ static void hc_insert_existing(ConObj *c) {
 }
 
 static void hc_reseed_builtins(void) {
-    memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
-    g_hc_count = 0;
+    if (g_hc_count > 0) {
+        memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
+        g_hc_count = 0;
+    }
     Val bs[6] = { g_val_false, g_val_true, g_val_nil, g_val_typeerr, g_val_matchfail, g_val_oof };
     for (int i = 0; i < 6; i++) if (bs[i]) hc_insert_existing((ConObj *)VAL_TO_OBJ(bs[i]));
 }
 
-/* Copying GC between KC runs: preserves DAG sharing and reseeds g_hc_tab. */
-static Val gc_copy_one(Val v, ArenaChunk **new_arena, size_t *new_bytes, ConObj ***wk, size_t *wk_len, size_t *wk_cap) {
+static void memo_clear(void);
+
+typedef struct {
+    ArenaChunk *new_arena;
+    size_t new_bytes;
+    ConObj **con_wk; size_t con_len, con_cap;
+    ClosureObj **cl_wk; size_t cl_len, cl_cap;
+    Env **env_wk; size_t env_len, env_cap;
+} GcState;
+
+static Val gc_copy_one(Val v, GcState *gs) {
     if (VAL_IS_SMALL(v)) return v;
     Obj *o = VAL_TO_OBJ(v);
     if (o->pad == 1) return v;
     if (o->kind == OBJ_FWD) return (Val)o->info;
     if (o->kind == OBJ_BIGINT) {
         size_t sz = sizeof(BigInt) + (size_t)o->len * sizeof(uint32_t);
-        BigInt *nb = (BigInt *)arena_alloc(new_arena, sz, new_bytes);
+        BigInt *nb = (BigInt *)arena_alloc(&gs->new_arena, sz, &gs->new_bytes);
         memcpy(nb, o, sz);
         Val nv = VAL_OBJ(nb);
         o->kind = OBJ_FWD;
@@ -682,44 +694,99 @@ static Val gc_copy_one(Val v, ArenaChunk **new_arena, size_t *new_bytes, ConObj 
     }
     if (o->kind == OBJ_CON) {
         size_t sz = sizeof(ConObj) + (size_t)o->len * sizeof(Val);
-        ConObj *nc = (ConObj *)arena_alloc(new_arena, sz, new_bytes);
+        ConObj *nc = (ConObj *)arena_alloc(&gs->new_arena, sz, &gs->new_bytes);
         memcpy(nc, o, sz);
         Val nv = VAL_OBJ(nc);
         o->kind = OBJ_FWD;
         o->info = nv;
-        if (*wk_len == *wk_cap) {
-            *wk_cap = *wk_cap ? (*wk_cap) * 2 : 1024;
-            *wk = (ConObj **)xrealloc(*wk, (*wk_cap) * sizeof(ConObj *));
+        if (gs->con_len == gs->con_cap) {
+            gs->con_cap = gs->con_cap ? gs->con_cap * 2 : 1024;
+            gs->con_wk = (ConObj **)xrealloc(gs->con_wk, gs->con_cap * sizeof(ConObj *));
         }
-        (*wk)[(*wk_len)++] = nc;
+        gs->con_wk[gs->con_len++] = nc;
+        return nv;
+    }
+    if (o->kind == OBJ_CLOSURE) {
+        ClosureObj *ncl = (ClosureObj *)arena_alloc(&gs->new_arena, sizeof(ClosureObj), &gs->new_bytes);
+        memcpy(ncl, o, sizeof(ClosureObj));
+        Val nv = VAL_OBJ(ncl);
+        o->kind = OBJ_FWD;
+        o->info = nv;
+        if (gs->cl_len == gs->cl_cap) {
+            gs->cl_cap = gs->cl_cap ? gs->cl_cap * 2 : 256;
+            gs->cl_wk = (ClosureObj **)xrealloc(gs->cl_wk, gs->cl_cap * sizeof(ClosureObj *));
+        }
+        gs->cl_wk[gs->cl_len++] = ncl;
         return nv;
     }
     return v;
 }
 
-static void memo_clear(void);
+static Env *gc_copy_env(Env *e, GcState *gs) {
+    if (!e) return NULL;
+    if (e->fwd) return e->fwd;
+    Env *head = NULL, *prev = NULL;
+    while (e && !e->fwd) {
+        Env *ne = (Env *)arena_alloc(&gs->new_arena, sizeof(Env), &gs->new_bytes);
+        ne->sym = e->sym;
+        ne->val = e->val;
+        ne->next = NULL;
+        ne->fwd = NULL;
+        e->fwd = ne;
+        if (gs->env_len == gs->env_cap) {
+            gs->env_cap = gs->env_cap ? gs->env_cap * 2 : 1024;
+            gs->env_wk = (Env **)xrealloc(gs->env_wk, gs->env_cap * sizeof(Env *));
+        }
+        gs->env_wk[gs->env_len++] = ne;
+        if (!head) head = ne;
+        if (prev) prev->next = ne;
+        prev = ne;
+        e = e->next;
+    }
+    if (prev && e) prev->next = e->fwd;
+    return head;
+}
+
+static void gc_drain(GcState *gs) {
+    size_t ci = 0, li = 0, ei = 0;
+    while (ci < gs->con_len || li < gs->cl_len || ei < gs->env_len) {
+        while (ci < gs->con_len) {
+            ConObj *nc = gs->con_wk[ci++];
+            for (uint32_t f = 0; f < nc->hdr.len; f++)
+                nc->fields[f] = gc_copy_one(nc->fields[f], gs);
+            hc_insert_existing(nc);
+        }
+        while (li < gs->cl_len) {
+            ClosureObj *ncl = gs->cl_wk[li++];
+            ncl->env = gc_copy_env(ncl->env, gs);
+        }
+        while (ei < gs->env_len) {
+            Env *ne = gs->env_wk[ei++];
+            ne->val = gc_copy_one(ne->val, gs);
+        }
+    }
+}
+
+static void gc_finish(GcState *gs) {
+    free(gs->con_wk); free(gs->cl_wk); free(gs->env_wk);
+    arena_free(g_varena);
+    g_varena = gs->new_arena;
+    g_vbytes = gs->new_bytes;
+    g_gc_threshold = (gs->new_bytes * 2 > GC_THRESHOLD) ? (gs->new_bytes * 2) : GC_THRESHOLD;
+}
 
 static void gc_collect(Val *roots, size_t nroots) {
-    ArenaChunk *new_arena = NULL;
-    size_t new_bytes = 0;
-    ConObj **wk = NULL;
-    size_t wk_len = 0, wk_cap = 0;
+    GcState gs = { 0 };
     memo_clear();
     hc_reseed_builtins();
-    for (size_t i = 0; i < nroots; i++)
-        roots[i] = gc_copy_one(roots[i], &new_arena, &new_bytes, &wk, &wk_len, &wk_cap);
-    for (size_t idx = 0; idx < wk_len; idx++) {
-        ConObj *nc = wk[idx];
-        for (uint32_t f = 0; f < nc->hdr.len; f++)
-            nc->fields[f] = gc_copy_one(nc->fields[f], &new_arena, &new_bytes, &wk, &wk_len, &wk_cap);
-        hc_insert_existing(nc);
-    }
-    free(wk);
-    arena_free(g_varena);
-    g_varena = new_arena;
-    g_vbytes = new_bytes;
-    g_gc_threshold = (new_bytes * 2 > GC_THRESHOLD) ? (new_bytes * 2) : GC_THRESHOLD;
+    for (size_t i = 0; i < nroots; i++) roots[i] = gc_copy_one(roots[i], &gs);
+    gc_drain(&gs);
+    gc_finish(&gs);
 }
+
+/* External root pointers active during a kc_run (for mid-run GC). */
+static Val **g_ext_roots = NULL;
+static size_t g_next_roots = 0;
 
 static inline Val kc_bool(bool b) { return b ? g_val_true : g_val_false; }
 static Val kc_list(const Val *items, size_t n) {
@@ -1457,7 +1524,7 @@ typedef struct {
 
 static inline Env *env_push(Env *next, uint32_t sym, Val val) {
     Env *e = (Env *)valloc(sizeof(Env));
-    e->sym = sym; e->val = val; e->next = next;
+    e->sym = sym; e->val = val; e->next = next; e->fwd = NULL;
     return e;
 }
 
@@ -1470,6 +1537,37 @@ static inline Env *env_bind(Env *base, uint32_t n, const uint32_t *syms, const V
 static inline Val env_lookup(Env *e, uint32_t sym) {
     while (e) { if (e->sym == sym) return e->val; e = e->next; }
     return VAL_SMALL(0); /* unreachable after static check */
+}
+
+static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp) {
+    GcState gs = { 0 };
+    hc_reseed_builtins();
+    for (size_t i = 0; i < g_next_roots; i++) *g_ext_roots[i] = gc_copy_one(*g_ext_roots[i], &gs);
+    *env_p = gc_copy_env(*env_p, &gs);
+    for (size_t i = 0; i < sp; i++) {
+        Frame *fr = &stk[i];
+        if (fr->kind == FR_ARGS) {
+            fr->env = gc_copy_env(fr->env, &gs);
+            for (uint32_t j = 0; j < fr->idx; j++) fr->vals[j] = gc_copy_one(fr->vals[j], &gs);
+        } else if (fr->kind == FR_LET || fr->kind == FR_MATCH) {
+            fr->env = gc_copy_env(fr->env, &gs);
+        } else if (fr->kind == FR_MEMO) {
+            for (uint32_t j = 0; j < fr->idx; j++) fr->vals[j] = gc_copy_one(fr->vals[j], &gs);
+        }
+    }
+    if (g_memo && g_memo_count > 0) {
+        for (uint32_t i = 0; i < g_memo_cap; i++) {
+            if (g_memo[i].hash != 0) {
+                uint32_t ar = g_memo[i].arity;
+                Val *na = ar ? (Val *)arena_alloc(&gs.new_arena, (size_t)ar * sizeof(Val), &gs.new_bytes) : NULL;
+                for (uint32_t j = 0; j < ar; j++) na[j] = gc_copy_one(g_memo[i].args[j], &gs);
+                g_memo[i].args = na;
+                g_memo[i].res = gc_copy_one(g_memo[i].res, &gs);
+            }
+        }
+    }
+    gc_drain(&gs);
+    gc_finish(&gs);
 }
 
 static Result machine(Expr *ctl, Env *env, int64_t fuel) {
@@ -1485,6 +1583,7 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
 
     for (;;) {
         if (mode == MODE_EVAL) {
+            if (g_vbytes > g_gc_threshold) gc_collect_midrun(&env, stk, sp);
             switch (ctl->kind) {
             case EX_INT:
                 val = ctl->ival; mode = MODE_RETURN; break;
@@ -1986,6 +2085,8 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
     /* Chunked read-lines (20,000 lines per chunk, ADR-038) */
     int64_t line_no = 2;
+    Val *read_roots[1] = { &st };
+    g_ext_roots = read_roots; g_next_roots = 1;
     while (pos < flen) {
         size_t chunk_start = pos;
         size_t nlines = 0;
@@ -2016,6 +2117,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     free(octets);
 
     Result ri = kc_run("read-items", &st, 1, fuel);
+    g_ext_roots = NULL; g_next_roots = 0;
     if (ri.is_abort || !val_is_con(ri.v1) || VAL_TO_OBJ(ri.v1)->tag != S_ITEMS) {
         if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\nCOUNT\t1\n"); return 3; }
         printf("RESULT UNKNOWN [internal] (read-items)\n");
@@ -2037,6 +2139,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
     double t_check_start = now_sec();
     uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
+    Val vname = g_val_nil;
+    Val *chk_roots[3] = { &env, &items, &vname };
+    g_ext_roots = chk_roots; g_next_roots = 3;
 
     while (val_is_con(items) && VAL_TO_OBJ(items)->tag == S_CONS) {
         ConObj *cell = (ConObj *)VAL_TO_OBJ(items);
@@ -2061,7 +2166,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 fputs("\tUNKNOWN\tUNSUPPORTED\n", stdout);
             }
         } else if (it->hdr.tag == S_CHECK) {
-            Val vname = it->fields[0];
+            vname = it->fields[0];
             Val decl = it->fields[2];
             Val chk_args[2] = { env, decl };
             Result rc = kc_run("check-declaration", chk_args, 2, fuel);
@@ -2085,6 +2190,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 print_kc_name(vname, stdout);
                 printf("\t%s\t%s\n", st_str, cat_str);
             }
+            vname = g_val_nil;
         } else {
             n_unk++;
             if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\n");
@@ -2100,6 +2206,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             fflush(stderr);
         }
     }
+    g_ext_roots = NULL; g_next_roots = 0;
 
     if (emit_tsv) {
         printf("COUNT\t%" PRIu64 "\n", n_total);

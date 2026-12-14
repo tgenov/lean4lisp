@@ -226,23 +226,40 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                  ;; CHECK-INPUT maps malformed input to REJECTED and an
                  ;; unsupported format version to UNKNOWN.  Only other
                  ;; conditions while reading (I/O errors) reach these handlers.
-                 ;; The file is read once, as bytes: the engine reader and
-                 ;; the reference reader of --certify read the same bytes.
-                 (let* ((octets (handler-case (%read-octets path)
-                                  (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
-                                  (stream-error (c) (give-up :input "cannot read ~A: ~A" path c))))
-                        (items (multiple-value-list
-                                (check-input (if (eq reader :kc)
-                                                 (lambda () (kc-read-export octets engine))
-                                                 (lambda () (read-export-octets octets)))
-                                             :policy policy :fuel fuel
-                                             :engine engine :certify certify
-                                             :reference-read (lambda () (kc-read-export octets :kc-ref))
-                                             :nat-extension nat-extension
-                                             :on-verdict on-verdict))))
-                   (setf ndjson-octets octets
-                         report (third items) certified-count (or (fourth items) 0))
-                   (first items)))
+                 ;; When only the CL reader runs (no --certify/--certify-c),
+                 ;; stream directly from the file/stdin so Mathlib-sized files
+                 ;; (6+ GB) are never buffered as one byte vector in the heap.
+                 (if (and (eq reader :cl) (not certify) (not certify-c))
+                     (let ((items (multiple-value-list
+                                   (check-input
+                                    (lambda ()
+                                      (handler-case (call-with-input #'read-export)
+                                        (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
+                                        (stream-error (c) (give-up :input "cannot read ~A: ~A" path c))))
+                                    :policy policy :fuel fuel :engine engine
+                                    :nat-extension nat-extension
+                                    :on-verdict on-verdict))))
+                       (setf report (third items) certified-count (or (fourth items) 0))
+                       (first items))
+                     ;; Otherwise read the bytes once so the engine reader and
+                     ;; the reference reader of --certify/--certify-c see the
+                     ;; exact same bytes.
+                     (let* ((octets (handler-case (%read-octets path)
+                                      (file-error (c) (give-up :input "cannot read ~A: ~A" path c))
+                                      (stream-error (c) (give-up :input "cannot read ~A: ~A" path c))))
+                            (items (multiple-value-list
+                                    (check-input (if (eq reader :kc)
+                                                     (lambda () (kc-read-export octets engine))
+                                                     (lambda () (read-export-octets octets)))
+                                                 :policy policy :fuel fuel
+                                                 :engine engine :certify certify
+                                                 :reference-read (when certify
+                                                                   (lambda () (kc-read-export octets :kc-ref)))
+                                                 :nat-extension nat-extension
+                                                 :on-verdict on-verdict))))
+                       (setf ndjson-octets octets
+                             report (third items) certified-count (or (fourth items) 0))
+                       (first items))))
                 (t (give-up :unsupported "input format ~A is not implemented" format)))))
         (let ((status (aggregate-status verdicts)))
           ;; Verdicts that the callback did not print (a whole-input verdict
