@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -52,6 +52,17 @@ meta-proofs-lean:
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_3.olean meta/proofs/O_SUB_3.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_2.olean meta/proofs/O_LVL_2.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_1_2.olean meta/proofs/O_SUB_1_2.lean
+
+meta-self-verify: meta-proofs-lean exe kc-c
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
+	  Lean4Lisp.Proofs.O_LVL_2.O_LVL_2_semantic_subst \
+	  Lean4Lisp.Proofs.O_LVL_2.O_LVL_2_instantiate_levels_nil > build/O_LVL_2.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_SUB_1_2 -- \
+	  Lean4Lisp.Proofs.O_SUB_3.O_SUB_3_node_identity \
+	  Lean4Lisp.Proofs.O_SUB_1_2.O_SUB_1_instantiate \
+	  Lean4Lisp.Proofs.O_SUB_1_2.O_SUB_2_open_abstract > build/O_SUB_1_2.ndjson
+	./build/lean4lisp check --engine kc --certify-c --allow-axioms propext,Classical.choice,Quot.sound --no-extensions --quiet build/O_LVL_2.ndjson
+	./build/lean4lisp check --engine kc --certify-c --allow-axioms propext,Classical.choice,Quot.sound --no-extensions --quiet build/O_SUB_1_2.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp
