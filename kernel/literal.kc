@@ -106,7 +106,7 @@
 ;;         and the type ty (syntactic equality), and, if def-only is
 ;;         (True), of kind DefK
 ;;   rule: NAT-SHAPE, STR-SHAPE, R-NATOP (the exact type)
-;;   uses: env-lookup, constant-uparams, constant-type, definition?
+;;   uses: constant-type, constant-uparams, definition?, env-lookup, not
 (define (typed-constant? env name ty def-only)
   (match (env-lookup env name)
     ((Some c) (and (equal (constant-uparams c) (Nil))
@@ -122,7 +122,7 @@
 ;;         indices, and with exactly the constructors ctor-names, in this
 ;;         order, of the types ctypes (no universe parameters)
 ;;   rule: NAT-SHAPE, BOOL-SHAPE
-;;   uses: typed-constant?, env-lookup, constant-kind, ctor-shapes?
+;;   uses: constant-kind, ctor-shapes?, env-lookup, type-1, typed-constant?
 (define (enumeration-shape? env name cnames ctypes)
   (and (typed-constant? env name (type-1) (False))
        (match (env-lookup env name)
@@ -184,7 +184,8 @@
 ;;         u the constant's own parameter).  Then the expansion of every
 ;;         string literal has the type String by T-CONST and T-APP.
 ;;   rule: STR-SHAPE
-;;   uses: nat-shape?, typed-constant?, list-ctor-shape?, list-of, nm2
+;;   uses: list-ctor-shape?, list-of, nat-shape?, nat-type, nm2, type-1,
+;;         typed-constant?
 (define-memo (str-shape? env)
   (let char (Const (Str (Anon) "Char") (Nil))
     (and (nat-shape? env)
@@ -223,7 +224,7 @@
 ;;         n = 0, else Nat.succ (natLit (n-1)); (None) if NAT-SHAPE does
 ;;         not hold
 ;;   rule: C-NATLIT
-;;   uses: nat-shape?, nat-zero, nat-succ
+;;   uses: nat-shape?, nat-succ, nat-zero, not
 (define (nat-lit-expand env n)
   (cond ((not (nat-shape? env)) (None))
         ((= n 0) (Some (nat-zero)))
@@ -286,7 +287,7 @@
 ;;   post: the strictly increasing list of the constants that these
 ;;         literals abbreviate
 ;;   rule: T-NATLIT, T-STRLIT
-;;   uses: name-insert, nm2, nat-name
+;;   uses: append, names-sorted, nat-name, nm2
 (define (literal-constants k)
   (let nats (list (nat-name) (nm2 "Nat" "zero") (nm2 "Nat" "succ"))
     (cond ((= k 0) (Nil))
@@ -436,10 +437,9 @@
 ;;         if the guard fails, (NeedExtension) with payload (Ext c) if the
 ;;         ID is not allowed.
 ;;   rule: R-NATOP
-;;   uses: env-lookup, constant-validated?, env-mode, scope-env,
-;;         typed-constant?, natop-type, nat-shape?, bool-shape?,
-;;         natop-bool?, whnf-nat-value, natop-guard?, member?,
-;;         natop-compute
+;;   uses: bool-shape?, constant-validated?, env-lookup, env-mode, length,
+;;         member?, nat-shape?, natop-bool?, natop-compute, natop-guard?,
+;;         natop-type, not, nth, scope-env, typed-constant?, whnf-nat-value
 (define (natop-step s op c ls args)
   (let env (scope-env s)
     (match (env-lookup env c)
@@ -474,7 +474,7 @@
 ;;         v4.36.0 (Nat.add … Nat.pow); else (None).  Nat.log2, Nat.pred and
 ;;         every other name are not accelerated.
 ;;   rule: R-NATOP (the list of operations)
-;;   uses: natop-lookup, nat-name
+;;   uses: natop-lookup
 (define (natop-of c)
   (match c
     ((Str p cs) (if (equal p (Str (Anon) "Nat")) (natop-lookup cs) (None)))
@@ -675,10 +675,10 @@
 ;;         fresh variables x, y : Nat.  Then R-NATOP on c agrees with the
 ;;         core rules on all literals (O-LIT-2).
 ;;   rule: NATOP-VALID
-;;   uses: natop-of, env-insert, env-with-mode, constant-name,
-;;         natop-needs, push-locals, empty-context, nat-shape?,
-;;         typed-constant?, natop-type, bool-shape?, natop-bool?,
-;;         validated-ops?, natop-equations-hold?, nat-type
+;;   uses: bool-shape?, constant-name, empty-context, env-insert,
+;;         env-with-mode, nat-shape?, nat-type, natop-bool?,
+;;         natop-equations-hold?, natop-needs, natop-of, natop-type, not,
+;;         push-locals, typed-constant?, validated-ops?
 (define (natop-valid? env c)
   (match (natop-of (constant-name c))
     ((None) (False))
@@ -715,7 +715,8 @@
 ;;         for Nat.pred (needed by sub): a definition of type Nat → Nat
 ;;   rule: NATOP-VALID (an equation that uses an operation needs it
 ;;         validated first)
-;;   uses: env-lookup, constant-validated?, typed-constant?, nat-type, nm2
+;;   uses: all?, constant-validated?, env-lookup, nat-type, nm2,
+;;         typed-constant?
 (define (validated-ops? env names)
   (all? (lambda (n)
           (if (equal n (nm2 "Nat" "pred"))
@@ -730,7 +731,7 @@
 ;;         well typed in s
 ;;   post: (True) only if s ⊢ lhs ≡ rhs for every pair
 ;;   rule: NATOP-VALID
-;;   uses: defeq
+;;   uses: all?, defeq
 (define (equations-hold? s eqs)
   (all? (lambda (pr) (match pr ((MkPair l r) (defeq s l r)))) eqs))
 
@@ -868,8 +869,8 @@
 ;;         the environment with |us| = |ls| universe parameters and the
 ;;         type T; else (None)
 ;;   rule: NATOP-TERM (T-CONST)
-;;   uses: env-lookup, scope-env, constant-uparams, constant-type,
-;;         instantiate-levels, zip-pairs
+;;   uses: constant-type, constant-uparams, env-lookup, instantiate-levels,
+;;         length, scope-env, zip-pairs
 (define (t-const s name ls)
   (match (env-lookup (scope-env s) name)
     ((None) (None))
@@ -965,9 +966,9 @@
 ;;         number of parameters; a constructor with no field fails the Π
 ;;         test.)
 ;;   rule: NATOP-TERM (T-PROJ, field 0)
-;;   uses: app-head, app-args, structure-like?, scope-env, constant-uparams,
-;;         inductive-prop?, instantiate-levels, zip-pairs, constant-type,
-;;         instantiate-params, pi-domain
+;;   uses: app-args, app-head, constant-type, constant-uparams,
+;;         inductive-prop?, instantiate-levels, instantiate-params, length,
+;;         not, pi-domain, scope-env, structure-like?, zip-pairs
 (define (t-proj0 s tm)
   (match tm
     ((None) (None))
@@ -1148,10 +1149,10 @@
 ;;         WellFounded.Nat.eager x ≡ ite (Nat.beq x x = true)
 ;;         (Bool.decEq (Nat.beq x x) true) x x.
 ;;   rule: NATOP-DIV, NATOP-MOD, NATOP-SHR, NATOP-GCD, NATOP-BW, NATOP-TERM
-;;   uses: t-const, t-app, t-proj0, t-succ, t-zero-lit, t-equation?,
-;;         decided-dite?, decided-ite?, wrapper?, go-step?, t-ite,
-;;         t-decidable-prop, with-local, t-dec-eq-true, fix-equation-holds?,
-;;         row-holds?, wf-nat, nat-type, nm2
+;;   uses: decided-dite?, decided-ite?, fix-equation-holds?, go-step?, nm2,
+;;         row-holds?, t-app, t-const, t-dec-eq-true, t-decidable-prop,
+;;         t-equation?, t-ite, t-nat-var, t-proj0, t-succ, t-zero-lit,
+;;         wf-nat, with-local, wrapper?
 (define (fuel-equation-holds? s name tag)
   (let* ((x (t-nat-var 0))
          (y (t-nat-var 1))
@@ -1304,8 +1305,8 @@
 ;;              (λ hy : c₀. go y hy (succ x) x (Nat.lt_succ_self x))
 ;;              (λ _ : ¬c₀. else-val)
 ;;   rule: NATOP-DIV (W-DIV), NATOP-MOD (W-MOD)
-;;   uses: t-app, t-const, t-zero-lit, t-decidable-prop, t-dite, t-lam,
-;;         t-term, t-succ, else-branch, t-equation?, nm2
+;;   uses: else-branch, nm2, t-app, t-const, t-decidable-prop, t-dite,
+;;         t-equation?, t-lam, t-nat-var, t-succ, t-term, t-zero-lit
 (define (wrapper? s wrap go else-val)
   (let* ((x (t-nat-var 0))
          (y (t-nat-var 1))
@@ -1331,8 +1332,9 @@
 ;;              (λ _ : ¬c₁. else-val)
 ;;         with L = Nat.div_rec_fuel_lemma x y f hy h' h
 ;;   rule: NATOP-DIV (G-DIV), NATOP-MOD (G-MOD)
-;;   uses: with-local, t-app, t-domain, t-succ, t-const, t-decidable-prop,
-;;         t-dite, t-lam, t-term, else-branch, t-equation?, nat-type, nm2
+;;   uses: else-branch, nat-type, nm2, t-app, t-const, t-decidable-prop,
+;;         t-dite, t-domain, t-equation?, t-lam, t-nat-var, t-succ, t-term,
+;;         with-local
 (define (go-step? s go add-one else-val)
   (let* ((x (t-nat-var 0))
          (y (t-nat-var 1)))
@@ -1455,8 +1457,7 @@
 ;;         fix._proof_1/_2 at u), or if the helper was checked with an
 ;;         assumed extension.
 ;;   rule: NATOP-TERM (FIX-PARTS)
-;;   uses: t-app-inversion, checked-value, scope-env, defeq, instantiate,
-;;         wf-nat, length
+;;   uses: fix-inversion, length
 (define (fix-parts s helper fn)
   (match (fix-inversion s helper fn)
     ((None) (None))
@@ -1488,7 +1489,7 @@
 ;;   post: the typed f if the checked value of name is Nat.bitwise f
 ;;         (T-APP inversion), else (None)
 ;;   rule: NATOP-BW
-;;   uses: t-app-inversion, checked-value, scope-env, nm2
+;;   uses: checked-value, nm2, nth, scope-env, t-app-inversion
 (define (bitwise-fn s name)
   (match (t-app-inversion s (checked-value (scope-env s) name) (nm2 "Nat" "bitwise") 1)
     ((None) (None))
@@ -1707,7 +1708,7 @@
 ;;         mode NatAssume used at most these IDs, so the constant records
 ;;         all of them (SPEC §9.5).
 ;;   rule: R-NATOP (extension IDs are recorded as assumptions, SPEC §9.5)
-;;   uses: env-mode, name-insert
+;;   uses: env-mode, insert-all
 (define (allowed-assumptions env acc)
   (match (env-mode env)
     ((NatAssume xs) (insert-all xs acc))

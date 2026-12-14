@@ -27,6 +27,15 @@
     (check (null (lean4lisp.meta:audit-report-cross-obligation-gaps report))
            "unexpected cross-obligation gaps: ~S"
            (lean4lisp.meta:audit-report-cross-obligation-gaps report))
+    (check (null (lean4lisp.meta:audit-report-missing-uses report))
+           "missing CONTRACT uses: ~S"
+           (lean4lisp.meta:audit-report-missing-uses report))
+    (check (null (lean4lisp.meta:audit-report-unused-uses report))
+           "unused CONTRACT uses: ~S"
+           (lean4lisp.meta:audit-report-unused-uses report))
+    (check (null (lean4lisp.meta:audit-report-unknown-uses report))
+           "unknown CONTRACT uses: ~S"
+           (lean4lisp.meta:audit-report-unknown-uses report))
     (check (= (length order) (length obs))
            "order length ~D != obligation count ~D" (length order) (length obs))
     ;; Every dependency must precede every dependent in bottom-up order.

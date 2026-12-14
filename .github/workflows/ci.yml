@@ -42,6 +42,8 @@ jobs:
         run: |
           make traceability
           git diff --exit-code doc/TRACEABILITY.md
+      - name: Contract and obligation audit
+        run: make meta-audit
       - name: TCB size
         run: make tcb-size
 

@@ -84,7 +84,7 @@
 ;;   pre:  s a scope, l a level
 ;;   post: (True) iff every parameter of l is in Δ (Δ ⊢ l ok)
 ;;   rule: SPEC §3.2 well-scopedness; T-SORT, T-CONST
-;;   uses: level-params-of, all?, member?
+;;   uses: all?, level-params-of, member?, scope-uparams
 (define (well-scoped? s l)
   (let us (scope-uparams s)
     (all? (lambda (p) (member? p us)) (level-params-of l (Nil)))))
@@ -115,8 +115,9 @@
 ;;   post: on result T: Γ ⊢ c.{ls} : T, with T = type(c)[ls/us]
 ;;   rule: T-CONST     (c.{us} : T) ∈ E, |ls| = |us|, params(ls) ⊆ Δ
 ;;                     ⟹  Γ ⊢ c.{ls} : T[ls/us]
-;;   uses: env-lookup, constant-uparams, constant-type, well-scoped?,
-;;         instantiate-levels, zip-pairs
+;;   uses: all?, constant-type, constant-uparams, env-lookup,
+;;         instantiate-levels, length, not, scope-env, well-scoped?,
+;;         zip-pairs
 (define (infer-const s c ls)
   (match (env-lookup (scope-env s) c)
     ((None) (abort (Reject) "unknown constant"))
@@ -160,7 +161,7 @@
 ;;   post: on result T: Γ ⊢ f a : T, with T = B[a/x]
 ;;   rule: T-APP       Γ ⊢ f : Πx:A. B,  Γ ⊢ a : A',  Γ ⊢ A ≡ A'
 ;;                     ⟹  Γ ⊢ f a : B[a/x]
-;;   uses: ensure-pi, infer, ensure-defeq, instantiate
+;;   uses: ensure-defeq, ensure-pi, infer, instantiate, seq
 (define (infer-app s f a)
   (match (ensure-pi s (infer s f))
     ((Pi dom cod)
@@ -203,10 +204,10 @@
 ;;                     i < n,  c.{ls} ps : Π (b₀ : F₀) … (bₙ₋₁ : Fₙ₋₁), S ps
 ;;                     ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]
 ;;         with the prop restriction (SPEC §4.9 step 5, SOUNDNESS.md R-PROP-1)
-;;   uses: infer, whnf, app-head, app-args, projectable?, length,
-;;         inductive-prop?, proposition?, instantiate-levels, zip-pairs,
-;;         constant-type, constant-uparams, ctor-num-fields, proj-args,
-;;         proj-fields
+;;   uses: app-args, app-head, constant-type, constant-uparams,
+;;         ctor-num-fields, inductive-prop?, infer, instantiate-levels,
+;;         length, not, proj-args, proj-fields, projectable?, proposition?,
+;;         scope-env, whnf, zip-pairs
 (define (infer-proj s sn i x)
   (let* ((st (whnf s (infer s x)))
          (args (app-args st)))
@@ -265,7 +266,7 @@
 ;;         prop: F_i is a proposition, and every field j < i on which a
 ;;         later field type depends is a proof; else abort (Reject).
 ;;   rule: T-PROJ (SPEC §4.9 steps 3 to 5; arena 090, 093, 094)
-;;   uses: proj-pi, bvars-below?, proposition?, instantiate
+;;   uses: bvars-below?, instantiate, not, proj-pi, proposition?
 (define (proj-fields s sn x is-prop j i r)
   (match (proj-pi s r)
     ((Pi d b)

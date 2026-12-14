@@ -86,7 +86,7 @@
 ;;   pre:  v any value without closures
 ;;   post: (True) iff v is a name of the shape ENC-1
 ;;   rule: D-UPARAMS (universe parameters must be names)
-;;   uses: codepoints?
+;;   uses: codepoints?, not
 (define (name? v)
   (match v
     ((Anon) (True))
@@ -112,7 +112,7 @@
 ;;   pre:  xs a list
 ;;   post: (True) iff no two elements of xs are equal
 ;;   rule: D-UPARAMS
-;;   uses: member?
+;;   uses: member?, not
 (define (distinct? xs)
   (match xs
     ((Nil) (True))

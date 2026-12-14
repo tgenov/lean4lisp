@@ -2047,14 +2047,87 @@ static void print_kc_name(Val v, FILE *out) {
     fputc('?', out);
 }
 
-static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv) {
+static void kc_name_buf(Val v, char **buf, size_t *len, size_t *cap) {
+    uint32_t S_ANON = intern("Anon"), S_STR = intern("Str"), S_NUM = intern("Num");
+    #define NB_PUT(ch) do { \
+        if (*len + 2 > *cap) { *cap = *cap ? (*cap) * 2 : 64; *buf = (char *)xrealloc(*buf, *cap); } \
+        (*buf)[(*len)++] = (char)(ch); \
+    } while (0)
+    if (!val_is_con(v)) { NB_PUT('?'); return; }
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    if (c->hdr.tag == S_ANON) {
+        const char *s = "[anonymous]";
+        while (*s) NB_PUT(*s++);
+        return;
+    }
+    if (c->hdr.tag == S_STR && c->hdr.len == 2) {
+        Val p = c->fields[0], cs = c->fields[1];
+        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
+            kc_name_buf(p, buf, len, cap);
+            NB_PUT('.');
+        }
+        while (val_is_con(cs) && VAL_TO_OBJ(cs)->tag == S_CONS) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(cs);
+            if (VAL_IS_SMALL(cell->fields[0])) {
+                uint32_t cp = (uint32_t)VAL_TO_SMALL(cell->fields[0]);
+                if (cp < 0x80) { NB_PUT(cp); }
+                else if (cp < 0x800) { NB_PUT(0xC0 | (cp >> 6)); NB_PUT(0x80 | (cp & 0x3F)); }
+                else if (cp < 0x10000) { NB_PUT(0xE0 | (cp >> 12)); NB_PUT(0x80 | ((cp >> 6) & 0x3F)); NB_PUT(0x80 | (cp & 0x3F)); }
+                else { NB_PUT(0xF0 | (cp >> 18)); NB_PUT(0x80 | ((cp >> 12) & 0x3F)); NB_PUT(0x80 | ((cp >> 6) & 0x3F)); NB_PUT(0x80 | (cp & 0x3F)); }
+            }
+            cs = cell->fields[1];
+        }
+        return;
+    }
+    if (c->hdr.tag == S_NUM && c->hdr.len == 2) {
+        Val p = c->fields[0], k = c->fields[1];
+        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
+            kc_name_buf(p, buf, len, cap);
+            NB_PUT('.');
+        }
+        char tmp[32];
+        int n = VAL_IS_SMALL(k) ? snprintf(tmp, sizeof(tmp), "%" PRId64, VAL_TO_SMALL(k)) : snprintf(tmp, sizeof(tmp), "?");
+        for (int i = 0; i < n; i++) NB_PUT(tmp[i]);
+        return;
+    }
+    NB_PUT('?');
+    #undef NB_PUT
+}
+
+static char *kc_name_to_str(Val v) {
+    char *buf = NULL; size_t len = 0, cap = 0;
+    kc_name_buf(v, &buf, &len, &cap);
+    if (!buf) { buf = (char *)xmalloc(1); }
+    buf[len] = '\0';
+    return buf;
+}
+
+static void axiom_set_add(char ***arr, size_t *n, size_t *cap, const char *name) {
+    for (size_t i = 0; i < *n; i++) {
+        if (strcmp((*arr)[i], name) == 0) return;
+    }
+    if (*n == *cap) {
+        *cap = *cap ? (*cap) * 2 : 16;
+        *arr = (char **)xrealloc(*arr, (*cap) * sizeof(char *));
+    }
+    size_t slen = strlen(name) + 1;
+    char *copy = (char *)xmalloc(slen);
+    memcpy(copy, name, slen);
+    (*arr)[(*n)++] = copy;
+}
+
+static int cmp_cstr(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms) {
     double t_start = now_sec();
     size_t flen = 0;
     uint8_t *octets = read_octets(path, &flen);
 
     uint32_t S_ITEMS = intern("Items"), S_CHECK = intern("Check"), S_PENDING = intern("Pending");
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
-    uint32_t S_UNSUP = intern("Unsupported");
+    uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
 
     /* Line 1 -> read-header */
     if (flen == 0) {
@@ -2139,6 +2212,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
     double t_check_start = now_sec();
     uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
+    char **seen_axioms = NULL; size_t n_axioms = 0, cap_axioms = 0;
     Val vname = g_val_nil;
     Val *chk_roots[3] = { &env, &items, &vname };
     g_ext_roots = chk_roots; g_next_roots = 3;
@@ -2173,8 +2247,32 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             const char *st_str = "UNKNOWN", *cat_str = "INTERNAL";
             if (!rc.is_abort && val_is_con(rc.v1) && VAL_TO_OBJ(rc.v1)->tag == S_OK) {
                 env = ((ConObj *)VAL_TO_OBJ(rc.v1))->fields[0];
-                n_acc++;
-                st_str = "ACCEPTED"; cat_str = "OK";
+                bool policy_fail = false;
+                if (!emit_tsv) {
+                    Val lu_args[2] = { env, vname };
+                    Result lu = kc_run("env-lookup", lu_args, 2, fuel);
+                    if (!lu.is_abort && val_is_con(lu.v1) && VAL_TO_OBJ(lu.v1)->tag == S_SOME) {
+                        Val cval = ((ConObj *)VAL_TO_OBJ(lu.v1))->fields[0];
+                        if (val_is_con(cval) && VAL_TO_OBJ(cval)->tag == S_CONSTANT && VAL_TO_OBJ(cval)->len >= 8) {
+                            Val ax = ((ConObj *)VAL_TO_OBJ(cval))->fields[7];
+                            while (val_is_con(ax) && VAL_TO_OBJ(ax)->tag == S_CONS) {
+                                ConObj *ac = (ConObj *)VAL_TO_OBJ(ax);
+                                char *aname = kc_name_to_str(ac->fields[0]);
+                                axiom_set_add(&seen_axioms, &n_axioms, &cap_axioms, aname);
+                                free(aname);
+                                if (no_axioms) policy_fail = true;
+                                ax = ac->fields[1];
+                            }
+                        }
+                    }
+                }
+                if (policy_fail) {
+                    n_rej++;
+                    st_str = "REJECTED"; cat_str = "AXIOM-POLICY";
+                } else {
+                    n_acc++;
+                    st_str = "ACCEPTED"; cat_str = "OK";
+                }
             } else if (rc.is_abort && val_is_con(rc.v1)) {
                 uint32_t tag = VAL_TO_OBJ(rc.v1)->tag;
                 if (tag == S_REJECT) { n_rej++; st_str = "REJECTED"; cat_str = "KERNEL-RULE"; }
@@ -2210,8 +2308,23 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
     if (emit_tsv) {
         printf("COUNT\t%" PRIu64 "\n", n_total);
+        for (size_t i = 0; i < n_axioms; i++) free(seen_axioms[i]);
+        free(seen_axioms);
         return (n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0);
     }
+    if (n_axioms > 0) {
+        qsort(seen_axioms, n_axioms, sizeof(char *), cmp_cstr);
+        fputs("AXIOMS: ", stdout);
+        for (size_t i = 0; i < n_axioms; i++) {
+            if (i > 0) fputs(", ", stdout);
+            fputs(seen_axioms[i], stdout);
+            free(seen_axioms[i]);
+        }
+        fputc('\n', stdout);
+    } else {
+        fputs("AXIOMS: none\n", stdout);
+    }
+    free(seen_axioms);
     double t_check = now_sec() - t_check_start;
     double t_all = now_sec() - t_start;
     const char *verdict = (n_rej > 0) ? "REJECTED" : ((n_unk > 0) ? "UNKNOWN" : "ACCEPTED");
@@ -2224,14 +2337,14 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
  * (h) Command line
  *   kc-interp PROGRAM.kc... --call FN [--args TEXT | --args-file PATH]
  *             [--json-file PATH] [--fuel N] [--time]
- *   kc-interp KERNEL_FILES... --check-export FILE.ndjson [--fuel N] [--progress]
+ *   kc-interp KERNEL_FILES... --check-export FILE.ndjson [--fuel N] [--progress] [--no-axioms]
  * ===================================================================== */
 int main(int argc, char **argv) {
     char **files = (char **)xmalloc((size_t)(argc + 1) * sizeof(char *));
     int nfiles = 0;
     const char *call_fn = NULL, *args_text = "", *args_file = NULL, *json_file = NULL, *check_export = NULL;
     int64_t fuel = DEFAULT_FUEL;
-    bool show_time = false, progress = false, emit_tsv = false;
+    bool show_time = false, progress = false, emit_tsv = false, no_axioms = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--call") == 0 && i + 1 < argc) call_fn = argv[++i];
@@ -2243,10 +2356,11 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--fuel") == 0 && i + 1 < argc) fuel = strtoll(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--time") == 0) show_time = true;
         else if (strcmp(argv[i], "--progress") == 0) progress = true;
+        else if (strcmp(argv[i], "--no-axioms") == 0) no_axioms = true;
         else files[nfiles++] = argv[i];
     }
     if (!call_fn && !check_export) {
-        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson | --certify-export FILE.ndjson)\n");
+        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson [--no-axioms] | --certify-export FILE.ndjson)\n");
         return 1;
     }
 
@@ -2257,7 +2371,7 @@ int main(int argc, char **argv) {
     kc_load_program(files, nfiles);
 
     if (check_export) {
-        return run_check_export(check_export, fuel, progress, emit_tsv);
+        return run_check_export(check_export, fuel, progress, emit_tsv, no_axioms);
     }
 
     Val *args = NULL;

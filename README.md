@@ -46,10 +46,10 @@ The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`, 4,507 
 The certified kernel is written in KC, a minimal pure first-order calculus specified in [doc/design/calculus.md](doc/design/calculus.md) (ARCHITECTURE.md ADR-015):
 
 - **Kernel (`kernel/*.kc`, 3,542 LOC):** complete Lean 4 kernel (including nested inductives, validated Nat/String literals, and the NDJSON export reader `kernel/export.kc`). Every function has a `CONTRACT` header; all 23 proof obligations in [CORRECTNESS.md](CORRECTNESS.md) are discharged in [doc/proofs/](doc/proofs/).
-- **Three independent reference interpreters** + **untrusted SBCL compiler** (`kc/compile.lisp`), verified byte-for-byte by `make kc-diff` (646 cases including 300 random programs, 0 failures):
+- **Three independent reference interpreters** + **untrusted SBCL compiler** (`kc/compile.lisp`), verified byte-for-byte by `make kc-diff` (646 cases including 300 random programs, 0 failures; this defends against *runtime and compiler* bugs, not *specification* bugs, since all four paths execute `kernel/*.kc`):
   - `kc/ref/interp.lisp` (433 LOC; certified path with CL driver: 4,492 LOC)
   - `kc/ref/interp.py` (451 LOC; 3,993 LOC with `kernel/*.kc`)
-  - `kc/ref/interp.c` (2,054 LOC, zero-dependency C11 with mid-run copying GC; **5,596 LOC total with `kernel/*.kc` and zero SBCL/CL dependency**).
+  - `kc/ref/interp.c` (~2,170 LOC, zero-dependency C11 with mid-run copying GC, axiom reporting, and `--no-axioms`; **~5,710 LOC total with `kernel/*.kc` and zero SBCL/CL dependency**).
 - **Certification:** `--certify` re-reads and re-checks the export on `kc/ref/interp.lisp`; `--certify-c` runs the standalone C11 interpreter (`build/kc-interp`) in a subprocess, removing SBCL from the certified trust chain.
 
 ```sh
@@ -59,7 +59,7 @@ lean4lisp check --engine kc-ref FILE           # KC kernel on the Lisp reference
 lean4lisp check --engine kc --reader kc FILE   # read the export file with kernel/export.kc
 lean4lisp check --certify FILE                 # re-read & re-check via kc/ref/interp.lisp
 lean4lisp check --certify-c FILE               # re-read & re-check via C11 build/kc-interp (no SBCL)
-build/kc-interp --check-export FILE kernel/*.kc # standalone C11 certified checker
+build/kc-interp --check-export FILE [--no-axioms] kernel/*.kc  # standalone C11 certified checker
 make kc-c         # compile build/kc-interp (C11, -Wall -Wextra)
 make kc-test      # Lisp tests of the KC paths, then the level benchmark
 make kc-diff      # CL ref, Python ref, C11 ref and compiled path must agree (4-way)

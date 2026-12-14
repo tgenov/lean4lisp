@@ -68,9 +68,9 @@
 ;;         the pairs (original body, translated body) of the original
 ;;         constructors, opened with the parameters.
 ;;   rule: I-NESTED
-;;   uses: param-scope, original-bodies, translate-types, translate-auxes,
-;;         translated-types, type-names, ctor-names-of-types, append,
-;;         body-pairs
+;;   uses: append, body-pairs, ctor-names-of-types, empty-context,
+;;         original-bodies, param-scope, translate-auxes, translate-types,
+;;         translated-auxes, translated-types, type-names
 (define (nested-translate env us p types)
   (match types
     ((Cons t0 rest)
@@ -209,7 +209,7 @@
 ;;   pre:  a an auxiliary type
 ;;   post: the list of (MkPair c body) of its constructors (untranslated)
 ;;   rule: I-NESTED
-;;   uses: none
+;;   uses: map-list
 (define (aux-ctor-bodies a)
   (match a
     ((Aux n key j ty cs)
@@ -268,9 +268,10 @@
 ;;         mentions a field (a loose bound variable) [LEAN] or if |ls| is
 ;;         not the universe arity of J.
 ;;   rule: I-NESTED
-;;   uses: app-head, app-args, lookup-kind, take, drop, length, int<=,
-;;         all?, mentions?, block-and-aux-names, bvars-below?, env-lookup,
-;;         constant-uparams, apply-args, find-aux, make-auxes, aux-app
+;;   uses: all?, app-args, app-head, apply-args, aux-app,
+;;         block-and-aux-names, bvars-below?, constant-uparams, drop,
+;;         env-lookup, find-aux, int<=, length, lookup-kind, make-auxes,
+;;         mentions?, not, take
 (define (occurrence cx st e)
   (match cx
     ((NestCtx env us p names reserved first)
@@ -365,9 +366,9 @@
 ;;         types lacks manifest parameter binders; an inconsistent block of
 ;;         J is a kernel bug (internal abort).
 ;;   rule: I-NESTED
-;;   uses: env-lookup, constant-kind, constant-type, instantiate-levels,
-;;         strip-params, fresh-aux-name, aux-ctors, apply-args, append,
-;;         length
+;;   uses: append, apply-args, aux-ctors, constant-kind, constant-type,
+;;         env-lookup, fresh-aux-name, instantiate-levels, length,
+;;         nest-env, strip-params
 (define (make-aux-list cx st members subst ls pargs)
   (match members
     ((Nil) st)
@@ -402,7 +403,8 @@
 ;;         subst applied and its parameter binders instantiated by pargs.
 ;;         Aborts (Unsupported) if it lacks the manifest parameter binders.
 ;;   rule: I-NESTED
-;;   uses: env-lookup, constant-type, instantiate-levels, strip-params
+;;   uses: constant-type, env-lookup, instantiate-levels, nest-env,
+;;         strip-params
 (define (aux-ctors cx n ctors i subst pargs)
   (match ctors
     ((Nil) (Nil))
@@ -419,8 +421,8 @@
 ;;         recursor name and its constructor names n.0 … n.(nc-1) are not
 ;;         in E, not names of the block and not auxiliary names
 ;;   rule: I-NESTED (the auxiliary names are internal and fresh)
-;;   uses: int-digits, append, rec-name, aux-ctor-names, all?, env-lookup,
-;;         member?, taken-names
+;;   uses: all?, append, aux-ctor-names, env-lookup, int-digits, member?,
+;;         not, rec-name, taken-names
 (define (fresh-aux-name cx st nc k)
   (match cx
     ((NestCtx env us p names reserved first)
@@ -500,7 +502,7 @@
 ;;   pre:  tcs a list of (MkPair c body'), body' opened with the parameters
 ;;   post: the list of (IndCtor c (Π ps, body'))
 ;;   rule: I-NESTED
-;;   uses: close-pis
+;;   uses: close-pis, map-list
 (define (close-ctors sp tcs)
   (map-list (lambda (tc) (match tc ((MkPair n b) (IndCtor n (close-pis sp 0 b))))) tcs))
 
@@ -509,7 +511,7 @@
 ;;   post: the list of (MkPair body body') for every original constructor,
 ;;         in block order
 ;;   rule: I-NESTED (the translation back is checked on them)
-;;   uses: append
+;;   uses: append, map2
 (define (body-pairs origs tcs)
   (match origs
     ((Nil) (Nil))
@@ -540,7 +542,8 @@
 ;;         that is not applied to exactly the parameters is a kernel bug:
 ;;         internal abort.
 ;;   rule: I-NESTED (translation back)
-;;   uses: app-head, aux-of-type, aux-of-ctor, restore-app, restore-node
+;;   uses: app-args, app-head, apply-args, aux-of-ctor, aux-of-type,
+;;         head-levels, restore-app, restore-node, tr-auxes
 (define (restore-open tr e)
   (match (app-head e)
     ((Const n ls)
@@ -574,7 +577,7 @@
 ;;         constructor
 ;;   post: e with its parts translated back; aux_k.rec ↦ I_1.rec_k
 ;;   rule: I-NESTED (translation back)
-;;   uses: aux-rec-index, rec-k-name, tr-first, restore-open
+;;   uses: aux-rec-index, rec-k-name, restore-open, tr-auxes, tr-first
 (define (restore-node tr e)
   (match e
     ((Const n ls) (match (aux-rec-index n (tr-auxes tr) 1)
@@ -689,7 +692,8 @@
 ;;   post: every internal name: the auxiliary types, their recursors and
 ;;         their constructors
 ;;   rule: I-NESTED (no auxiliary name remains)
-;;   uses: aux-names, all-aux-ctor-names, map-list, rec-name, append
+;;   uses: all-aux-ctor-names, append, aux-names, map-list, rec-name,
+;;         tr-auxes
 (define (tr-aux-names tr)
   (let ns (aux-names (tr-auxes tr))
     (append ns (append (map-list (lambda (n) (rec-name n)) ns) (all-aux-ctor-names (tr-auxes tr))))))
@@ -723,9 +727,9 @@
 ;;         derived data of the original block (I-EXPORT, numNested = the
 ;;         number of auxiliary types)
 ;;   rule: I-NESTED, I-CTOR, I-REC, I-EXPORT
-;;   uses: type-names, block-axioms, original-view, stage-types,
-;;         stage-ctors, check-original-ctors, check-bodies, restore-gens,
-;;         stage-recs, self-check, compare-claims, length, tr-auxes, seq
+;;   uses: block-axioms, check-bodies, check-original-ctors,
+;;         compare-claims, length, original-view, restore-gens, self-check,
+;;         stage-ctors, stage-recs, stage-types, type-names
 (define (finish-nested env tr blk gens is-rec is-refl k claims)
   (match tr
     ((Translation sp origs auxes types bodies)
@@ -816,7 +820,8 @@
 ;;         translation can drop an argument of As, so the translated block
 ;;         alone does not show this (R-NEST-1).
 ;;   rule: I-CTOR, I-NESTED (SPEC §7.7.1, checks after the translation back)
-;;   uses: ensure-sort, infer, ctor-params, scope-ctx, ctor-specs, all?
+;;   uses: all?, ctor-params, ctor-specs, empty-context, ensure-sort,
+;;         infer, scope-ctx
 (define (check-original-ctors env4 oblk sp origs)
   (match oblk
     ((Block us p names pctx lvl types ctors)

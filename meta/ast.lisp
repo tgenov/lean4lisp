@@ -151,8 +151,10 @@ Strips parenthetical notes and stops before trailing prose commentary (';' or '.
            (push (trim-ws (subseq body 8)) (gethash "uses" sections)))
           ((eql 0 (search " CONTRACT" body))
            (setf current nil))
-          (current
-           (push (trim-ws body) (gethash current sections))))))
+          ((and current (>= (length body) 4) (string= (subseq body 0 4) "    "))
+           (push (trim-ws body) (gethash current sections)))
+          (t
+           (setf current nil)))))
     (flet ((join-sec (k)
              (let ((ls (nreverse (gethash k sections))))
                (format nil "~{~A~^ ~}" ls))))

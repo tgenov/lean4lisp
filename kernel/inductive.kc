@@ -83,10 +83,10 @@
 ;;         (CtorK) and the generated recursors (RecK) of the block
 ;;         (O-IND-1 … O-IND-5, O-NEST)
 ;;   rule: I-FRESH, D-UPARAMS, I-CLOSED, I-NESTED
-;;   uses: type-names, ctor-names-of-types, map-rec-names, append,
-;;         check-block-fresh, check-uparams, check-num-params,
-;;         check-block-closed, nested-translate, check-nested-fresh,
-;;         check-block
+;;   uses: append, check-block, check-block-closed, check-block-fresh,
+;;         check-nested-fresh, check-num-params, check-uparams,
+;;         ctor-names-of-types, map-rec-names, nested-translate, seq,
+;;         type-names
 (define (check-inductive env us p types claims)
   (let* ((names (type-names types))
          (all-names (append names (append (ctor-names-of-types types) (map-rec-names names))))
@@ -109,10 +109,11 @@
 ;;         the block; for (Some tr), env' is finish-nested
 ;;   rule: I-TYPE, I-MUTUAL, I-CTOR, I-UNIV, I-POS, I-RESULT, I-ELIM, I-K,
 ;;         I-REC, I-EXPORT
-;;   uses: type-names, check-types, stage-types, check-ctors, with-ctors,
-;;         block-rec?, block-reflexive?, block-axioms, stage-ctors,
-;;         large-elim?, k-like?, elim-name, generate-recursors, stage-recs,
-;;         self-check, compare-claims, finish-nested
+;;   uses: block-axioms, block-rec?, block-reflexive?, check-ctors,
+;;         check-types, compare-claims, elim-name, empty-context,
+;;         finish-nested, generate-recursors, k-like?, large-elim?,
+;;         self-check, seq, stage-ctors, stage-recs, stage-types,
+;;         type-names, with-ctors
 (define (check-block env us p types claims nest)
   (let* ((names (type-names types))
          (blk0 (check-types (Scope env us (empty-context)) us p names types)) ; I-TYPE, I-MUTUAL
@@ -192,7 +193,7 @@
 ;;   post: on return: the block has at least one type, no name of all-names
 ;;         is in E, and the names are pairwise distinct
 ;;   rule: I-FRESH
-;;   uses: all?, env-lookup, distinct?
+;;   uses: all?, distinct?, env-lookup, not
 (define (check-block-fresh env types all-names)
   (cond
     ((equal types (Nil)) (abort (Reject) "an inductive declaration must declare at least one type"))
@@ -205,7 +206,7 @@
 ;;   pre:  p any value
 ;;   post: on return: p is an integer ≥ 0
 ;;   rule: SPEC §7.7 (input: the number of parameters)
-;;   uses: none
+;;   uses: not
 (define (check-num-params p)
   (if (and (int? p) (not (< p 0)))
       (True)
@@ -216,7 +217,7 @@
 ;;   post: on return: every type and every constructor type has no loose
 ;;         bound variable and no free variable
 ;;   rule: I-CLOSED
-;;   uses: check-closed, check-ctors-closed
+;;   uses: check-closed, check-ctors-closed, seq
 (define (check-block-closed types)
   (match types
     ((Nil) (True))
@@ -229,7 +230,7 @@
 ;;   pre:  ctors a list of (IndCtor name type)
 ;;   post: on return: every constructor type is closed
 ;;   rule: I-CLOSED
-;;   uses: check-closed
+;;   uses: check-closed, seq
 (define (check-ctors-closed ctors)
   (match ctors
     ((Nil) (True))
@@ -245,7 +246,7 @@
 ;;         by whnf at each binder, with the parameter types P of the first
 ;;         type (pctx) and P_j ≡ P, and ℓ_j == ℓ (ℓ = ℓ_1)
 ;;   rule: I-TYPE, I-MUTUAL
-;;   uses: check-type, check-more-types
+;;   uses: check-more-types, check-type, scope-ctx
 (define (check-types s0 us p names types)
   (match types
     ((Cons t0 rest)
@@ -346,7 +347,7 @@
 ;;   post: env plus each type of blk as a constant of kind InductiveK with
 ;;         the given flags and axiom set
 ;;   rule: SPEC §7.7 (staging [ARCH]; the types enter E only in the result)
-;;   uses: env-insert, ctor-names
+;;   uses: stage-type-list
 (define (stage-types env blk is-rec is-refl axioms)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -372,7 +373,7 @@
 ;;   pre:  every check of the constructors passed; env has the types
 ;;   post: env plus each constructor of blk as a constant of kind CtorK
 ;;   rule: SPEC §7.7 (staging)
-;;   uses: env-insert, nth
+;;   uses: stage-ctor-list
 (define (stage-ctors env blk axioms)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -500,8 +501,8 @@
 ;;         every field passed I-UNIV and I-POS; R = I_owner.{us} ps idx
 ;;         syntactically (I-RESULT)
 ;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
-;;   uses: ensure-sort, infer, ctor-params, ctor-fields, check-result,
-;;         length
+;;   uses: check-result, ctor-fields, ctor-params, empty-context,
+;;         ensure-sort, infer, length
 (define (check-ctor env1 blk owner tname cidx c)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -573,8 +574,8 @@
 ;;         kernel/nested.kc replaced every such occurrence that is manifest,
 ;;         so only whnf exposes this one (SPEC §7.7 I-NESTED).
 ;;   rule: I-POS, I-NESTED
-;;   uses: whnf, mentions?, scope-push, scope-depth, open-body,
-;;         block-occurrence, nested?
+;;   uses: block-occurrence, mentions?, nested?, not, open-body,
+;;         scope-depth, scope-push, whnf
 (define (positivity s blk ty nys)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -599,7 +600,8 @@
 ;;         the block), and a block type occurs in the first nparams(J)
 ;;         arguments As
 ;;   rule: I-NESTED
-;;   uses: app-head, app-args, lookup-kind, take, all?, mentions?
+;;   uses: all?, app-args, app-head, lookup-kind, mentions?, not,
+;;         scope-env, take
 (define (nested? s e names)
   (match (app-head e)
     ((Const n ls) (match (lookup-kind (scope-env s) n)
@@ -620,8 +622,8 @@
 ;;         idx.  If the head is a block type but one condition fails: abort
 ;;         (Reject).
 ;;   rule: I-POS (last case), I-RESULT
-;;   uses: app-head, app-args, position, params-as-levels, nth, length,
-;;         take, drop, fvar-range, all?, mentions?, type-nindices
+;;   uses: all?, app-args, app-head, drop, fvar-range, length, mentions?,
+;;         not, nth, params-as-levels, position, take, type-nindices
 (define (block-occurrence blk e)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -681,7 +683,7 @@
 ;;   pre:  blk with its CtorInfos
 ;;   post: (True) iff some constructor of the block has a recursive field
 ;;   rule: I-EXPORT (block-wide isRec, SPEC §7.7)
-;;   uses: all?
+;;   uses: all?, not
 (define (block-rec? blk)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -694,7 +696,7 @@
 ;;   post: (True) iff some recursive field of the block has a non-empty
 ;;         telescope ys
 ;;   rule: I-EXPORT (block-wide isReflexive, SPEC §7.7)
-;;   uses: all?
+;;   uses: all?, not
 (define (block-reflexive? blk)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -710,7 +712,7 @@
 ;;         every field is a proof (its sort level == 0) or occurs directly
 ;;         as an index argument of the constructor's result type
 ;;   rule: I-ELIM [MATH]
-;;   uses: level<=, fields-elim-ok?
+;;   uses: fields-elim-ok?, length, level<=
 (define (large-elim? blk)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -782,7 +784,7 @@
 ;;   pre:  rcs a list of RecClaims; acc the name found so far
 ;;   post: as elim-name, for the claims rcs
 ;;   rule: I-EXPORT
-;;   uses: list?, length, name?, member?
+;;   uses: list?, member?, name?, not
 (define (claimed-elim-name us rcs large acc)
   (match rcs
     ((Nil) acc)
@@ -853,7 +855,7 @@
 ;;         of SPEC §7.7 I-REC, and the list of rule types
 ;;         Π ps motives minors bs, motive_k idx_c (c ps bs)
 ;;   rule: I-REC, I-K (O-IND-4)
-;;   uses: params-as-levels, push-motives, push-minors, gen-recs
+;;   uses: gen-recs, push-minors, push-motives
 (define (generate-recursors env2 blk elim k axioms)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1009,8 +1011,8 @@
 ;;         (t : I_j ps is), motive_j is t; the rules of the constructors of
 ;;         I_j, in order; their rule types
 ;;   rule: I-REC, I-K
-;;   uses: open-pis, type-app, scope-push, scope-depth, close-pis,
-;;         ctors-of, gen-rules, rule-types, length
+;;   uses: apply-args, close-pis, ctors-of, fvar-range, gen-rules, length,
+;;         open-pis, rec-name, rule-types, scope-depth, scope-push, type-app
 (define (gen-rec sn blk t j rec-us k axioms)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1060,8 +1062,8 @@
 ;;         position
 ;;   post: (Rule c nfields rhs) as in gen-rules, rhs closed
 ;;   rule: I-REC
-;;   uses: scope-depth, open-pis, fvar-range, ih-values, apply-args, append,
-;;         close-lams
+;;   uses: append, apply-args, close-lams, fvar-range, ih-values, length,
+;;         open-pis, scope-depth
 (define (gen-rule sn blk ic rec-us)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1141,8 +1143,8 @@
 ;;         failure is a kernel bug: internal abort (MatchFailure), never
 ;;         (Ok …).
 ;;   rule: I-REC (self-check [ARCH])
-;;   uses: whnf, infer, constant-uparams, constant-type, constant-kind,
-;;         rules-typed?
+;;   uses: constant-kind, constant-name, constant-type, constant-uparams,
+;;         empty-context, infer, rules-typed?, whnf
 (define (self-check env3 gens)
   (match gens
     ((Nil) (True))
@@ -1183,7 +1185,7 @@
 ;;         recursor claims (types and rhs: syntactically equal, or well
 ;;         typed and then definitionally equal)
 ;;   rule: I-EXPORT (O-IND-5)
-;;   uses: compare-types, compare-ctors, compare-recs
+;;   uses: compare-ctors, compare-recs, compare-types, seq
 (define (compare-claims env3 blk claims gens is-rec is-refl k nnested)
   (match claims
     ((NoClaims) (True))
@@ -1196,7 +1198,7 @@
 ;;   pre:  claimed, derived values without closures
 ;;   post: on return: claimed = derived; else abort (Reject)
 ;;   rule: I-EXPORT
-;;   uses: none
+;;   uses: append
 (define (claim= what claimed derived)
   (if (equal claimed derived) (True) (abort (Reject) (append "export data mismatch: " what))))
 
@@ -1207,7 +1209,7 @@
 ;;         ctors, numNested (nnested), isRec and isReflexive of the derived
 ;;         type
 ;;   rule: I-EXPORT
-;;   uses: length, compare-type-list
+;;   uses: compare-type-list, length, list?
 (define (compare-types blk tcs is-rec is-refl nnested)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1219,7 +1221,7 @@
 ;;   pre:  tcs and types lists of the same length
 ;;   post: as compare-types, pairwise
 ;;   rule: I-EXPORT
-;;   uses: claim=, ctor-names, checks
+;;   uses: checks, claim=, ctor-names, seq
 (define (compare-type-list blk tcs types is-rec is-refl nnested)
   (match blk
     ((Block us p names pctx lvl all-types ctors)
@@ -1258,7 +1260,8 @@
 ;;         names a derived constructor and has its level parameters, type,
 ;;         induct, cidx, numParams and numFields, and no name appears twice
 ;;   rule: I-EXPORT
-;;   uses: length, compare-ctor-list, ctor-claim-names, distinct?
+;;   uses: compare-ctor-list, ctor-claim-names, distinct?, length, list?,
+;;         not, seq
 (define (compare-ctors blk ccs)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1297,7 +1300,7 @@
 ;;   post: on return: each claim names a derived constructor and has its
 ;;         data (compare-ctors)
 ;;   rule: I-EXPORT
-;;   uses: find-ctor-info, claim=, nth, checks
+;;   uses: checks, claim=, find-ctor-info, nth, seq
 (define (compare-ctor-list blk ccs)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1326,7 +1329,7 @@
 ;;         level parameters, all, numParams, numIndices, numMotives,
 ;;         numMinors, k, type and rules (compare-rec)
 ;;   rule: I-EXPORT
-;;   uses: length, compare-gens
+;;   uses: compare-gens, length, list?
 (define (compare-recs env3 blk rcs gens k)
   (if (and (list? rcs) (= (length rcs) (length gens)))
       (compare-gens env3 blk rcs gens k)
@@ -1336,7 +1339,7 @@
 ;;   pre:  as compare-recs
 ;;   post: as compare-recs, for each element of gens
 ;;   rule: I-EXPORT
-;;   uses: rec-claims-named, compare-rec, constant-name
+;;   uses: compare-rec, constant-name, rec-claims-named, seq
 (define (compare-gens env3 blk rcs gens k)
   (match gens
     ((Nil) (True))
@@ -1371,8 +1374,9 @@
 ;;         in order, with nfields equal and each rhs the generated rhs
 ;;         (claimed-expr= with the rule type)
 ;;   rule: I-EXPORT
-;;   uses: claim=, constant-uparams, constant-kind, constant-type,
-;;         claimed-expr=, compare-rules, length, checks
+;;   uses: checks, claim=, claimed-expr=, compare-rules, constant-kind,
+;;         constant-type, constant-uparams, empty-context, length, list?,
+;;         seq
 (define (compare-rec env3 blk rc c rts k)
   (match blk
     ((Block us p names pctx lvl types ctors)
@@ -1399,7 +1403,7 @@
 ;;         the generated rule, and its rhs is the generated rhs
 ;;         (claimed-expr= with the rule type)
 ;;   rule: I-EXPORT
-;;   uses: claim=, claimed-expr=
+;;   uses: claim=, claimed-expr=, seq
 (define (compare-rules s crules rules rts)
   (match crules
     ((Nil) (True))
@@ -1426,7 +1430,7 @@
 ;;         conversion (proof irrelevance) never sees an ill-typed claim
 ;;         (arena rec-rule-proof-irrel, rec-type-proof-irrel).
 ;;   rule: I-EXPORT
-;;   uses: check-closed, defeq, infer, ensure-sort
+;;   uses: append, check-closed, defeq, ensure-sort, infer, seq
 (define (claimed-expr= s what claimed generated rt)
   (if (equal claimed generated)
       (True)

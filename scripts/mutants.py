@@ -1202,6 +1202,32 @@ MUTANTS = [
      "DEFAULT_FUEL = 10000000000 ", "DEFAULT_FUEL = 1000000000 "),
     ("default-fuel-tick-ratio-differs", "src/shell/kc-driver.lisp",
      "(defparameter *kc-fuel-per-cl-tick* 100\n", "(defparameter *kc-fuel-per-cl-tick* 10\n"),
+    # Standalone C11 KC reference interpreter (kc/ref/interp.c): tested by
+    # compiling build/kc-interp, running kc/test/diff.py --c-vs-py, and
+    # checking standalone --check-export axiom reporting & --no-axioms.
+    ("kc-c-bigint-carry-lost", "kc/ref/interp.c",
+     "        carry = s >> 32;", "        carry = 0;"),
+    ("kc-c-div-by-zero-unchecked", "kc/ref/interp.c",
+     "        if (vals[1] == VAL_SMALL(0)) return (Result){ true, g_val_typeerr, kc_list(vals, 2) };",
+     "        if (0 && vals[1] == VAL_SMALL(0)) return (Result){ true, g_val_typeerr, kc_list(vals, 2) };"),
+    ("kc-c-bools-swapped", "kc/ref/interp.c",
+     "static inline Val kc_bool(bool b) { return b ? g_val_true : g_val_false; }",
+     "static inline Val kc_bool(bool b) { return b ? g_val_false : g_val_true; }"),
+    ("kc-c-closure-bit-lost", "kc/ref/interp.c",
+     "    uint64_t info = (h & ~INFO_CLOSURE_BIT) | cbit;",
+     "    uint64_t info = (h & ~INFO_CLOSURE_BIT);"),
+    ("kc-c-hc-compares-tag-only", "kc/ref/interp.c",
+     "                if (c->fields[i] != fields[i]) { eq = false; break; }",
+     "                if (0 && c->fields[i] != fields[i]) { eq = false; break; }"),
+    ("kc-c-json-lone-surrogate", "kc/ref/interp.c",
+     "    if (hi >= 0xDC00 && hi <= 0xDFFF) j_bad(p);",
+     "    if (hi >= 0xDC00 && hi <= 0xDBFF) j_bad(p);"),
+    ("kc-c-json-depth-off-by-one", "kc/ref/interp.c",
+     "    if (depth > 512) j_bad(p);",
+     "    if (depth > 513) j_bad(p);"),
+    ("kc-c-no-axioms-ignored", "kc/ref/interp.c",
+     "                                if (no_axioms) policy_fail = true;",
+     "                                if (0 && no_axioms) policy_fail = true;"),
 ]
 
 # Equivalent mutants: defence-in-depth checks that no test input can
@@ -1258,6 +1284,43 @@ def run_mutant(root, rel, old, new):
         open(path, "w", encoding="utf-8").write(text.replace(old, new))
         env = dict(os.environ, L4L_SEED="1", L4L_CASES="100", L4L_FAIL_FAST="1",
                    XDG_CACHE_HOME=os.path.join(tmp, "cache"))
+        if rel == "kc/ref/interp.c":
+            try:
+                os.makedirs(os.path.join(dst, "build"), exist_ok=True)
+                cc = subprocess.run(
+                    ["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L",
+                     "kc/ref/interp.c", "-o", "build/kc-interp"],
+                    cwd=dst, env=env, capture_output=True, text=True, timeout=120)
+                if cc.returncode != 0:
+                    return "killed"
+                rd = subprocess.run(
+                    [sys.executable, "kc/test/diff.py", "--c-vs-py", "--random", "0", "--fail-fast"],
+                    cwd=dst, env=env, capture_output=True, text=True, timeout=300)
+                if rd.returncode != 0:
+                    return "killed"
+                # Also verify standalone --check-export axiom reporting & --no-axioms.
+                ax_file = os.path.join(tmp, "axiom.ndjson")
+                open(ax_file, "w", encoding="utf-8").write(
+                    '{"meta":{"formatVersion":"3.1.0"}}\n'
+                    '{"in":1,"str":{"pre":0,"str":"P"}}\n'
+                    '{"ie":1,"sort":0}\n'
+                    '{"axiom":{"name":1,"levelParams":[],"type":1}}\n')
+                kfiles = [os.path.join("kernel", f + ".kc") for f in
+                          ["level", "name", "expr", "subst", "context", "env", "reduce",
+                           "defeq", "infer", "decl", "literal", "inductive", "nested", "quot", "export"]]
+                ra = subprocess.run(
+                    ["./build/kc-interp", "--check-export", ax_file] + kfiles,
+                    cwd=dst, env=env, capture_output=True, text=True, timeout=60)
+                if ra.returncode != 0 or "AXIOMS: P" not in ra.stdout:
+                    return "killed"
+                rn = subprocess.run(
+                    ["./build/kc-interp", "--check-export", ax_file, "--no-axioms"] + kfiles,
+                    cwd=dst, env=env, capture_output=True, text=True, timeout=60)
+                if rn.returncode != 1 or "RESULT REJECTED" not in rn.stdout:
+                    return "killed"
+                return "survived"
+            except subprocess.TimeoutExpired:
+                return "killed"
         try:
             r = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script", "scripts/test.lisp"], cwd=dst,
                                env=env, capture_output=True, text=True, timeout=1800)

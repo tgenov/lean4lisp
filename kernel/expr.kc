@@ -106,7 +106,7 @@
 ;;         the bound does not change under binders.  (fvar-bound e) = 0
 ;;         iff (has-fvar? e) is false.
 ;;   rule: O-STR-1 (the free variables of a judgment, ADR-036)
-;;   uses: none
+;;   uses: int-max
 (define-memo (fvar-bound e)
   (match e
     ((FVar k) (+ k 1))

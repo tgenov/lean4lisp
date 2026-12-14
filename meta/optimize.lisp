@@ -249,8 +249,7 @@ Returns (values body-overrides-ht opt-stats)."
                  (incf (opt-stats-before-nodes stats) (kc-ast-size b))
                  (setf (gethash name overrides) b)))
              fns)
-    (dotimes (r rounds)
-      (declare (ignore r))
+    (loop repeat rounds do
       (maphash (lambda (name body)
                  (let* ((b1 (if (> max-inline-size 0)
                                 (inline-in-body body cands stats)

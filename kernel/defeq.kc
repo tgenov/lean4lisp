@@ -46,8 +46,7 @@
 ;;         unless they break ENC-3 (the memo key)
 ;;   post: as defeq
 ;;   rule: C-REFL, C-SORT, C-PI, C-LAM, C-RED (O-CONV-1)
-;;   uses: level-equiv, binder-defeq, head-reducible?, whnf-core,
-;;         proof-irrel?, lazy-delta
+;;   uses: binder-defeq, defeq-reduce, level-equiv
 (define-memo (defeq-in s a b)
   (cond
     ((equal a b) (True))                                       ; C-REFL
@@ -124,7 +123,7 @@
 ;;   pre:  a, b well typed in s
 ;;   post: (True) only if a = f x1 … xn, b = g y1 … yn, f ≡ g and xi ≡ yi
 ;;   rule: C-APP
-;;   uses: app-args, app-head, defeq, args-defeq?
+;;   uses: app-args, app-head, args-defeq?, defeq, length
 (define (app-congruence? s a b)
   (let* ((xs (app-args a)) (ys (app-args b)))
     (and (= (length xs) (length ys))
@@ -179,7 +178,7 @@
 ;;   pre:  a, b well typed in s, and no head step applies to them
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-APP, C-CONST, C-RED (R-DELTA, R-NATOP, C-NATLIT)
-;;   uses: nat-step-now, delta-step
+;;   uses: defeq, delta-step, nat-step-now
 ;; Before each delta step, R-NATOP and the succ folding of C-NATLIT are
 ;; tried on both sides, as in the reference kernel; otherwise delta would
 ;; unfold Nat.add on two literals (SPEC §5.3, "Where").  [PERF] A side
@@ -200,7 +199,7 @@
 ;;   post: (None), or nat-step s side when side has no free variable or
 ;;         other cannot unfold by delta
 ;;   rule: C-NATLIT, R-NATOP (through nat-step)
-;;   uses: has-fvar?, delta-info, nat-step
+;;   uses: delta-info, has-fvar?, nat-step, not
 ;; [PERF] (ADR-028) nat-step puts the arguments of side in whnf to find
 ;; literals.  On an open term that whnf can be long and find none: iota
 ;; expands a large literal one Nat.succ at a time (2^16 .. 2^64 in
@@ -217,9 +216,9 @@
 ;;   pre:  as lazy-delta; nat-step applies to neither side
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-APP, C-CONST, C-RED (R-DELTA)
-;;   uses: delta-info, same-const-equiv?, same-head-const?, delta-class,
-;;         levels-equiv?, app-congruence?, delta-order, unfold, defeq,
-;;         structural
+;;   uses: app-congruence?, defeq, delta-class, delta-info, delta-order,
+;;         head-levels, levels-equiv?, same-const-equiv?, same-head-const?,
+;;         structural, unfold
 ;; Two occurrences of one constant with no arguments: C-CONST first
 ;; (ADR-017).  A constant with no arguments is its own head, so the
 ;; congruence branch would call defeq on the same pair again, without end
@@ -268,7 +267,7 @@
 ;;   pre:  ca, cb constants that delta-info returned for the two sides
 ;;   post: (GT): unfold the first side; (LT): unfold the second; (EQ): both
 ;;   rule: none [PERF] (ADR-019)
-;;   uses: delta-class, constant-height
+;;   uses: constant-height, delta-class, not
 ;; The order of the reference kernel and of the CL kernel (delta-order,
 ;; src/kernel/defeq.lisp): the higher class first; in one class other than
 ;; the regular class, both; in the regular class the greater definitional
@@ -375,8 +374,8 @@
 ;;         constructor application is not expanded (arena
 ;;         bugs/eta-ctor-alias).
 ;;   rule: C-ETA-STRUCT [MATH; R-META] (not for propositions: R-PROP-1)
-;;   uses: app-head, app-args, lookup-kind, structure-like?, whnf, infer,
-;;         struct-prop?, defeq, projs-defeq?, drop, length
+;;   uses: app-args, app-head, defeq, drop, infer, length, lookup-kind,
+;;         not, projs-defeq?, scope-env, struct-prop?, structure-like?, whnf
 (define (eta-struct? s x t)
   (match (app-head t)
     ((Const c ls)
@@ -414,7 +413,8 @@
 ;;         its constructor has zero fields, and infer a ≡ infer b.  Then
 ;;         a ≡ b.
 ;;   rule: C-UNIT [MATH]
-;;   uses: whnf, infer, app-head, structure-like?, ctor-num-fields, defeq
+;;   uses: app-head, ctor-num-fields, defeq, infer, scope-env,
+;;         structure-like?, whnf
 (define (unit-like? s a b)
   (let ta (whnf s (infer s a))
     (match (app-head ta)

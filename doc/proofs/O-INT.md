@@ -107,6 +107,17 @@ Define the meaning of a continuation stack `K` inductively as a partial evaluati
 
 ---
 
-## 5. Obligation status
+## 5. Standalone C11 reference interpreter (`kc/ref/interp.c`)
 
-Every component of `kc/ref/interp.lisp` (parts (a)–(g)) has been proved faithful to `doc/design/calculus.md §1–§4, §7, §8, §10` under `A-HOST` (with part (i) covered by `A-JSON`). No discrepancy was found.
+`kc/ref/interp.c` implements the same specification (`calculus.md §1–§4, §7, §8, §10`) in standalone C11 with zero external dependencies (used by `--certify-c` and standalone `--check-export`, removing SBCL from the certified trust chain; see `SOUNDNESS.md` R-KC-10).
+
+- **Static phases & CEK machine:** `read_source`, `desugar`, `kc_load_program`, `apply_prim`, and `machine` correspond 1-to-1 with parts (a)–(e) of `interp.lisp` above. Every transition of `machine` (`MODE_EVAL`, `MODE_NEXT`, `MODE_RETURN`) preserves the same continuation-stack denotation `E_K[·]` as Theorem 4.2.
+- **Arbitrary-precision integers:** Small 63-bit signed integers are tagged (`VAL_SMALL`); values outside 63 bits use heap-allocated sign-magnitude base-2³² `BigInt` objects (`u_add`, `u_sub`, `u_mul`, Knuth Algorithm D `u_divmod`) with floor-division adjustment (`int_divmod`) matching `calculus.md §3`. Correctness of the C11 BigInt implementation is an `A-HOST` obligation, cross-checked 4-way by `make kc-diff`, `kc-c-bigint-*`/`kc-c-div-by-zero-*` mutants, and ASan/UBSan.
+- **Mid-run copying GC (`gc_collect_midrun`):** Values (`ConObj`, `ClosureObj`, `BigInt`) and `Env` nodes live in a bump arena `g_varena`. When `g_vbytes > g_gc_threshold` at the top of `MODE_EVAL`, `gc_collect_midrun` copies all reachable roots — `g_ext_roots` (`st` during reading; `env`, `items`, `vname` during checking), current `env`, stack frames (`FR_ARGS`/`FR_LET`/`FR_MATCH`/`FR_MEMO`; note `fr->vals` arrays are `xmalloc`'d outside `g_varena`), and live `g_memo` entries — into a fresh arena via forwarding pointers (`OBJ_FWD` / `Env.fwd`), reseeds `g_hc_tab` with the copied `ConObj` pointers, and frees the old arena. Because `hdr.info` (structural hash + closure bit) is invariant under relocation and `g_memo` hashes by `val_info`, GC is semantically invisible (including exact C-13 fuel). Verified under `-fsanitize=address,undefined` with a 64 KiB `GC_THRESHOLD` on Arena BigInt, UTF-8, and `init-prelude` exports.
+- **Standalone `--check-export` axiom reporting:** On each `(Ok env')` result, `run_check_export` queries `env-lookup` for the declared constant, collects field 7 (`assumptions`), prints the sorted transitive `AXIOMS:` summary before `RESULT`, and rejects with exit code 1 under `--no-axioms` whenever `assumptions` is non-empty (mutant `kc-c-no-axioms-ignored`).
+
+---
+
+## 6. Obligation status
+
+Every component of `kc/ref/interp.lisp` (parts (a)–(g)) has been proved faithful to `doc/design/calculus.md §1–§4, §7, §8, §10` under `A-HOST` (with part (i) covered by `A-JSON`), and `kc/ref/interp.c` implements the same CEK machine and S-1/S-2 invariants under the C11 `A-HOST` assumptions documented in §5. No discrepancy was found.

@@ -121,7 +121,7 @@
 ;;   post: (Some e') with e ~> e' by R-IOTA (c a recursor) or R-QUOT (c a
 ;;         quotient lift or ind); else (None)
 ;;   rule: R-IOTA, R-QUOT
-;;   uses: lookup-kind, iota-step, quot-step
+;;   uses: iota-step, lookup-kind, quot-step, scope-env
 (define (const-step s e c ls args)
   (match (lookup-kind (scope-env s) c)
     ((Some k)
@@ -155,9 +155,10 @@
 ;;         by its expansion (C-NATLIT one step, C-STRLIT the whnf).  (None)
 ;;         if no rule applies.
 ;;   rule: R-IOTA, R-IOTA-K, R-IOTA-ETA, C-NATLIT, C-STRLIT (O-RED-1)
-;;   uses: whnf-expanded, nat-lit-expand, scope-env, k-major, eta-major,
-;;         find-rule, ctor-num-params, app-head, app-args, apply-args,
-;;         instantiate-levels, zip-pairs, take, drop
+;;   uses: app-args, app-head, apply-args, ctor-num-params, drop,
+;;         eta-major, find-rule, instantiate-levels, k-major, length,
+;;         nat-lit-expand, nth, rec-level-subst, scope-env, take,
+;;         whnf-expanded
 (define (iota-step s c ls args induct np mi pre rules kflag)
   (if (< mi (length args))
       (let* ((m (nth args mi))
@@ -204,7 +205,7 @@
 ;;   post: the substitution us := ls.  If |ls| ≠ |us|, the term was not
 ;;         checked by T-CONST: a kernel bug, so an internal abort.
 ;;   rule: R-IOTA (rhs_c[ls/us])
-;;   uses: env-lookup, constant-uparams, zip-pairs, length
+;;   uses: constant-uparams, env-lookup, length, scope-env, zip-pairs
 (define (rec-level-subst s c ls)
   (match (env-lookup (scope-env s) c)
     ((Some info)
@@ -225,7 +226,7 @@
 ;;   pre:  s a scope
 ;;   post: (True) iff the head of e is a constructor constant of E
 ;;   rule: R-IOTA-ETA (m is not a constructor application)
-;;   uses: app-head, lookup-kind
+;;   uses: app-head, lookup-kind, scope-env
 (define (constructor-app? s e)
   (match (app-head e)
     ((Const c ls) (match (lookup-kind (scope-env s) c)
@@ -240,8 +241,8 @@
 ;;         type has exactly one constructor c, and infer k ≡ infer major
 ;;         (the index check); else major.  infer checks fully.
 ;;   rule: R-IOTA-K [MATH] (SOUNDNESS.md R-K-5: the index check is required)
-;;   uses: whnf, infer, app-head, app-args, lookup-kind, take, length, defeq,
-;;         apply-args
+;;   uses: app-args, app-head, apply-args, defeq, infer, length,
+;;         lookup-kind, not, scope-env, take, whnf
 (define (k-major s induct np major)
   (let* ((mtype (whnf s (infer s major)))
          (args (app-args mtype)))
@@ -272,8 +273,8 @@
 ;;         else its structure eta expansion c.{ls} ps (proj induct 0 major)
 ;;         … (proj induct (n-1) major)
 ;;   rule: R-IOTA-ETA [MATH; R-META] (not for propositions: R-PROP-1)
-;;   uses: constructor-app?, structure-like?, whnf, infer, app-head,
-;;         app-args, length, struct-prop?, eta-expand
+;;   uses: app-args, app-head, constructor-app?, eta-expand, infer, length,
+;;         not, scope-env, struct-prop?, structure-like?, whnf
 (define (eta-major s induct major)
   (if (constructor-app? s major)
       major
@@ -300,7 +301,7 @@
 ;;         of S at ls is equivalent to 0, or Γ ⊢ ty : Prop by inference.
 ;;         Either one suffices; the test is conservative (SPEC §4.9 step 5).
 ;;   rule: T-PROJ (prop restriction), C-ETA-STRUCT, R-IOTA-ETA (R-PROP-1)
-;;   uses: app-head, inductive-prop?, proposition?
+;;   uses: app-head, inductive-prop?, proposition?, scope-env
 (define (struct-prop? s ty)
   (match (app-head ty)
     ((Const n ls) (or (inductive-prop? (scope-env s) n ls) (proposition? s ty)))))
@@ -334,7 +335,8 @@
 ;;         Quot.mk α r a (a QCtor constant with exactly 3 arguments), where
 ;;         f = a_3; else (None)
 ;;   rule: R-QUOT (O-RED-1)
-;;   uses: whnf, app-head, app-args, lookup-kind, nth, drop, apply-args
+;;   uses: app-args, app-head, apply-args, drop, length, lookup-kind, nth,
+;;         scope-env, whnf
 (define (quot-step s args pos)
   (if (< pos (length args))
       (let* ((mk (whnf s (nth args pos))) (margs (app-args mk)))
@@ -366,7 +368,7 @@
 ;;         reducibility hint is not read here: it orders lazy delta only
 ;;         (delta-class, kernel/defeq.kc; ADR-019).
 ;;   rule: R-DELTA (delta scope, SPEC §5.1, §7.3, Q-3)
-;;   uses: app-head, env-lookup, unfolds?
+;;   uses: app-head, env-lookup, scope-env, unfolds?
 (define (delta-info s e)
   (match (app-head e)
     ((Const name ls)
@@ -380,7 +382,8 @@
 ;;         and unfolds (delta-info returned it)
 ;;   post: e' = v[ls/us] a1 … an, so e ~> e' by R-DELTA
 ;;   rule: R-DELTA (O-RED-1)
-;;   uses: app-head, app-args, apply-args, instantiate-levels, zip-pairs
+;;   uses: app-args, app-head, apply-args, constant-uparams,
+;;         constant-value, instantiate-levels, length, zip-pairs
 ;; If |ls| ≠ |us| the term was not checked by T-CONST: a kernel bug, so an
 ;; internal abort.
 (define (unfold c e)

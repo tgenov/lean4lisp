@@ -9,6 +9,11 @@
 
 (let* ((model (uiop:symbol-call :lean4lisp.meta :load-meta-model))
        (report (uiop:symbol-call :lean4lisp.meta :audit-meta-model model))
-       (errors (uiop:symbol-call :lean4lisp.meta :audit-report-obligation-errors report)))
+       (errors (uiop:symbol-call :lean4lisp.meta :audit-report-obligation-errors report))
+       (gaps (uiop:symbol-call :lean4lisp.meta :audit-report-cross-obligation-gaps report))
+       (missing (uiop:symbol-call :lean4lisp.meta :audit-report-missing-uses report))
+       (unused (uiop:symbol-call :lean4lisp.meta :audit-report-unused-uses report))
+       (unknown (uiop:symbol-call :lean4lisp.meta :audit-report-unknown-uses report)))
   (uiop:symbol-call :lean4lisp.meta :print-audit-report report)
-  (sb-ext:exit :code (if (null errors) 0 1)))
+  (sb-ext:exit :code (if (and (null errors) (null gaps) (null missing) (null unused) (null unknown))
+                         0 1)))

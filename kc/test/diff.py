@@ -251,15 +251,21 @@ def run_c(files, fn, args, fuel, json=""):
 
 def main(argv):
     seed, count, keep = 1, 300, None
+    c_vs_py, fail_fast = False, False
     i = 0
     while i < len(argv):
         if argv[i] == "--seed":
-            seed = int(argv[i + 1])
+            seed = int(argv[i + 1]); i += 2
         elif argv[i] == "--random":
-            count = int(argv[i + 1])
+            count = int(argv[i + 1]); i += 2
         elif argv[i] == "--keep":
-            keep = argv[i + 1]
-        i += 2
+            keep = argv[i + 1]; i += 2
+        elif argv[i] == "--c-vs-py":
+            c_vs_py = True; i += 1
+        elif argv[i] == "--fail-fast":
+            fail_fast = True; i += 1
+        else:
+            i += 1
     work = keep or tempfile.mkdtemp(prefix="kc-diff-")
     os.makedirs(work, exist_ok=True)
     cases = []
@@ -270,29 +276,34 @@ def main(argv):
                 cases += file_cases(os.path.join(d, name))
     cases += generated_cases(work)
     cases += json_cases(work)
-    cases += random_cases(seed, count, work)
-    tsv, out = os.path.join(work, "cases.tsv"), os.path.join(work, "lisp-results.tsv")
-    with open(tsv, "w", encoding="utf-8") as f:
-        for cid, files, fn, args, fuel, _, json in cases:
-            f.write("\t".join([cid, "|".join(files), fn, args, str(fuel), json]) + "\n")
+    if count > 0:
+        cases += random_cases(seed, count, work)
     t0 = time.time()
-    # The kernel program (kernel/*.kc) is compiled once per case; SBCL's
-    # compiler needs more than the default heap for it since M2-LIT and
-    # I-NESTED (the executable uses 4 GiB too).
-    lisp = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script",
-                           os.path.join(ROOT, "kc", "test", "run-cases.lisp"), tsv, out],
-                          capture_output=True, text=True)
-    if lisp.returncode != 0:
-        sys.stdout.write(lisp.stdout + lisp.stderr)
-        print("FAIL: the Lisp runner failed")
-        return 1
-    t1 = time.time()
     lisp_results = {}
-    with open(out, encoding="utf-8") as f:
-        for line in f:
-            cid, ref, comp = line.rstrip("\n").split("\t")
-            lisp_results[cid] = (ref, comp)
+    if not c_vs_py:
+        tsv, out = os.path.join(work, "cases.tsv"), os.path.join(work, "lisp-results.tsv")
+        with open(tsv, "w", encoding="utf-8") as f:
+            for cid, files, fn, args, fuel, _, json in cases:
+                f.write("\t".join([cid, "|".join(files), fn, args, str(fuel), json]) + "\n")
+        # The kernel program (kernel/*.kc) is compiled once per case; SBCL's
+        # compiler needs more than the default heap for it since M2-LIT and
+        # I-NESTED (the executable uses 4 GiB too).
+        lisp = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script",
+                               os.path.join(ROOT, "kc", "test", "run-cases.lisp"), tsv, out],
+                              capture_output=True, text=True)
+        if lisp.returncode != 0:
+            sys.stdout.write(lisp.stdout + lisp.stderr)
+            print("FAIL: the Lisp runner failed")
+            return 1
+        with open(out, encoding="utf-8") as f:
+            for line in f:
+                cid, ref, comp = line.rstrip("\n").split("\t")
+                lisp_results[cid] = (ref, comp)
+    t1 = time.time()
     use_c = os.path.exists(C_INTERP)
+    if c_vs_py and not use_c:
+        print("FAIL: build/kc-interp not found")
+        return 1
     failures, counts = 0, {}
     t_py, t_c = 0.0, 0.0
     for cid, files, fn, args, fuel, expected, json in cases:
@@ -305,7 +316,7 @@ def main(argv):
             t_c += time.time() - tc0
         else:
             c_out = py
-        ref, comp = lisp_results.get(cid, ("<missing>", "<missing>"))
+        ref, comp = (py, py) if c_vs_py else lisp_results.get(cid, ("<missing>", "<missing>"))
         kind = py.split(" ", 1)[0].strip("()")
         counts[kind] = counts.get(kind, 0) + 1
         bad = not (py == ref == comp == c_out) or (expected is not None and py != expected)
@@ -313,6 +324,8 @@ def main(argv):
             failures += 1
             print("FAIL %s\n  python:   %s\n  c-ref:    %s\n  lisp-ref: %s\n  compiled: %s\n  expected: %s"
                   % (cid, py[:300], c_out[:300], ref[:300], comp[:300], expected))
+            if fail_fast:
+                break
     c_note = ", c %.1fs" % t_c if use_c else ""
     print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; lisp %.1fs, python %.1fs%s"
           % (len(cases), ", ".join("%s %d" % kv for kv in sorted(counts.items())), count, seed, failures,

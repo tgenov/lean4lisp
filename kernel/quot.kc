@@ -28,9 +28,10 @@
 ;;         Eq.refl have their fixed shape in E, us; · ⊢ type : Sort s, and
 ;;         env' = env plus the constant name : type of kind (QuotK q)
 ;;   rule: D-FRESH, Q-INIT (O-QUOT-1)
-;;   uses: check-fresh, quot-name, quot-uparams-ok?, eq-shape-ok?,
-;;         quot-type, ensure-sort, infer, env-insert, axioms-of-names,
-;;         expr-dependencies, allowed-assumptions
+;;   uses: allowed-assumptions, axioms-of-names, check-fresh,
+;;         empty-context, ensure-sort, env-insert, eq-shape-ok?,
+;;         expr-dependencies, infer, not, quot-name, quot-type,
+;;         quot-uparams-ok?
 (define (check-quot env name us type q)
   (let* ((fresh (check-fresh env name))                                  ; D-FRESH
          (s (Scope env us (empty-context))))
@@ -133,7 +134,7 @@
 ;;   pre:  w a level
 ;;   post: Π (α : Sort w) (a : α), Eq.{w} α a a
 ;;   rule: Q-INIT
-;;   uses: nm2
+;;   uses: none
 (define (eq-refl-type w)
   (Pi (Sort w)
       (Pi (BVar 0)

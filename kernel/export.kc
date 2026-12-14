@@ -159,7 +159,7 @@
 ;;         M = 3 and m ≥ 1; abort (Malformed) if v is not such an object
 ;;         or has no version string, abort (Unsupported) for another version
 ;;   rule: RD-1, RD-2
-;;   uses: rd-bad, rd-member, rd-version-ok?
+;;   uses: append, rd-bad, rd-member, rd-version-ok?
 (define (rd-header v)
   (let version (match v
                  ((JObj fields)
@@ -249,7 +249,7 @@
 ;;   pre:  cs a list of ASCII digits; k = length cs
 ;;   post: the number that cs denotes in decimal (0 for the empty list)
 ;;   rule: RD-12 (the value is exact)
-;;   uses: take, drop, nat-pow
+;;   uses: digits-small, drop, nat-pow, take
 ;; Divide and conquer: hi · 10^|lo| + lo.  The cost of the primitives is not
 ;; bounded by fuel (calculus.md §3), so a long digit string must not cost
 ;; one big multiplication per digit.
@@ -361,7 +361,8 @@
 ;;         payload), and st' is st with the index defined to the object of
 ;;         that kind (RD-5, RD-8, RD-9)
 ;;   rule: RD-4, RD-5
-;;   uses: rd-other-field, rd-name-record, rd-level-record, rd-expr-record, rd-bad, length
+;;   uses: length, rd-bad, rd-expr-record, rd-get, rd-level-record,
+;;         rd-name-record, rd-other-field
 (define (rd-index-record n fields key st)
   (if (= (length fields) 2)
       (let* ((index (rd-get fields key)) (other (rd-other-field fields key)))
@@ -407,7 +408,8 @@
 ;;   post: on return: index is a natural number i that t does not define,
 ;;         and the result is t plus i ↦ x
 ;;   rule: RD-8, RD-9
-;;   uses: rd-index, tree-lookup, tree-insert, rd-key, rd-bad
+;;   uses: append, int-digits, rd-bad, rd-index, rd-key, tree-insert,
+;;         tree-lookup
 (define (rd-define n t index x)
   (let i (rd-index n index)
     (match (tree-lookup t (rd-key i))
@@ -419,7 +421,7 @@
 ;;   post: on return: v is a natural number i that t defines (an earlier
 ;;         line), and the result is the value of i
 ;;   rule: RD-7, RD-8, RD-10
-;;   uses: rd-index, tree-lookup, rd-key, rd-bad
+;;   uses: append, int-digits, rd-bad, rd-index, rd-key, tree-lookup
 (define (rd-ref n t v)
   (let i (rd-index n v)
     (match (tree-lookup t (rd-key i))
@@ -539,7 +541,7 @@
 ;;   post: on return: the natural number that v denotes, where v is a
 ;;         non-empty string of ASCII digits with no leading zero (except "0")
 ;;   rule: RD-12
-;;   uses: digits?, digits-value, length, take, rd-bad
+;;   uses: digits-value, digits?, length, not, rd-bad, take
 (define (rd-nat-string n v)
   (match v
     ((JStr cs)
@@ -771,8 +773,9 @@
 ;;         no type (M-5); else (Check name names decl) with decl the
 ;;         InductiveDecl of M-6, with every field of every record as a claim
 ;;   rule: RD-5, RD-6, M-5, M-6
-;;   uses: rd-object, rd-get, rd-array, rd-type-records, rd-ctor-records,
-;;         rd-rec-records, rd-any-unsafe?, rd-pending-names, rd-inductive-item
+;;   uses: rd-any-unsafe?, rd-array, rd-claims, rd-ctor-records, rd-dedup,
+;;         rd-get, rd-inductive-item, rd-object, rd-pending-names,
+;;         rd-rec-records, rd-type-records
 (define (rd-inductive n st v)
   (let* ((f (rd-object n v (list "types" "ctors" "recs")))
          (types (rd-type-records n st (rd-array n (rd-get f "types"))))
@@ -828,8 +831,8 @@
 ;;   post: on return: one (MkPair (RecClaim …) unsafe) per element, an
 ;;         object with exactly the fields of a recursor record
 ;;   rule: RD-5, RD-6, RD-7
-;;   uses: rd-object, rd-get, rd-name-ref, rd-names, rd-expr-ref, rd-nat,
-;;         rd-bool, rd-rules
+;;   uses: rd-array, rd-bool, rd-expr-ref, rd-get, rd-name-ref, rd-names,
+;;         rd-nat, rd-object, rd-rules
 (define (rd-rec-records n st vs)
   (match vs
     ((Nil) (Nil))
@@ -885,7 +888,7 @@
 ;;         name, its ctors list and its all list; then the name of each
 ;;         ctor record; then the name of each rec record (with duplicates)
 ;;   rule: M-5
-;;   uses: append, rd-claim-names
+;;   uses: append, rd-claim-names, rd-type-names-lists
 (define (rd-pending-names types ctors recs)
   (append (rd-type-names-lists types) (append (rd-claim-names ctors) (rd-claim-names recs))))
 

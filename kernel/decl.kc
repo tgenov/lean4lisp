@@ -35,8 +35,9 @@
 ;;         ⟦env'⟧ = ⟦env⟧, ⟦decl⟧ (O-DECL-1)
 ;;   rule: D-FRESH, D-UPARAMS, D-CLOSED, D-AXIOM, D-DEF, D-THM, D-OPAQUE;
 ;;         SPEC §7.7 (inductive blocks), Q-INIT (quotients)
-;;   uses: check-fresh, check-uparams, check-closed, check-hint, check-kind,
-;;         make-constant, env-insert, check-inductive, check-quot
+;;   uses: check-closed, check-fresh, check-hint, check-inductive,
+;;         check-kind, check-quot, check-uparams, empty-context,
+;;         env-insert, make-constant
 ;; An inductive block or a quotient constant adds several constants, or one;
 ;; check-inductive and check-quot return (Ok env') themselves.
 (define (check-declaration env decl)
@@ -69,7 +70,7 @@
 ;;   pre:  us any value
 ;;   post: on return: us is a list of names, pairwise distinct
 ;;   rule: D-UPARAMS
-;;   uses: name-list?, distinct?
+;;   uses: distinct?, name-list?, not
 (define (check-uparams us)
   (cond
     ((not (name-list? us)) (abort (Malformed) "universe parameters must be names"))
@@ -91,7 +92,7 @@
 ;;   pre:  e an expression
 ;;   post: on return: e has no loose bound variable and no free variable
 ;;   rule: D-CLOSED
-;;   uses: bvars-below?, has-fvar?
+;;   uses: bvars-below?, has-fvar?, not
 (define (check-closed e)
   (cond
     ((not (bvars-below? e 0)) (abort (Malformed) "loose bound variable in a declaration"))
@@ -104,7 +105,7 @@
 ;;         (HintOpaque), (HintAbbrev) or (HintRegular n) with n ≥ 0
 ;;   rule: SPEC §7.3 (reducibility hint: shape check; no rule reads it,
 ;;         only the order of lazy delta: delta-class, ADR-019)
-;;   uses: valid-hint?
+;;   uses: not, valid-hint?
 (define (check-hint kind hint)
   (cond
     ((not (valid-hint? hint)) (abort (Malformed) "bad reducibility hint"))
@@ -117,7 +118,7 @@
 ;;   post: (True) iff hint is (NoHint), (HintOpaque), (HintAbbrev) or
 ;;         (HintRegular n) with n an integer ≥ 0
 ;;   rule: SPEC §7.3
-;;   uses: none
+;;   uses: not
 (define (valid-hint? hint)
   (match hint
     ((NoHint) (True))
@@ -130,7 +131,7 @@
 ;;   pre:  s = (Scope env us ·); type, value closed (D-CLOSED passed)
 ;;   post: on return: the premises of the rule of kind hold
 ;;   rule: D-AXIOM, D-DEF, D-THM, D-OPAQUE
-;;   uses: ensure-sort, infer, check-expr, level-equiv
+;;   uses: check-typed-value, check-value, ensure-sort, infer, level-equiv
 (define (check-kind s kind type value)
   (match kind
     ((AxiomK) (ensure-sort s (infer s type)))                    ; D-AXIOM
@@ -205,7 +206,7 @@
 ;;   post: the maximum of acc and the heights of the names that are
 ;;         definitions in env (other names count 0)
 ;;   rule: SPEC §7.3
-;;   uses: env-lookup, definition?, constant-height
+;;   uses: constant-height, definition?, env-lookup, int-max
 (define (max-height env names acc)
   (match names
     ((Nil) acc)

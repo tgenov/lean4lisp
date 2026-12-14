@@ -76,7 +76,7 @@
 ;;   pre:  s a scope with context of depth d; 0 ≤ k < d (ENC-3)
 ;;   post: the local x_k of the context
 ;;   rule: SPEC §4.3 ((x : A) ∈ Γ)
-;;   uses: nth
+;;   uses: not, nth
 ;; If k is out of range, the kernel has a bug (ENC-3 is false); the result
 ;; is an internal abort.
 (define (scope-local s k)
