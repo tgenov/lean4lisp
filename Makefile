@@ -51,18 +51,26 @@ meta-proofs-lean:
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCSlice.olean build/KCSlice.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_3.olean meta/proofs/O_SUB_3.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_2.olean meta/proofs/O_LVL_2.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_1.olean meta/proofs/O_LVL_1.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_1_2.olean meta/proofs/O_SUB_1_2.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
 	  Lean4Lisp.Proofs.O_LVL_2.O_LVL_2_semantic_subst \
 	  Lean4Lisp.Proofs.O_LVL_2.O_LVL_2_instantiate_levels_nil > build/O_LVL_2.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_1 -- \
+	  Lean4Lisp.Proofs.O_LVL_1.O_LVL_1_level_leq_sound \
+	  Lean4Lisp.Proofs.O_LVL_1.O_LVL_1_level_equiv_sound > build/O_LVL_1.ndjson
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_SUB_1_2 -- \
 	  Lean4Lisp.Proofs.O_SUB_3.O_SUB_3_node_identity \
 	  Lean4Lisp.Proofs.O_SUB_1_2.O_SUB_1_instantiate \
 	  Lean4Lisp.Proofs.O_SUB_1_2.O_SUB_2_open_abstract > build/O_SUB_1_2.ndjson
-	./build/lean4lisp check --engine kc --certify-c --allow-axioms propext,Classical.choice,Quot.sound --no-extensions --quiet build/O_LVL_2.ndjson
-	./build/lean4lisp check --engine kc --certify-c --allow-axioms propext,Classical.choice,Quot.sound --no-extensions --quiet build/O_SUB_1_2.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_1.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_SUB_1_2.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_SUB_1_2.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp

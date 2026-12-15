@@ -199,22 +199,24 @@ def hasClosure : Val → Bool
   | Val.closure _ _ _ => true
   | Val.con _ args => args.any hasClosure
 
-partial def valEq : Val → Val → Option Bool
-  | Val.int a, Val.int b => some (a == b)
-  | Val.con t1 a1, Val.con t2 a2 =>
-      if t1 != t2 || a1.length != a2.length then some false
-      else
-        let rec go : List Val → List Val → Option Bool
-          | [], [] => some true
-          | x :: xs, y :: ys =>
-              match valEq x y with
-              | some true => go xs ys
-              | other => other
-          | _, _ => some false
-        go a1 a2
-  | Val.closure _ _ _, _ => none
-  | _, Val.closure _ _ _ => none
-  | _, _ => some false
+mutual
+  def valEq : Val → Val → Option Bool
+    | Val.int a, Val.int b => some (a == b)
+    | Val.con t1 a1, Val.con t2 a2 =>
+        if t1 != t2 || a1.length != a2.length then some false
+        else valListEq a1 a2
+    | Val.closure _ _ _, _ => none
+    | _, Val.closure _ _ _ => none
+    | _, _ => some false
+
+  def valListEq : List Val → List Val → Option Bool
+    | [], [] => some true
+    | x :: xs, y :: ys =>
+        match valEq x y with
+        | some true => valListEq xs ys
+        | other => other
+    | _, _ => some false
+end
 
 def evalPrim (op : String) (args : List Val) : Result :=
   match op, args with
