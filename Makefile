@@ -47,13 +47,14 @@ meta-export-lean:
 
 LEAN_TOOLCHAIN ?= leanprover/lean4:v4.36.0
 meta-proofs-lean:
-	$(SBCL) --script scripts/meta-export-lean.lisp build/KCSlice.lean name.kc level.kc expr.kc subst.kc env.kc
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCSlice.lean name.kc level.kc expr.kc subst.kc env.kc decl.kc quot.kc
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCSlice.olean build/KCSlice.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_3.olean meta/proofs/O_SUB_3.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_2.olean meta/proofs/O_LVL_2.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_1.olean meta/proofs/O_LVL_1.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_1_2.olean meta/proofs/O_SUB_1_2.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_ENV_1.olean meta/proofs/O_ENV_1.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_QUOT_1.olean meta/proofs/O_QUOT_1.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -72,6 +73,12 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_ENV_1.O_ENV_1_env_insert_sound \
 	  Lean4Lisp.Proofs.O_ENV_1.O_ENV_1_env_insert_lookup \
 	  Lean4Lisp.Proofs.O_ENV_1.O_ENV_1_env_insert_dup_aborts > build/O_ENV_1.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_QUOT_1 -- \
+	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_quot_uparams_ok_iff \
+	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_eq_shape_ok_sound \
+	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_quot_prereqs_ok_sound \
+	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_quot_type_exact \
+	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_check_quot_sound > build/O_QUOT_1.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -80,6 +87,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_SUB_1_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_ENV_1.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_ENV_1.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_QUOT_1.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_QUOT_1.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp

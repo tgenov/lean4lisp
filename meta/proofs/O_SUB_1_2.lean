@@ -20,6 +20,9 @@ open KC Lean4Lisp.Kernel Lean4Lisp.Proofs.O_SUB_3
 
 /-! ### 1. Program lookup lemmas -/
 
+section Lookups
+set_option maxRecDepth 4096
+
 theorem lookup_abstract_at :
     lookupProg prog "abstract-at" = some fn_abstract_at := by
   rfl
@@ -31,6 +34,8 @@ theorem lookup_abstract :
 theorem lookup_open_body :
     lookupProg prog "open-body" = some fn_open_body := by
   rfl
+
+end Lookups
 
 /-! ### 2. Mathematical locally nameless expressions and substitution -/
 
