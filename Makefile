@@ -55,6 +55,9 @@ meta-proofs-lean:
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_1_2.olean meta/proofs/O_SUB_1_2.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_ENV_1.olean meta/proofs/O_ENV_1.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_QUOT_1.olean meta/proofs/O_QUOT_1.lean
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCReadSlice.lean name.kc level.kc expr.kc context.kc env.kc export.kc
+	elan run $(LEAN_TOOLCHAIN) lean -o build/KCReadSlice.olean build/KCReadSlice.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_READ_1.olean meta/proofs/O_READ_1.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -79,6 +82,13 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_quot_prereqs_ok_sound \
 	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_quot_type_exact \
 	  Lean4Lisp.Proofs.O_QUOT_1.O_QUOT_1_check_quot_sound > build/O_QUOT_1.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_READ_1 -- \
+	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_rd_json_sound \
+	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_rd_header_sound \
+	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_rd_object_sound \
+	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_index_tables_sound \
+	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_read_lines_fold \
+	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_read_export_sound > build/O_READ_1.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -89,6 +99,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_ENV_1.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_QUOT_1.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_QUOT_1.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_READ_1.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_READ_1.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp

@@ -54,7 +54,7 @@
 (define (read-export lines)
   (match lines
     ((Nil) (rd-bad 1 "the file is empty; a header is required"))
-    ((Cons first rest) (read-items (read-lines (read-header first) rest 2)))))
+    ((Cons first rest) (read-items (read-lines rest 2 (read-header first))))))
 
 ;; CONTRACT  read-header
 ;;   pre:  v the Json value of line 1
