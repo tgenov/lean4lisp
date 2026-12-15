@@ -26,6 +26,9 @@ open KC Lean4Lisp.Kernel Lean4Lisp.Proofs.O_LVL_2
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 
+section Lookups
+set_option maxRecDepth 4096
+
 theorem lookup_not : lookupProg prog "not" = some fn_not := rfl
 theorem lookup_int_lt_eq : lookupProg prog "int<=" = some fn_int_lt_eq := rfl
 theorem lookup_int_max : lookupProg prog "int-max" = some fn_int_max := rfl
@@ -42,6 +45,8 @@ theorem lookup_nf_lt_eq : lookupProg prog "nf<=" = some fn_nf_lt_eq := rfl
 theorem lookup_level_split : lookupProg prog "level-split" = some fn_level_split := rfl
 theorem lookup_level_lt_eq : lookupProg prog "level<=" = some fn_level_lt_eq := rfl
 theorem lookup_level_equiv : lookupProg prog "level-equiv" = some fn_level_equiv := rfl
+
+end Lookups
 
 /-! ### 2. Structural equality soundness (`valEq`) and `encodeLevel` injectivity -/
 
