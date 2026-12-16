@@ -58,6 +58,9 @@ meta-proofs-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp build/KCReadSlice.lean name.kc level.kc expr.kc context.kc env.kc export.kc
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCReadSlice.olean build/KCReadSlice.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_READ_1.olean meta/proofs/O_READ_1.lean
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCLitSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc quot.kc literal.kc
+	elan run $(LEAN_TOOLCHAIN) lean -o build/KCLitSlice.olean build/KCLitSlice.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LIT_1_2.olean meta/proofs/O_LIT_1_2.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -89,6 +92,17 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_index_tables_sound \
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_read_lines_fold \
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_read_export_sound > build/O_READ_1.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LIT_1_2 -- \
+	  Lean4Lisp.Proofs.O_LIT_1_2.litProg_KCLitSlice \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_1_nat_shape_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_1_bool_shape_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_1_str_shape_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_1_nat_lit_expand_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_1_str_lit_expand_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_1_expr_dependencies_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_2_natop_compute_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_2_natop_valid_sound \
+	  Lean4Lisp.Proofs.O_LIT_1_2.O_LIT_2_natop_step_sound > build/O_LIT_1_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -101,6 +115,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_QUOT_1.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_READ_1.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_READ_1.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LIT_1_2.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LIT_1_2.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp
