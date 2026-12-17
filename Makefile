@@ -65,6 +65,9 @@ meta-proofs-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp build/KCCoreSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc reduce.kc defeq.kc infer.kc
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCCoreSlice.olean build/KCCoreSlice.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_CORE.olean meta/proofs/O_CORE.lean
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCIndSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc inductive.kc
+	elan run $(LEAN_TOOLCHAIN) lean -o build/KCIndSlice.olean build/KCIndSlice.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_IND.olean meta/proofs/O_IND.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -135,6 +138,25 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_CORE.O_CONV_1_ensure_defeq_sound \
 	  Lean4Lisp.Proofs.O_CORE.O_INF_1_infer_sound \
 	  Lean4Lisp.Proofs.O_CORE.O_INF_1_check_expr_sound > build/O_CORE.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_IND -- \
+	  Lean4Lisp.Proofs.O_IND.indProg_KCIndSlice \
+	  Lean4Lisp.Proofs.O_IND.O_IND_1_open_close_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_1_check_types_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_1_positivity_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_2_ctor_fields_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_2_check_ctors_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_3_large_elim_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_3_k_like_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_3_block_flags_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_4_elim_name_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_4_generate_recursors_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_6_projectable_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_6_structure_like_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_6_inductive_prop_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_6_ctor_num_fields_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_5_stage_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_5_compare_claims_sound \
+	  Lean4Lisp.Proofs.O_IND.O_IND_5_check_inductive_sound > build/O_IND.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -153,6 +175,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LIT_1_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_CORE.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_CORE.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_IND.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_IND.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp
