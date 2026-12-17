@@ -68,6 +68,9 @@ meta-proofs-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp build/KCIndSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc inductive.kc
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCIndSlice.olean build/KCIndSlice.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_IND.olean meta/proofs/O_IND.lean
+	$(SBCL) --script scripts/meta-export-lean.lisp build/KCNestSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc nested.kc
+	elan run $(LEAN_TOOLCHAIN) lean -o build/KCNestSlice.olean build/KCNestSlice.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_NEST_1.olean meta/proofs/O_NEST_1.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -157,6 +160,19 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_IND.O_IND_5_stage_sound \
 	  Lean4Lisp.Proofs.O_IND.O_IND_5_compare_claims_sound \
 	  Lean4Lisp.Proofs.O_IND.O_IND_5_check_inductive_sound > build/O_IND.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_NEST_1 -- \
+	  Lean4Lisp.Proofs.O_NEST_1.nestProg_KCNestSlice \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_param_opening_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_fresh_aux_name_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_make_auxes_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_translate_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_check_nested_fresh_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_restore_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_check_original_ctors_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_check_bodies_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_original_view_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_finish_nested_sound \
+	  Lean4Lisp.Proofs.O_NEST_1.O_NEST_1_check_nested_sound > build/O_NEST_1.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -177,6 +193,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_CORE.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_IND.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_IND.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_NEST_1.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_NEST_1.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp
