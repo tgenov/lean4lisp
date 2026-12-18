@@ -23,8 +23,12 @@
 --        chunking equivalence (left-fold property) of read-lines over append.
 --   6. O_READ_1_read_export_sound (kernel/export.kc, RD-1..RD-13, M-1..M-7):
 --        if read-export returns (Items items), line 1 satisfies RD-1/RD-2/RD-13,
---        all subsequent lines satisfy RD-13, and every decoded item satisfies
---        ENC-1..ENC-4 well-formedness (WFInputItem); empty files abort (Malformed).
+--        all subsequent lines satisfy RD-13, every decoded item satisfies
+--        ENC-1..ENC-4 well-formedness (WFInputItem), AND the output satisfies the
+--        independent declarative denotational specification `DenotesExport lines items`
+--        (with non-triviality lemmas `DenotesExport_preserves_decl_count` and
+--        `DenotesExport_decl_nonempty` ruling out dropped/fabricated declarations);
+--        empty files abort (Malformed).
 
 import KCReadSlice
 
@@ -952,7 +956,7 @@ structure ReadProg (p : Prog) where
   rec_name_sound : ∀ env e n r, WFName n →
     Eval p env e (Result.val n) →
     Eval p env (Expr.global "rec-name" [e]) (Result.val r) →
-    WFName r
+    r = Val.con "Str" [n, encodeStr "rec"]
 
 /-! ### 4. `rd-bad` abort helpers -/
 
@@ -4414,7 +4418,8 @@ private theorem eval_rd_input_names_inv {p : Prog} (hp : ReadProg p) :
     rcases eval_rd_ctor_input_names_inv hp ctors a1 hctors hcnbody with ⟨cns, rfl, hcns⟩
     rcases eval_con_inv ha2 with ⟨r2vs, hr2vs, hr2eq⟩
     rcases evalList_2_inv hr2vs with ⟨rrec, rrest, rfl, hrrec, hrrest⟩
-    have hrec_wf := hp.rec_name_sound _ _ name rrec hname (Eval.var _ "name" _ rfl) hrrec
+    have hrec_eq := hp.rec_name_sound _ _ name rrec hname (Eval.var _ "name" _ rfl) hrrec
+    have hrec_wf : WFName rrec := hrec_eq ▸ WFName.str name (encodeStr "rec") hname
     rcases eval_global_inv hrrest with ⟨invs, ind_, hinvs, hinlook, _, hinbody⟩
     rw [hp.l_rd_input_names] at hinlook; injection hinlook with hind; subst hind
     rcases evalList_1_inv hinvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
@@ -5275,12 +5280,3492 @@ theorem O_READ_1_read_lines_fold :
             (EvalList.cons _ _ _ _ _ (Eval.var _ "st" _ rfl) (EvalList.nil _))))
         hrlook hrl hrbody
 
+/-! ### 10b. Independent declarative denotational specification (Lean 4 export format 3.1.0, M-1..M-7) -/
+
+/-- Pure index tables mapping natural-number indices to decoded KC values (M-1). -/
+abbrev NameTable := Nat → Option Val
+abbrev LevelTable := Nat → Option Val
+abbrev ExprTable := Nat → Option Val
+
+/-- Functional extension of an index table at a single natural index. -/
+def tableUpdate (t : Nat → Option Val) (idx : Nat) (v : Val) : Nat → Option Val :=
+  fun j => if j = idx then some v else t j
+
+/-- Declarative reader state: index tables and decoded declaration items in file order. -/
+structure DeclReadState where
+  names  : NameTable
+  levels : LevelTable
+  exprs  : ExprTable
+  items  : List Val
+
+/-- Initial declarative reader state (RD-9):
+    name index 0 ↦ `(Anon)`, level index 0 ↦ `(Zero)`, empty expression table, empty items. -/
+def initDeclState : DeclReadState where
+  names  := fun i => if i = 0 then some (Val.con "Anon" []) else none
+  levels := fun i => if i = 0 then some (Val.con "Zero" []) else none
+  exprs  := fun _ => none
+  items  := []
+
+/-- Declarative JSON object exact-key predicate (RD-6): `v = JObj kvs`, `kvs.length = reqKeys.length`,
+    and every required string key appears in `kvs`. -/
+def JsonObjExact (v : Val) (reqKeys : List String) (kvs : List (Val × Val)) : Prop :=
+  v = Val.con "JObj" [encodeFields kvs] ∧
+  kvs.length = reqKeys.length ∧
+  ∀ k ∈ reqKeys, encodeStr k ∈ kvs.map Prod.fst
+
+/-- Declarative field membership in a JSON object's field list. -/
+def FieldVal (kvs : List (Val × Val)) (k : String) (v : Val) : Prop :=
+  (encodeStr k, v) ∈ kvs
+
+/-- Independent declarative header specification (RD-1, RD-2):
+    `{"meta": {"format": {"version": "3.m.p", ...}, ...}}` with `m ≥ 1`. -/
+def DenotesHeader (v : Val) : Prop :=
+  ∃ mfields ffields : List (Val × Val), ∃ cs : List Int,
+    v = Val.con "JObj" [encodeFields [(encodeStr "meta", Val.con "JObj" [encodeFields mfields])]] ∧
+    FieldVal mfields "format" (Val.con "JObj" [encodeFields ffields]) ∧
+    FieldVal ffields "version" (Val.con "JStr" [encodeIntList cs]) ∧
+    ValidVersionStr cs
+
+/-- JSON natural number `JInt idx` denoting `idx : Nat` (RD-7, RD-8). -/
+def DenotesNat (v : Val) (n : Nat) : Prop :=
+  v = Val.con "JInt" [Val.int n]
+
+/-- JSON boolean `JTrue` / `JFalse` denoting `(True)` / `(False)` (RD-7). -/
+def DenotesBool (v b : Val) : Prop :=
+  (v = Val.con "JTrue" [] ∧ b = Val.con "True" []) ∨
+  (v = Val.con "JFalse" [] ∧ b = Val.con "False" [])
+
+/-- JSON string `JStr s` denoting codepoint list `s` (RD-7). -/
+def DenotesString (v s : Val) : Prop :=
+  v = Val.con "JStr" [s]
+
+/-- JSON array `JArr (encodeList vs)` denoting element list `vs` (RD-7). -/
+def DenotesArray (v : Val) (vs : List Val) : Prop :=
+  v = Val.con "JArr" [encodeList vs]
+
+/-- JSON nat-string (RD-12): non-empty ASCII digits, no leading zero except `"0"`. -/
+def DenotesNatString (v : Val) (n : Int) : Prop :=
+  ∃ cs : List Int,
+    v = Val.con "JStr" [encodeIntList cs] ∧
+    IsAsciiDigits cs ∧
+    (cs.length > 1 → cs.head? ≠ some 48) ∧
+    n = digitsVal cs
+
+/-- Index reference resolving in a table (RD-10, M-1). -/
+def DenotesRef (t : Nat → Option Val) (v x : Val) : Prop :=
+  ∃ idx : Nat, v = Val.con "JInt" [Val.int idx] ∧ t idx = some x
+
+/-- Pairwise relation on two lists. -/
+inductive Forall₂ {α β : Type} (R : α → β → Prop) : List α → List β → Prop where
+  | nil : Forall₂ R [] []
+  | cons {a : α} {b : β} {as : List α} {bs : List β} :
+      R a b → Forall₂ R as bs → Forall₂ R (a :: as) (b :: bs)
+
+/-- Pairwise resolution of a list of JSON index references. -/
+def DenotesRefList (t : Nat → Option Val) (vs xs : List Val) : Prop :=
+  Forall₂ (DenotesRef t) vs xs
+
+/-- JSON array of name references. -/
+def DenotesNames (names : NameTable) (v : Val) (xs : List Val) : Prop :=
+  ∃ vs : List Val, DenotesArray v vs ∧ DenotesRefList names vs xs
+
+/-- JSON array of level references. -/
+def DenotesLevels (levels : LevelTable) (v : Val) (xs : List Val) : Prop :=
+  ∃ vs : List Val, DenotesArray v vs ∧ DenotesRefList levels vs xs
+
+/-- Binder info enum (RD-11). -/
+def DenotesBinderInfo (v : Val) : Prop :=
+  v = Val.con "JStr" [encodeStr "default"] ∨
+  v = Val.con "JStr" [encodeStr "implicit"] ∨
+  v = Val.con "JStr" [encodeStr "strictImplicit"] ∨
+  v = Val.con "JStr" [encodeStr "instImplicit"]
+
+/-- Definition reducibility hints (RD-11). -/
+def DenotesHint (v h : Val) : Prop :=
+  (v = Val.con "JStr" [encodeStr "opaque"] ∧ h = Val.con "HintOpaque" []) ∨
+  (v = Val.con "JStr" [encodeStr "abbrev"] ∧ h = Val.con "HintAbbrev" []) ∨
+  (∃ kvs rv, ∃ n : Nat,
+    JsonObjExact v ["regular"] kvs ∧
+    FieldVal kvs "regular" rv ∧ DenotesNat rv n ∧
+    h = Val.con "HintRegular" [Val.int n])
+
+/-- Safety enum (RD-11): `"safe"` ↦ `(True)`, `"unsafe"` | `"partial"` ↦ `(False)`. -/
+def DenotesSafety (v s : Val) : Prop :=
+  (v = Val.con "JStr" [encodeStr "safe"] ∧ s = Val.con "True" []) ∨
+  ((v = Val.con "JStr" [encodeStr "unsafe"] ∨ v = Val.con "JStr" [encodeStr "partial"]) ∧
+    s = Val.con "False" [])
+
+/-- Quotient kind enum (RD-11). -/
+def DenotesQuotKind (v q : Val) : Prop :=
+  (v = Val.con "JStr" [encodeStr "type"] ∧ q = Val.con "QType" []) ∨
+  (v = Val.con "JStr" [encodeStr "ctor"] ∧ q = Val.con "QCtor" []) ∨
+  (v = Val.con "JStr" [encodeStr "lift"] ∧ q = Val.con "QLift" []) ∨
+  (v = Val.con "JStr" [encodeStr "ind"] ∧ q = Val.con "QInd" [])
+
+/-- A 2-field JSON index record object with table key `tableKey` ("in", "il", or "ie")
+    mapped to `JInt idx`, and a second field `(encodeStr kind, payload)` (RD-4). -/
+def JsonIndexObj (json : Val) (tableKey : String) (idx : Nat) (kind : String) (payload : Val) : Prop :=
+  ∃ kvs : List (Val × Val),
+    json = Val.con "JObj" [encodeFields kvs] ∧
+    kvs.length = 2 ∧
+    (encodeStr tableKey, Val.con "JInt" [Val.int idx]) ∈ kvs ∧
+    (encodeStr kind, payload) ∈ kvs
+
+/-- **M-1 (Name record denotation):**
+    `{"in": idx, "str": {"pre": p, "str": s}}` ↦ `(Str pre s)`
+    `{"in": idx, "num": {"pre": p, "i": i}}`   ↦ `(Num pre i)`. -/
+def DenotesNameRecord (names : NameTable) (json : Val) (idx : Nat) (n : Val) : Prop :=
+  (∃ payload kvs vpre vstr pre s,
+    JsonIndexObj json "in" idx "str" payload ∧
+    JsonObjExact payload ["pre", "str"] kvs ∧
+    FieldVal kvs "pre" vpre ∧ DenotesRef names vpre pre ∧
+    FieldVal kvs "str" vstr ∧ DenotesString vstr s ∧
+    n = Val.con "Str" [pre, s]) ∨
+  (∃ payload kvs vpre vi pre, ∃ i : Nat,
+    JsonIndexObj json "in" idx "num" payload ∧
+    JsonObjExact payload ["pre", "i"] kvs ∧
+    FieldVal kvs "pre" vpre ∧ DenotesRef names vpre pre ∧
+    FieldVal kvs "i" vi ∧ DenotesNat vi i ∧
+    n = Val.con "Num" [pre, Val.int i])
+
+/-- **M-2 (Level record denotation):**
+    `{"il": idx, "succ": l}` ↦ `(Succ l)`,
+    `{"il": idx, "max": [a, b]}` ↦ `(Max a b)`,
+    `{"il": idx, "imax": [a, b]}` ↦ `(IMax a b)`,
+    `{"il": idx, "param": n}` ↦ `(Param n)`. -/
+def DenotesLevelRecord (names : NameTable) (levels : LevelTable) (json : Val) (idx : Nat) (l : Val) : Prop :=
+  (∃ payload a,
+    JsonIndexObj json "il" idx "succ" payload ∧
+    DenotesRef levels payload a ∧
+    l = Val.con "Succ" [a]) ∨
+  (∃ payload va vb a b,
+    JsonIndexObj json "il" idx "max" payload ∧
+    DenotesArray payload [va, vb] ∧
+    DenotesRef levels va a ∧ DenotesRef levels vb b ∧
+    l = Val.con "Max" [a, b]) ∨
+  (∃ payload va vb a b,
+    JsonIndexObj json "il" idx "imax" payload ∧
+    DenotesArray payload [va, vb] ∧
+    DenotesRef levels va a ∧ DenotesRef levels vb b ∧
+    l = Val.con "IMax" [a, b]) ∨
+  (∃ payload n,
+    JsonIndexObj json "il" idx "param" payload ∧
+    DenotesRef names payload n ∧
+    l = Val.con "Param" [n])
+
+/-- Expression payload denotation (M-1, M-2 `mdata` stripping, M-3 binder metadata dropping). -/
+def DenotesExprPayload (names : NameTable) (levels : LevelTable) (exprs : ExprTable)
+    (kind : String) (payload e : Val) : Prop :=
+  (kind = "const" ∧ ∃ kvs vname vus name us,
+    JsonObjExact payload ["name", "us"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "us" vus ∧ DenotesLevels levels vus us ∧
+    e = Val.con "Const" [name, encodeList us]) ∨
+  (kind = "app" ∧ ∃ kvs vfn varg fn arg,
+    JsonObjExact payload ["fn", "arg"] kvs ∧
+    FieldVal kvs "fn" vfn ∧ DenotesRef exprs vfn fn ∧
+    FieldVal kvs "arg" varg ∧ DenotesRef exprs varg arg ∧
+    e = Val.con "App" [fn, arg]) ∨
+  (kind = "bvar" ∧ ∃ i : Nat,
+    DenotesNat payload i ∧ e = Val.con "BVar" [Val.int i]) ∨
+  (kind = "sort" ∧ ∃ l,
+    DenotesRef levels payload l ∧ e = Val.con "Sort" [l]) ∨
+  (kind = "lam" ∧ ∃ kvs vname vty vbody vbi name ty body,
+    JsonObjExact payload ["name", "type", "body", "binderInfo"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "binderInfo" vbi ∧ DenotesBinderInfo vbi ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "body" vbody ∧ DenotesRef exprs vbody body ∧
+    e = Val.con "Lam" [ty, body]) ∨
+  (kind = "forallE" ∧ ∃ kvs vname vty vbody vbi name ty body,
+    JsonObjExact payload ["name", "type", "body", "binderInfo"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "binderInfo" vbi ∧ DenotesBinderInfo vbi ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "body" vbody ∧ DenotesRef exprs vbody body ∧
+    e = Val.con "Pi" [ty, body]) ∨
+  (kind = "letE" ∧ ∃ kvs vname vty vval vbody vnd name ty val body nd,
+    JsonObjExact payload ["name", "type", "value", "body", "nondep"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "nondep" vnd ∧ DenotesBool vnd nd ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "value" vval ∧ DenotesRef exprs vval val ∧
+    FieldVal kvs "body" vbody ∧ DenotesRef exprs vbody body ∧
+    e = Val.con "Let" [ty, val, body]) ∨
+  (kind = "proj" ∧ ∃ kvs vtn vidx vst tn st, ∃ i : Nat,
+    JsonObjExact payload ["typeName", "idx", "struct"] kvs ∧
+    FieldVal kvs "typeName" vtn ∧ DenotesRef names vtn tn ∧
+    FieldVal kvs "idx" vidx ∧ DenotesNat vidx i ∧
+    FieldVal kvs "struct" vst ∧ DenotesRef exprs vst st ∧
+    e = Val.con "Proj" [tn, Val.int i, st]) ∨
+  (kind = "natVal" ∧ ∃ n : Int,
+    DenotesNatString payload n ∧ e = Val.con "NatLit" [Val.int n]) ∨
+  (kind = "strVal" ∧ ∃ s,
+    DenotesString payload s ∧ e = Val.con "StrLit" [s]) ∨
+  (kind = "mdata" ∧ ∃ kvs vexpr vdata dfields,
+    JsonObjExact payload ["expr", "data"] kvs ∧
+    FieldVal kvs "data" vdata ∧ vdata = Val.con "JObj" [dfields] ∧
+    FieldVal kvs "expr" vexpr ∧ DenotesRef exprs vexpr e)
+
+/-- **M-3 (Expression record denotation):** `{"ie": idx, kind: payload}` ↦ `e`. -/
+def DenotesExprRecord (names : NameTable) (levels : LevelTable) (exprs : ExprTable)
+    (json : Val) (idx : Nat) (e : Val) : Prop :=
+  ∃ kind payload,
+    JsonIndexObj json "ie" idx kind payload ∧
+    DenotesExprPayload names levels exprs kind payload e
+
+/-- Declarative first-occurrence deduplication relation (M-5, M-6). -/
+inductive DedupOnto : List Val → List Val → List Val → Prop where
+  | nil (seen : List Val) : DedupOnto [] seen seen
+  | skip (x : Val) (rest seen res : List Val) :
+      x ∈ seen → DedupOnto rest seen res → DedupOnto (x :: rest) seen res
+  | keep (x : Val) (rest seen res : List Val) :
+      x ∉ seen → DedupOnto rest (x :: seen) res → DedupOnto (x :: rest) seen res
+
+def Dedup (xs ys : List Val) : Prop :=
+  ∃ rev, DedupOnto xs [] rev ∧ ys = rev.reverse
+
+/-- Declarative constructor-filtering relation for `IndType` construction (M-6). -/
+inductive FilterIndCtors (tname : Val) : List Val → List Val → Prop where
+  | nil : FilterIndCtors tname [] []
+  | hit (name us ty cidx np nf : Val) (rest out : List Val) :
+      FilterIndCtors tname rest out →
+      FilterIndCtors tname
+        (Val.con "CtorClaim" [name, us, ty, tname, cidx, np, nf] :: rest)
+        (Val.con "IndCtor" [name, ty] :: out)
+  | miss (name us ty induct cidx np nf : Val) (rest out : List Val) :
+      induct ≠ tname →
+      FilterIndCtors tname rest out →
+      FilterIndCtors tname
+        (Val.con "CtorClaim" [name, us, ty, induct, cidx, np, nf] :: rest)
+        out
+
+/-- Declarative `IndType` list construction from `TypeClaim` and `CtorClaim` lists (M-6). -/
+inductive IndTypesRel (ccs : List Val) : List Val → List Val → Prop where
+  | nil : IndTypesRel ccs [] []
+  | cons (name us ty np ni all ctors nn isRec isRefl : Val) (rest inds out : List Val) :
+      FilterIndCtors name ccs inds →
+      IndTypesRel ccs rest out →
+      IndTypesRel ccs
+        (Val.con "TypeClaim" [name, us, ty, np, ni, all, ctors, nn, isRec, isRefl] :: rest)
+        (Val.con "IndType" [name, ty, encodeList inds] :: out)
+
+/-- Pure helper: does any `(claim, isUnsafe)` pair have `isUnsafe = (True)`? -/
+def anyUnsafePairs : List (Val × Val) → Bool
+  | [] => false
+  | (_, Val.con "True" []) :: _ => true
+  | _ :: rest => anyUnsafePairs rest
+
+/-- Pure helper: decode an encoded KC list value into a Lean `List Val`. -/
+def decodeValList : Val → List Val
+  | Val.con "Cons" [x, xs] => x :: decodeValList xs
+  | _ => []
+
+private theorem decodeValList_encodeList : ∀ xs : List Val, decodeValList (encodeList xs) = xs
+  | [] => rfl
+  | x :: xs => by simp [encodeList, decodeValList, decodeValList_encodeList xs]
+
+/-- Pure helper: extract constructor names from an encoded KC list of `IndCtor`. -/
+def decodeIndCtorNames : Val → List Val
+  | Val.con "Cons" [Val.con "IndCtor" [cn, _], xs] => cn :: decodeIndCtorNames xs
+  | _ => []
+
+/-- Pure helper: names of type claims in pending order (name, ctors, all). -/
+def pendingTypeNames : List Val → List Val
+  | [] => []
+  | Val.con "TypeClaim" [name, _, _, _, _, allV, ctorsV, _, _, _] :: rest =>
+      name :: (decodeValList ctorsV ++ decodeValList allV ++ pendingTypeNames rest)
+  | _ :: rest => pendingTypeNames rest
+
+/-- Pure helper: names of `CtorClaim` or `RecClaim` entries. -/
+def claimNames : List Val → List Val
+  | [] => []
+  | Val.con "CtorClaim" [name, _, _, _, _, _, _] :: rest => name :: claimNames rest
+  | Val.con "RecClaim" [name, _, _, _, _, _, _, _, _, _] :: rest => name :: claimNames rest
+  | _ :: rest => claimNames rest
+
+/-- Pure helper: names of `IndType` entries (type name, ctor names, recursor name `Str name "rec"`). -/
+def inputTypeNames : List Val → List Val
+  | [] => []
+  | Val.con "IndType" [name, _, ctorsV] :: rest =>
+      name :: (decodeIndCtorNames ctorsV ++ (Val.con "Str" [name, encodeStr "rec"] :: inputTypeNames rest))
+  | _ :: rest => inputTypeNames rest
+
+/-- Pure helper: names of type claims in inductive check order (name, all, ctors). -/
+def checkTypeClaimNames : List Val → List Val
+  | [] => []
+  | Val.con "TypeClaim" [name, _, _, _, _, allV, ctorsV, _, _, _] :: rest =>
+      name :: (decodeValList allV ++ decodeValList ctorsV ++ checkTypeClaimNames rest)
+  | _ :: rest => checkTypeClaimNames rest
+
+/-- Declarative denotation of an inductive recursor rule record. -/
+def DenotesRuleRecord (names : NameTable) (exprs : ExprTable) (v rule : Val) : Prop :=
+  ∃ kvs vc vnf vrhs ctor rhs, ∃ nf : Nat,
+    JsonObjExact v ["ctor", "nfields", "rhs"] kvs ∧
+    FieldVal kvs "ctor" vc ∧ DenotesRef names vc ctor ∧
+    FieldVal kvs "nfields" vnf ∧ DenotesNat vnf nf ∧
+    FieldVal kvs "rhs" vrhs ∧ DenotesRef exprs vrhs rhs ∧
+    rule = Val.con "RuleClaim" [ctor, Val.int nf, rhs]
+
+/-- Declarative denotation of an inductive type record paired with its `isUnsafe` flag. -/
+def DenotesTypeRecord (names : NameTable) (exprs : ExprTable) (v tc uns : Val) : Prop :=
+  ∃ kvs vname vus vty vnp vni vall vctors vnn vrec vrefl vuns
+    name ty isRec isRefl us all ctors, ∃ np ni nn : Nat,
+    JsonObjExact v ["name", "levelParams", "type", "numParams", "numIndices",
+      "all", "ctors", "numNested", "isRec", "isReflexive", "isUnsafe"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "numParams" vnp ∧ DenotesNat vnp np ∧
+    FieldVal kvs "numIndices" vni ∧ DenotesNat vni ni ∧
+    FieldVal kvs "all" vall ∧ DenotesNames names vall all ∧
+    FieldVal kvs "ctors" vctors ∧ DenotesNames names vctors ctors ∧
+    FieldVal kvs "numNested" vnn ∧ DenotesNat vnn nn ∧
+    FieldVal kvs "isRec" vrec ∧ DenotesBool vrec isRec ∧
+    FieldVal kvs "isReflexive" vrefl ∧ DenotesBool vrefl isRefl ∧
+    FieldVal kvs "isUnsafe" vuns ∧ DenotesBool vuns uns ∧
+    tc = Val.con "TypeClaim" [name, encodeList us, ty, Val.int np, Val.int ni,
+      encodeList all, encodeList ctors, Val.int nn, isRec, isRefl]
+
+/-- Declarative denotation of an inductive constructor record paired with its `isUnsafe` flag. -/
+def DenotesCtorRecord (names : NameTable) (exprs : ExprTable) (v cc uns : Val) : Prop :=
+  ∃ kvs vname vus vty vind vcidx vnp vnf vuns
+    name ty induct us, ∃ cidx np nf : Nat,
+    JsonObjExact v ["name", "levelParams", "type", "induct", "cidx",
+      "numParams", "numFields", "isUnsafe"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "induct" vind ∧ DenotesRef names vind induct ∧
+    FieldVal kvs "cidx" vcidx ∧ DenotesNat vcidx cidx ∧
+    FieldVal kvs "numParams" vnp ∧ DenotesNat vnp np ∧
+    FieldVal kvs "numFields" vnf ∧ DenotesNat vnf nf ∧
+    FieldVal kvs "isUnsafe" vuns ∧ DenotesBool vuns uns ∧
+    cc = Val.con "CtorClaim" [name, encodeList us, ty, induct, Val.int cidx, Val.int np, Val.int nf]
+
+/-- Declarative denotation of an inductive recursor record paired with its `isUnsafe` flag. -/
+def DenotesRecRecord (names : NameTable) (exprs : ExprTable) (v rc uns : Val) : Prop :=
+  ∃ kvs vname vus vty vall vnp vni vnm vnmin vrules vk vuns
+    name ty k us all ruleVs rules, ∃ np ni nm nmin : Nat,
+    JsonObjExact v ["name", "levelParams", "type", "all", "numParams", "numIndices",
+      "numMotives", "numMinors", "rules", "k", "isUnsafe"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "all" vall ∧ DenotesNames names vall all ∧
+    FieldVal kvs "numParams" vnp ∧ DenotesNat vnp np ∧
+    FieldVal kvs "numIndices" vni ∧ DenotesNat vni ni ∧
+    FieldVal kvs "numMotives" vnm ∧ DenotesNat vnm nm ∧
+    FieldVal kvs "numMinors" vnmin ∧ DenotesNat vnmin nmin ∧
+    FieldVal kvs "rules" vrules ∧ DenotesArray vrules ruleVs ∧
+    Forall₂ (DenotesRuleRecord names exprs) ruleVs rules ∧
+    FieldVal kvs "k" vk ∧ DenotesBool vk k ∧
+    FieldVal kvs "isUnsafe" vuns ∧ DenotesBool vuns uns ∧
+    rc = Val.con "RecClaim" [name, encodeList us, ty, encodeList all,
+      Val.int np, Val.int ni, Val.int nm, Val.int nmin, encodeList rules, k]
+
+/-- Declarative denotation of an inductive declaration payload (M-5, M-6). -/
+def DenotesInductivePayload (names : NameTable) (exprs : ExprTable) (payload item : Val) : Prop :=
+  ∃ kvs vtypes vctors vrecs tvs cvs rvs, ∃ tps cps rps : List (Val × Val),
+    JsonObjExact payload ["types", "ctors", "recs"] kvs ∧
+    FieldVal kvs "types" vtypes ∧ DenotesArray vtypes tvs ∧
+    FieldVal kvs "ctors" vctors ∧ DenotesArray vctors cvs ∧
+    FieldVal kvs "recs" vrecs ∧ DenotesArray vrecs rvs ∧
+    Forall₂ (fun v p => DenotesTypeRecord names exprs v p.1 p.2) tvs tps ∧
+    Forall₂ (fun v p => DenotesCtorRecord names exprs v p.1 p.2) cvs cps ∧
+    Forall₂ (fun v p => DenotesRecRecord names exprs v p.1 p.2) rvs rps ∧
+    let tcs := tps.map Prod.fst
+    let ccs := cps.map Prod.fst
+    let rcs := rps.map Prod.fst
+    if (anyUnsafePairs tps || anyUnsafePairs cps || anyUnsafePairs rps) then
+      ∃ pnames,
+        Dedup (pendingTypeNames tcs ++ (claimNames ccs ++ claimNames rcs)) pnames ∧
+        item = Val.con "Pending" [encodeList pnames, Val.con "True" []]
+    else match tcs with
+    | [] =>
+      ∃ pnames,
+        Dedup (pendingTypeNames tcs ++ (claimNames ccs ++ claimNames rcs)) pnames ∧
+        item = Val.con "Pending" [encodeList pnames, Val.con "False" []]
+    | Val.con "TypeClaim" [name, us, ty, np, ni, all, ctors, nn, isRec, isRefl] :: rest =>
+      ∃ types inames,
+        IndTypesRel ccs (Val.con "TypeClaim" [name, us, ty, np, ni, all, ctors, nn, isRec, isRefl] :: rest) types ∧
+        Dedup (inputTypeNames types ++ (checkTypeClaimNames (Val.con "TypeClaim" [name, us, ty, np, ni, all, ctors, nn, isRec, isRefl] :: rest) ++ (claimNames ccs ++ claimNames rcs))) inames ∧
+        item = Val.con "Check" [name, encodeList inames,
+          Val.con "InductiveDecl" [us, np, encodeList types,
+            Val.con "Claims" [encodeList (Val.con "TypeClaim" [name, us, ty, np, ni, all, ctors, nn, isRec, isRefl] :: rest),
+              encodeList ccs, encodeList rcs]]]
+    | _ => False
+
+/-- Declaration payload denotation (M-4, M-5, M-6, M-7). -/
+def DenotesDeclPayload (names : NameTable) (_levels : LevelTable) (exprs : ExprTable)
+    (kind : String) (payload item : Val) : Prop :=
+  (kind = "axiom" ∧ ∃ kvs vname vus vty vuns name ty uns us,
+    JsonObjExact payload ["name", "levelParams", "type", "isUnsafe"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "isUnsafe" vuns ∧ DenotesBool vuns uns ∧
+    ((uns = Val.con "True" [] ∧ item = Val.con "Pending" [encodeList [name], Val.con "True" []]) ∨
+     (uns = Val.con "False" [] ∧ item = Val.con "Check" [name, encodeList [name],
+        Val.con "Declaration" [Val.con "AxiomK" [], name, encodeList us, ty,
+          Val.con "None" [], Val.con "NoHint" []]]))) ∨
+  (kind = "def" ∧ ∃ kvs vname vus vty vval vhint vsafe vall name ty val hint safe us all,
+    JsonObjExact payload ["name", "levelParams", "type", "value", "hints", "safety", "all"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "value" vval ∧ DenotesRef exprs vval val ∧
+    FieldVal kvs "hints" vhint ∧ DenotesHint vhint hint ∧
+    FieldVal kvs "safety" vsafe ∧ DenotesSafety vsafe safe ∧
+    FieldVal kvs "all" vall ∧ DenotesNames names vall all ∧
+    ((safe = Val.con "True" [] ∧ item = Val.con "Check" [name, encodeList [name],
+        Val.con "Declaration" [Val.con "DefK" [], name, encodeList us, ty,
+          Val.con "Some" [val], hint]]) ∨
+     (safe = Val.con "False" [] ∧ item = Val.con "Pending" [encodeList [name], Val.con "True" []]))) ∨
+  (kind = "thm" ∧ ∃ kvs vname vus vty vval vall name ty val us all,
+    JsonObjExact payload ["name", "levelParams", "type", "value", "all"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "value" vval ∧ DenotesRef exprs vval val ∧
+    FieldVal kvs "all" vall ∧ DenotesNames names vall all ∧
+    item = Val.con "Check" [name, encodeList [name],
+      Val.con "Declaration" [Val.con "ThmK" [], name, encodeList us, ty,
+        Val.con "Some" [val], Val.con "NoHint" []]]) ∨
+  (kind = "opaque" ∧ ∃ kvs vname vus vty vval vuns vall name ty val uns us all,
+    JsonObjExact payload ["name", "levelParams", "type", "value", "isUnsafe", "all"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "value" vval ∧ DenotesRef exprs vval val ∧
+    FieldVal kvs "isUnsafe" vuns ∧ DenotesBool vuns uns ∧
+    FieldVal kvs "all" vall ∧ DenotesNames names vall all ∧
+    ((uns = Val.con "True" [] ∧ item = Val.con "Pending" [encodeList [name], Val.con "True" []]) ∨
+     (uns = Val.con "False" [] ∧ item = Val.con "Check" [name, encodeList [name],
+        Val.con "Declaration" [Val.con "OpaqueK" [], name, encodeList us, ty,
+          Val.con "Some" [val], Val.con "NoHint" []]]))) ∨
+  (kind = "quot" ∧ ∃ kvs vname vus vty vq name ty q us,
+    JsonObjExact payload ["name", "levelParams", "type", "kind"] kvs ∧
+    FieldVal kvs "name" vname ∧ DenotesRef names vname name ∧
+    FieldVal kvs "levelParams" vus ∧ DenotesNames names vus us ∧
+    FieldVal kvs "type" vty ∧ DenotesRef exprs vty ty ∧
+    FieldVal kvs "kind" vq ∧ DenotesQuotKind vq q ∧
+    item = Val.con "Check" [name, encodeList [name],
+      Val.con "QuotDecl" [name, encodeList us, ty, q]]) ∨
+  (kind = "inductive" ∧ DenotesInductivePayload names exprs payload item)
+
+/-- **M-4..M-7 (Declaration record denotation):** single-field JSON object `{kind: payload}` ↦ `item`. -/
+def DenotesDeclRecord (names : NameTable) (levels : LevelTable) (exprs : ExprTable)
+    (json : Val) (item : Val) : Prop :=
+  ∃ kind payload,
+    json = Val.con "JObj" [encodeFields [(encodeStr kind, payload)]] ∧
+    DenotesDeclPayload names levels exprs kind payload item
+
+/-- Declarative single-line transition of the Lean 4 export format 3.1.0 (M-1..M-7):
+    each line either defines a fresh name/level/expr index in its table,
+    or appends the exact denoted declaration item to `st.items`. -/
+inductive DenotesLine : DeclReadState → DeclReadState → Val → Prop where
+  | nameRec (st : DeclReadState) (json : Val) (idx : Nat) (n : Val) :
+      st.names idx = none →
+      DenotesNameRecord st.names json idx n →
+      DenotesLine st { st with names := tableUpdate st.names idx n } json
+  | levelRec (st : DeclReadState) (json : Val) (idx : Nat) (l : Val) :
+      st.levels idx = none →
+      DenotesLevelRecord st.names st.levels json idx l →
+      DenotesLine st { st with levels := tableUpdate st.levels idx l } json
+  | exprRec (st : DeclReadState) (json : Val) (idx : Nat) (e : Val) :
+      st.exprs idx = none →
+      DenotesExprRecord st.names st.levels st.exprs json idx e →
+      DenotesLine st { st with exprs := tableUpdate st.exprs idx e } json
+  | declRec (st : DeclReadState) (json : Val) (item : Val) :
+      DenotesDeclRecord st.names st.levels st.exprs json item →
+      DenotesLine st { st with items := st.items ++ [item] } json
+
+/-- Exact line-by-line relational fold over the JSON lines after the header. -/
+inductive DenotesLines : DeclReadState → List Val → DeclReadState → Prop where
+  | nil (st : DeclReadState) : DenotesLines st [] st
+  | cons (st st₁ st₂ : DeclReadState) (v : Val) (rest : List Val) :
+      DenotesLine st st₁ v →
+      DenotesLines st₁ rest st₂ →
+      DenotesLines st (v :: rest) st₂
+
+/-- **Independent declarative denotational specification of Lean 4 export format 3.1.0 (M-1..M-7):**
+    `lines = first :: rest` where `first` denotes a valid v3.m.p (`m ≥ 1`) header,
+    and `rest` folds line-by-line from `initDeclState` to `st_final` with `items = st_final.items`. -/
+def DenotesExport (lines : List Val) (items : List Val) : Prop :=
+  ∃ first rest st_final,
+    lines = first :: rest ∧
+    DenotesHeader first ∧
+    DenotesLines initDeclState rest st_final ∧
+    items = st_final.items
+
+/-- Syntactic classifier for declaration lines (single-field JSON objects `{kind: payload}`)
+    vs index records (2-field JSON objects `{"in"/"il"/"ie": idx, kind: payload}`). -/
+def isDeclLineBool : Val → Bool
+  | Val.con "JObj" [Val.con "Cons" [Val.con "JField" [_, _], Val.con "Nil" []]] => true
+  | _ => false
+
+private theorem isDeclLineBool_indexObj_false {json : Val} {tk : String} {idx : Nat}
+    {kind : String} {payload : Val} (h : JsonIndexObj json tk idx kind payload) :
+    isDeclLineBool json = false := by
+  rcases h with ⟨kvs, rfl, hlen, _, _⟩
+  cases kvs with
+  | nil => simp at hlen
+  | cons a rest =>
+    cases rest with
+    | nil => simp at hlen
+    | cons b more => rfl
+
+private theorem denotesLines_preserves_decl_count {st st' : DeclReadState} {lines : List Val}
+    (h : DenotesLines st lines st') :
+    st'.items.length = st.items.length + (lines.filter isDeclLineBool).length := by
+  induction h with
+  | nil _ => simp
+  | cons st st₁ st₂ v rest hline _ ih =>
+    cases hline with
+    | nameRec _ _ _ _ hnr =>
+      have hf : isDeclLineBool v = false := by
+        rcases hnr with ⟨_, _, _, _, _, _, hidx, _⟩ | ⟨_, _, _, _, _, _, hidx, _⟩ <;>
+          exact isDeclLineBool_indexObj_false hidx
+      simp only [List.filter, hf] at *
+      exact ih
+    | levelRec _ _ _ _ hlr =>
+      have hf : isDeclLineBool v = false := by
+        rcases hlr with ⟨_, _, hidx, _⟩ | ⟨_, _, _, _, _, hidx, _⟩ | ⟨_, _, _, _, _, hidx, _⟩ | ⟨_, _, hidx, _⟩ <;>
+          exact isDeclLineBool_indexObj_false hidx
+      simp only [List.filter, hf] at *
+      exact ih
+    | exprRec _ _ _ _ her =>
+      have hf : isDeclLineBool v = false := by
+        rcases her with ⟨_, _, hidx, _⟩
+        exact isDeclLineBool_indexObj_false hidx
+      simp only [List.filter, hf] at *
+      exact ih
+    | declRec _ item hdr =>
+      rcases hdr with ⟨kind, payload, rfl, _⟩
+      have ht : isDeclLineBool (Val.con "JObj" [encodeFields [(encodeStr kind, payload)]]) = true := rfl
+      simp only [List.filter, ht, List.length_cons, List.length_append, List.length_nil] at *
+      omega
+
+/-- **Sanity / non-triviality theorem (exact declaration count):**
+    If `DenotesExport (first :: rest) items`, then `items.length` equals the exact number of
+    declaration record lines in `rest` (zero dropped or fabricated declarations). -/
+theorem DenotesExport_preserves_decl_count {first : Val} {rest items : List Val}
+    (h : DenotesExport (first :: rest) items) :
+    items.length = (rest.filter isDeclLineBool).length := by
+  rcases h with ⟨first', rest', st_final, heq, _, hlines, rfl⟩
+  injection heq with _ hrest; subst hrest
+  have hc := denotesLines_preserves_decl_count hlines
+  simpa [initDeclState] using hc
+
+/-- **Sanity / non-triviality theorem (rules out trivial empty-list reader):**
+    If `DenotesExport (first :: rest) items` and `rest` contains at least one declaration line,
+    then `items ≠ []`. -/
+theorem DenotesExport_decl_nonempty {first : Val} {rest items : List Val}
+    (h : DenotesExport (first :: rest) items)
+    (hdecl : ∃ v ∈ rest, isDeclLineBool v = true) :
+    items ≠ [] := by
+  intro hempty
+  have hc := DenotesExport_preserves_decl_count h
+  rw [hempty, List.length_nil] at hc
+  rcases hdecl with ⟨v, hv_mem, hv_true⟩
+  have hmem : v ∈ rest.filter isDeclLineBool := List.mem_filter.mpr ⟨hv_mem, hv_true⟩
+  cases hf : rest.filter isDeclLineBool with
+  | nil => rw [hf] at hmem; cases hmem
+  | cons _ _ => rw [hf, List.length_cons] at hc; omega
+
+/-! ### 10c. Denotational refinement of `kernel/export.kc` into `DenotesExport` -/
+
+/-- AST constructor for an integer-list literal (string code points). -/
+def exprIntList : List Int → Expr
+  | [] => Expr.con "Nil" []
+  | c :: cs => Expr.con "Cons" [Expr.int c, exprIntList cs]
+
+private theorem eval_nil_inv {p : Prog} {env : Env} {w : Val}
+    (h : Eval p env (Expr.con "Nil" []) (Result.val w)) :
+    w = Val.con "Nil" [] := by
+  rcases eval_con_inv h with ⟨vs, hvs, hreq⟩
+  rw [evalList_nil_inv hvs] at hreq; injection hreq
+
+private theorem eval_cons_int_inv {p : Prog} {env : Env} {c : Int} {rest : Expr} {w : Val}
+    (h : Eval p env (Expr.con "Cons" [Expr.int c, rest]) (Result.val w)) :
+    ∃ r, Eval p env rest (Result.val r) ∧ w = Val.con "Cons" [Val.int c, r] := by
+  rcases eval_con_inv h with ⟨vs, hvs, hreq⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  have h1' := eval_int_inv h1; injection h1' with h1''; subst h1''
+  injection hreq with hw; exact ⟨v2, h2, hw⟩
+
+theorem eval_exprIntList {p : Prog} {env : Env} :
+    ∀ (cs : List Int) (w : Val), Eval p env (exprIntList cs) (Result.val w) → w = encodeIntList cs
+  | [], w, h => eval_nil_inv h
+  | c :: cs, w, h => by
+    rcases eval_cons_int_inv h with ⟨r, hr, rfl⟩
+    rw [eval_exprIntList cs r hr]; rfl
+
+/-- AST constructor for a KC string literal. -/
+def exprStr (s : String) : Expr :=
+  exprIntList (s.toList.map fun c => (c.toNat : Int))
+
+theorem eval_exprStr {p : Prog} {env : Env} (s : String) (w : Val)
+    (h : Eval p env (exprStr s) (Result.val w)) : w = encodeStr s :=
+  eval_exprIntList _ w h
+
+/-- AST constructor for a list of KC string literals. -/
+def exprStrList : List String → Expr
+  | [] => Expr.con "Nil" []
+  | s :: ss => Expr.con "Cons" [exprStr s, exprStrList ss]
+
+private theorem eval_exprStrList {p : Prog} {env : Env} :
+    ∀ (ss : List String) (w : Val), Eval p env (exprStrList ss) (Result.val w) →
+      w = encodeList (ss.map encodeStr)
+  | [], w, h => eval_nil_inv h
+  | s :: ss, w, h => by
+    rcases eval_con_inv h with ⟨vs, hvs, hreq⟩
+    rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+    rw [eval_exprStr s v1 h1, eval_exprStrList ss v2 h2] at hreq
+    injection hreq
+
+/-- Refinement relation between a runtime KC `RdState` value and a declarative `DeclReadState`. -/
+def StateRefines {p : Prog} (hp : ReadProg p) (st : Val) (dst : DeclReadState) : Prop :=
+  ∃ ns ls es : Val, ∃ items : List Val,
+    st = Val.con "RdState" [ns, ls, es, encodeList items] ∧
+    (∀ i : Nat, hp.tableMap ns i = dst.names i) ∧
+    (∀ i : Nat, hp.tableMap ls i = dst.levels i) ∧
+    (∀ i : Nat, hp.tableMap es i = dst.exprs i) ∧
+    items.reverse = dst.items
+
+private theorem eval_equal_var_str_true_inv {p : Prog} {env : Env} {x : String} {v : Val} (s : String)
+    (hx : lookupEnv env x = some v)
+    (h : Eval p env (Expr.prim "equal" [Expr.var x, exprStr s]) (Result.val (Val.con "True" []))) :
+    v = encodeStr s := by
+  rcases eval_equal_true_inv h with ⟨v1, v2, h1, h2, heq⟩
+  cases eval_var_eq h1 hx
+  rw [eval_exprStr s v2 h2] at heq
+  exact heq
+
+private theorem eval_rd_object_str_inv {p : Prog} (hp : ReadProg p)
+    {env : Env} {nvar vvar : String} {lineNo v w : Val} {keys : List String}
+    (hn : lookupEnv env nvar = some lineNo)
+    (hv : lookupEnv env vvar = some v)
+    (h : Eval p env (Expr.global "rd-object" [Expr.var nvar, Expr.var vvar, exprStrList keys]) (Result.val w)) :
+    ∃ kvs : List (Val × Val), w = encodeFields kvs ∧ JsonObjExact v keys kvs := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_object] at hlook; injection hlook with hd; subst hd
+  rcases evalList_3_inv hvs with ⟨v1, v2, v3, rfl, h1, h2, h3⟩
+  cases eval_var_eq h1 hn; cases eval_var_eq h2 hv
+  have h3' := eval_exprStrList keys v3 h3; subst h3'
+  rcases eval_rd_object_inv hp.l_rd_bad hp.l_length hp.l_all_members_p hp.l_member_p hp.l_field_keys
+    lineNo v (keys.map encodeStr) w hbody with ⟨kvs, hv_eq, hw_eq, hlen, hsub⟩
+  refine ⟨kvs, hw_eq, hv_eq, ?_, fun k hk => hsub (encodeStr k) (List.mem_map.mpr ⟨k, hk, rfl⟩)⟩
+  rw [List.length_map] at hlen; exact hlen
+
+private theorem eval_rd_get_str_inv {p : Prog} (hp : ReadProg p)
+    {env : Env} {fvar : String} {kvs : List (Val × Val)} {k : String} {w : Val}
+    (hf : lookupEnv env fvar = some (encodeFields kvs))
+    (h : Eval p env (Expr.global "rd-get" [Expr.var fvar, exprStr k]) (Result.val w)) :
+    FieldVal kvs k w := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_get] at hlook; injection hlook with hd; subst hd
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  cases eval_var_eq h1 hf
+  have h2' := eval_exprStr k v2 h2; subst h2'
+  rcases eval_matchE_inv hbody with ⟨vr, hvr, hm⟩
+  rcases eval_global_inv hvr with ⟨fvs, fd, hfvs, hflook, _, hfbody⟩
+  rw [hp.l_rd_field] at hflook; injection hflook with hfd; subst hfd
+  rcases evalList_2_inv hfvs with ⟨f1, f2, rfl, hf1, hf2⟩
+  cases eval_var_eq hf1 rfl; cases eval_var_eq hf2 rfl
+  rcases eval_rd_field_inv hp.l_rd_field kvs (encodeStr k) vr hfbody with ⟨rfl, _⟩ | ⟨v, hmem, rfl⟩
+  · exact absurd (matchClause_con_miss (by decide) hm) matchClause_nil_false
+  · have hb := matchClause_con_hit (vargs := [v]) rfl hm
+    cases eval_var_eq hb rfl
+    exact hmem
+
+private theorem eval_rd_member_nonnull_inv {p : Prog} (hp : ReadProg p)
+    (v key w : Val) (hjk : JsonKeysOk v) (hne : w ≠ Val.con "JNull" [])
+    (h : Eval p [("v", v), ("key", key)] fn_rd_member.body (Result.val w)) :
+    ∃ kvs : List (Val × Val), v = Val.con "JObj" [encodeFields kvs] ∧ (key, w) ∈ kvs ∧ JsonKeysOk w := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩
+  cases eval_var_eq hvv rfl
+  cases hm with
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    rcases eval_con_inv (matchClause_default_inv hm_def) with ⟨nvs, hnvs, hneq⟩
+    rw [evalList_nil_inv hnvs] at hneq; injection hneq with hw
+    exact absurd hw hne
+  | conHit _ _ _ _ _ _ oargs _ hoeq holen hbo =>
+    rcases vargs_1_of_len1 holen with ⟨vf, rfl⟩; subst hoeq
+    have hobj : ∃ kvs : List (Val × Val), vf = encodeFields kvs ∧ ∀ kv ∈ kvs, JsonKeysOk kv.2 := by
+      generalize hveq : Val.con "JObj" [vf] = vj at hjk
+      cases hjk with
+      | obj kvs _ hsub =>
+        injection hveq with _ ha; injection ha with hvf; exact ⟨kvs, hvf, hsub⟩
+      | arr _ _ => injection hveq with htag; exact absurd htag (by decide)
+      | other _ hnotobj _ => exact absurd hveq.symm (hnotobj vf)
+    rcases hobj with ⟨kvs, rfl, hsub⟩
+    rcases eval_matchE_inv hbo with ⟨vr, hvr, hmr⟩
+    rcases eval_global_inv hvr with ⟨fvs, fd, hfvs, hflook, _, hfbody⟩
+    rw [hp.l_rd_field] at hflook; injection hflook with hfd; subst hfd
+    rcases evalList_2_inv hfvs with ⟨f1, f2, rfl, hf1, hf2⟩
+    cases eval_var_eq hf1 rfl; cases eval_var_eq hf2 rfl
+    rcases eval_rd_field_inv hp.l_rd_field kvs key vr hfbody with ⟨rfl, _⟩ | ⟨val, hmem, rfl⟩
+    · have hmr2 := matchClause_con_miss (by decide) hmr
+      have hbn := matchClause_con_hit rfl hmr2
+      rcases eval_con_inv hbn with ⟨nvs, hnvs, hneq⟩
+      rw [evalList_nil_inv hnvs] at hneq; injection hneq with hw
+      exact absurd hw hne
+    · have hbs := matchClause_con_hit (vargs := [val]) rfl hmr
+      cases eval_var_eq hbs rfl
+      exact ⟨kvs, rfl, hmem, hsub (key, w) hmem⟩
+
+private theorem validHeader_denotes {p : Prog} (hp : ReadProg p) {v : Val}
+    (hjk : JsonKeysOk v) (hvh : ValidHeader p v) : DenotesHeader v := by
+  rcases hvh with ⟨mval, cs, rfl, ⟨fmt, hfmt, hver⟩, hcs⟩
+  have hmjk : JsonKeysOk mval := by
+    generalize hveq : Val.con "JObj" [encodeFields [(encodeStr "meta", mval)]] = vj at hjk
+    cases hjk with
+    | obj kvs _ hsub =>
+      injection hveq with _ ha; injection ha with heq
+      have h1 := encodeList_injective (by simpa [encodeFields] using heq)
+      cases kvs with
+      | nil => simp at h1
+      | cons a rest =>
+        cases rest with
+        | nil =>
+          simp only [List.map_cons, List.map_nil, List.cons.injEq, Val.con.injEq, true_and, and_true] at h1
+          rcases a with ⟨ak, av⟩
+          rcases h1 with ⟨rfl, rfl⟩
+          exact hsub (encodeStr "meta", mval) (List.mem_cons_self ..)
+        | cons _ _ => simp at h1
+    | arr _ _ => injection hveq with htag; exact absurd htag (by decide)
+    | other _ hnotobj _ => exact absurd hveq.symm (hnotobj _)
+  have hfmt_ne : fmt ≠ Val.con "JNull" [] := by
+    intro hnull; subst hnull
+    rcases eval_matchE_inv hver with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+    have hbd := matchClause_default_inv (matchClause_con_miss (by decide) hm)
+    rcases eval_con_inv hbd with ⟨nvs, hnvs, hneq⟩
+    rw [evalList_nil_inv hnvs] at hneq
+    injection hneq with hneq'; injection hneq' with htag; exact absurd htag (by decide)
+  rcases eval_rd_member_nonnull_inv hp mval (encodeStr "format") fmt hmjk hfmt_ne hfmt with
+    ⟨mfields, rfl, hmem_fmt, hfmt_jk⟩
+  rcases eval_rd_member_nonnull_inv hp fmt (encodeStr "version") (Val.con "JStr" [encodeIntList cs])
+    hfmt_jk (fun h => by injection h with ht; exact absurd ht (by decide)) hver with ⟨ffields, rfl, hmem_ver, _⟩
+  exact ⟨mfields, ffields, cs, rfl, hmem_fmt, hmem_ver, hcs⟩
+
+private theorem eval_rd_name_ref_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v x : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_name_ref.body (Result.val x)) :
+    DenotesRef dst.names v x := by
+  rcases hst with ⟨ns, ls, es, items, rfl, hns, _, _, _, _, _⟩
+  rcases href with ⟨ns', ls', es', items', heq, hns_ref, _, _, _⟩
+  injection heq with _ ha; injection ha with h1 hr1; subst h1
+  rcases eval_matchE_inv h with ⟨vs, hvs, hm⟩; cases eval_var_eq hvs rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hm
+  rcases eval_global_inv hb with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_ref] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_3_inv hrvs with ⟨rn, rt, rv, rfl, hrn, hrt, hrv⟩
+  cases eval_var_eq hrn rfl; cases eval_var_eq hrt rfl; cases eval_var_eq hrv rfl
+  rcases eval_rd_ref_inv hp lineNo ns v x hns hrbody with ⟨i, rfl, hi_ge, hmap, _⟩
+  refine ⟨i.toNat, ?_, ?_⟩
+  · rw [Int.toNat_of_nonneg hi_ge]
+  · rw [← hns_ref i.toNat, Int.toNat_of_nonneg hi_ge]; exact hmap
+
+private theorem eval_rd_level_ref_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v x : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_level_ref.body (Result.val x)) :
+    DenotesRef dst.levels v x := by
+  rcases hst with ⟨ns, ls, es, items, rfl, _, hls, _, _, _, _⟩
+  rcases href with ⟨ns', ls', es', items', heq, _, hls_ref, _, _⟩
+  injection heq with _ ha; injection ha with _ hr1; injection hr1 with h2 _; subst h2
+  rcases eval_matchE_inv h with ⟨vs, hvs, hm⟩; cases eval_var_eq hvs rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hm
+  rcases eval_global_inv hb with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_ref] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_3_inv hrvs with ⟨rn, rt, rv, rfl, hrn, hrt, hrv⟩
+  cases eval_var_eq hrn rfl; cases eval_var_eq hrt rfl; cases eval_var_eq hrv rfl
+  rcases eval_rd_ref_inv hp lineNo ls v x hls hrbody with ⟨i, rfl, hi_ge, hmap, _⟩
+  refine ⟨i.toNat, ?_, ?_⟩
+  · rw [Int.toNat_of_nonneg hi_ge]
+  · rw [← hls_ref i.toNat, Int.toNat_of_nonneg hi_ge]; exact hmap
+
+private theorem eval_rd_expr_ref_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v x : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_expr_ref.body (Result.val x)) :
+    DenotesRef dst.exprs v x := by
+  rcases hst with ⟨ns, ls, es, items, rfl, _, _, hes, _, _, _⟩
+  rcases href with ⟨ns', ls', es', items', heq, _, _, hes_ref, _⟩
+  injection heq with _ ha; injection ha with _ hr1; injection hr1 with _ hr2; injection hr2 with h3 _; subst h3
+  rcases eval_matchE_inv h with ⟨vs, hvs, hm⟩; cases eval_var_eq hvs rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hm
+  rcases eval_global_inv hb with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_ref] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_3_inv hrvs with ⟨rn, rt, rv, rfl, hrn, hrt, hrv⟩
+  cases eval_var_eq hrn rfl; cases eval_var_eq hrt rfl; cases eval_var_eq hrv rfl
+  rcases eval_rd_ref_inv hp lineNo es v x hes hrbody with ⟨i, rfl, hi_ge, hmap, _⟩
+  refine ⟨i.toNat, ?_, ?_⟩
+  · rw [Int.toNat_of_nonneg hi_ge]
+  · rw [← hes_ref i.toNat, Int.toNat_of_nonneg hi_ge]; exact hmap
+
+private theorem eval_rd_nat_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_nat.body (Result.val w)) :
+    ∃ n : Nat, DenotesNat v n ∧ w = Val.int n := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+  | conHit _ _ _ _ _ _ iargs _ hieq hilen hbi =>
+    rcases vargs_1_of_len1 hilen with ⟨vi, rfl⟩; subst hieq
+    rcases eval_matchE_inv hbi with ⟨vlt, hvlt, hmlt⟩
+    rcases eval_int_lt_inv hvlt with ⟨a, b, ha, hb, hvlt_eq⟩
+    cases eval_var_eq ha rfl; cases eval_int_eq hb; subst hvlt_eq
+    cases hd : decide (a < 0) with
+    | true =>
+      rw [hd] at hmlt
+      exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_con_hit rfl hmlt))
+    | false =>
+      rw [hd] at hmlt
+      have hbf := matchClause_con_hit rfl (matchClause_con_miss (by decide) hmlt)
+      cases eval_var_eq hbf rfl
+      have hge : 0 ≤ a := by have := of_decide_eq_false hd; omega
+      exact ⟨a.toNat, by simp [DenotesNat, Int.toNat_of_nonneg hge], by simp [Int.toNat_of_nonneg hge]⟩
+
+private theorem eval_rd_bool_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_bool.body (Result.val w)) :
+    DenotesBool v w := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+    rw [vargs_nil_of_len0 hlen] at heq; subst heq
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩
+    rw [evalList_nil_inv hvs] at hr; injection hr with hw; exact Or.inl ⟨rfl, hw⟩
+  | conMiss _ _ _ _ _ _ _ _ hm2 =>
+    cases hm2 with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨vs, hvs, hr⟩
+      rw [evalList_nil_inv hvs] at hr; injection hr with hw; exact Or.inr ⟨rfl, hw⟩
+    | conMiss _ _ _ _ _ _ _ _ hm3 =>
+      exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm3))
+
+private theorem eval_rd_string_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_string.body (Result.val w)) :
+    DenotesString v w := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+    rcases vargs_1_of_len1 hlen with ⟨cs, rfl⟩; subst heq
+    cases eval_var_eq hb rfl; rfl
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+
+private theorem eval_rd_array_val_inv {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_array.body (Result.val w)) :
+    v = Val.con "JArr" [w] := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+    rcases vargs_1_of_len1 hlen with ⟨its, rfl⟩; subst heq
+    cases eval_var_eq hb rfl; rfl
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+
+private theorem eval_rd_name_refs_den {p : Prog} (hp : ReadProg p)
+    {lineNo st : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst) :
+    ∀ (vs w : Val), Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_name_refs.body (Result.val w) →
+    ∃ vxs xs : List Val, vs = encodeList vxs ∧ w = encodeList xs ∧ DenotesRefList dst.names vxs xs := by
+  suffices ∀ m vs, sizeOf vs = m → ∀ w,
+      Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_name_refs.body (Result.val w) →
+      ∃ vxs xs : List Val, vs = encodeList vxs ∧ w = encodeList xs ∧ DenotesRefList dst.names vxs xs from
+    fun vs w h => this (sizeOf vs) vs rfl w h
+  refine nat_strong_ind fun m ih vs hm w h => by
+    rcases eval_matchE_inv h with ⟨vvs, hvvs, hmatch⟩; cases eval_var_eq hvvs rfl
+    cases hmatch with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨nvs, hnvs, hr⟩
+      rw [evalList_nil_inv hnvs] at hr; injection hr with hw
+      exact ⟨[], [], rfl, hw, Forall₂.nil⟩
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+        rcases vargs_2_of_len2 hlen with ⟨vv, vrest, rfl⟩; subst heq
+        rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+        rcases eval_global_inv hc1 with ⟨n1vs, n1d, hn1vs, hn1look, _, hn1body⟩
+        rw [hp.l_rd_name_ref] at hn1look; injection hn1look with hn1d'; subst hn1d'
+        rcases evalList_3_inv hn1vs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+        have hc1_den := eval_rd_name_ref_den hp hst href hn1body
+        rcases eval_global_inv hc2 with ⟨n2vs, n2d, hn2vs, hn2look, _, hn2body⟩
+        rw [hp.l_rd_name_refs] at hn2look; injection hn2look with hn2d'; subst hn2d'
+        rcases evalList_3_inv hn2vs with ⟨gn2, gst2, gr2, rfl, hgn2, hgst2, hgr2⟩
+        cases eval_var_eq hgn2 rfl; cases eval_var_eq hgst2 rfl; cases eval_var_eq hgr2 rfl
+        have hlt : sizeOf vrest < m := hm ▸ sizeOf_cons_tail vv vrest
+        rcases ih (sizeOf vrest) hlt vrest rfl c2 hn2body with ⟨vxs, xs, rfl, rfl, hrest⟩
+        injection hceq with hw
+        exact ⟨vv :: vxs, c1 :: xs, rfl, hw, Forall₂.cons hc1_den hrest⟩
+      | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
+
+private theorem eval_rd_names_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v w : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_names.body (Result.val w)) :
+    ∃ xs : List Val, w = encodeList xs ∧ DenotesNames dst.names v xs := by
+  rcases eval_global_inv h with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_name_refs] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_3_inv hrvs with ⟨gn, gst, garr, rfl, hgn, hgst, hgarr⟩
+  cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl
+  rcases eval_global_inv hgarr with ⟨avs, ad, havs, halook, _, habody⟩
+  rw [hp.l_rd_array] at halook; injection halook with had; subst had
+  rcases evalList_2_inv havs with ⟨an, av, rfl, han, hav⟩
+  cases eval_var_eq han rfl; cases eval_var_eq hav rfl
+  have harr := eval_rd_array_val_inv hp habody
+  rcases eval_rd_name_refs_den hp hst href garr w hrbody with ⟨vxs, xs, rfl, rfl, hrefs⟩
+  exact ⟨xs, rfl, vxs, harr, hrefs⟩
+
+private theorem eval_rd_level_refs_den {p : Prog} (hp : ReadProg p)
+    {lineNo st : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst) :
+    ∀ (vs w : Val), Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_level_refs.body (Result.val w) →
+    ∃ vxs xs : List Val, vs = encodeList vxs ∧ w = encodeList xs ∧ DenotesRefList dst.levels vxs xs := by
+  suffices ∀ m vs, sizeOf vs = m → ∀ w,
+      Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_level_refs.body (Result.val w) →
+      ∃ vxs xs : List Val, vs = encodeList vxs ∧ w = encodeList xs ∧ DenotesRefList dst.levels vxs xs from
+    fun vs w h => this (sizeOf vs) vs rfl w h
+  refine nat_strong_ind fun m ih vs hm w h => by
+    rcases eval_matchE_inv h with ⟨vvs, hvvs, hmatch⟩; cases eval_var_eq hvvs rfl
+    cases hmatch with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨nvs, hnvs, hr⟩
+      rw [evalList_nil_inv hnvs] at hr; injection hr with hw
+      exact ⟨[], [], rfl, hw, Forall₂.nil⟩
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+        rcases vargs_2_of_len2 hlen with ⟨vv, vrest, rfl⟩; subst heq
+        rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+        rcases eval_global_inv hc1 with ⟨n1vs, n1d, hn1vs, hn1look, _, hn1body⟩
+        rw [hp.l_rd_level_ref] at hn1look; injection hn1look with hn1d'; subst hn1d'
+        rcases evalList_3_inv hn1vs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+        have hc1_den := eval_rd_level_ref_den hp hst href hn1body
+        rcases eval_global_inv hc2 with ⟨n2vs, n2d, hn2vs, hn2look, _, hn2body⟩
+        rw [hp.l_rd_level_refs] at hn2look; injection hn2look with hn2d'; subst hn2d'
+        rcases evalList_3_inv hn2vs with ⟨gn2, gst2, gr2, rfl, hgn2, hgst2, hgr2⟩
+        cases eval_var_eq hgn2 rfl; cases eval_var_eq hgst2 rfl; cases eval_var_eq hgr2 rfl
+        have hlt : sizeOf vrest < m := hm ▸ sizeOf_cons_tail vv vrest
+        rcases ih (sizeOf vrest) hlt vrest rfl c2 hn2body with ⟨vxs, xs, rfl, rfl, hrest⟩
+        injection hceq with hw
+        exact ⟨vv :: vxs, c1 :: xs, rfl, hw, Forall₂.cons hc1_den hrest⟩
+      | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
+
+private theorem eval_rd_enum_den {p : Prog} (hp : ReadProg p)
+    (lineNo v : Val) (names values : List Val) (w : Val)
+    (h : Eval p [("n", lineNo), ("v", v), ("names", encodeList names), ("values", encodeList values)]
+      fn_rd_enum.body (Result.val w)) :
+    ∃ k : Nat, ∃ cs : Val, v = Val.con "JStr" [cs] ∧ names[k]? = some cs ∧ values[k]? = some w := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+  | conHit _ _ _ _ _ _ sargs _ hseq hslen hbs =>
+    rcases vargs_1_of_len1 hslen with ⟨vcs, rfl⟩; subst hseq
+    rcases eval_matchE_inv hbs with ⟨vpos, hvpos, hmpos⟩
+    rcases eval_global_inv hvpos with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+    rw [hp.l_position] at hplook; injection hplook with hpd; subst hpd
+    rcases evalList_2_inv hpvs with ⟨px, pxs, rfl, hpx, hpxs⟩
+    cases eval_var_eq hpx rfl; cases eval_var_eq hpxs rfl
+    rcases eval_global_inv hpbody with ⟨pfvs, pfd, hpfvs, hpflook, _, hpfbody⟩
+    rw [hp.l_position_from] at hpflook; injection hpflook with hpfd; subst hpfd
+    rcases evalList_3_inv hpfvs with ⟨pfx, pfxs, pfi, rfl, hpfx, hpfxs, hpfi⟩
+    cases eval_var_eq hpfx rfl; cases eval_var_eq hpfxs rfl
+    have hpfi' := eval_int_inv hpfi; injection hpfi' with hpfi''; subst hpfi''
+    rcases eval_position_from_inv hp.l_position_from vcs names 0 vpos hpfbody with ⟨rfl, _⟩ | ⟨k, hk, hget, rfl⟩
+    · have hmpos2 := matchClause_con_miss (by decide) hmpos
+      exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_con_hit rfl hmpos2))
+    · have hbsome := matchClause_con_hit (vargs := [Val.int (0 + k)]) rfl hmpos
+      rcases eval_global_inv hbsome with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+      rw [hp.l_nth] at hnlook; injection hnlook with hnd; subst hnd
+      rcases evalList_2_inv hnvs with ⟨nxs, ni, rfl, hnxs, hni⟩
+      cases eval_var_eq hnxs rfl; cases eval_var_eq hni rfl
+      have h0k : (0 : Int) + (k : Int) = (k : Int) := by omega
+      rw [h0k] at hnbody
+      exact ⟨k, vcs, rfl, hget, eval_nth_inv hp.l_nth values k w hnbody⟩
+
+private theorem eval_rd_binder_info_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_binder_info.body (Result.val w)) :
+    DenotesBinderInfo v := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_enum] at hlook; injection hlook with hd; subst hd
+  rcases evalList_4_inv hvs with ⟨v1, v2, v3, v4, rfl, h1, h2, h3, h4⟩
+  cases eval_var_eq h1 rfl; cases eval_var_eq h2 rfl
+  have h3' := eval_exprStrList ["default", "implicit", "strictImplicit", "instImplicit"] v3 h3; subst h3'
+  -- v4 is encodeList [True, True, True, True]
+  rcases eval_con_inv h4 with ⟨_, h4a, h4r⟩; rcases evalList_2_inv h4a with ⟨b1, _, rfl, _, h4b⟩
+  rcases eval_con_inv h4b with ⟨_, h4c, h4r2⟩; rcases evalList_2_inv h4c with ⟨b2, _, rfl, _, h4d⟩
+  rcases eval_con_inv h4d with ⟨_, h4e, h4r3⟩; rcases evalList_2_inv h4e with ⟨b3, _, rfl, _, h4f⟩
+  rcases eval_con_inv h4f with ⟨_, h4g, h4r4⟩; rcases evalList_2_inv h4g with ⟨b4, _, rfl, _, h4h⟩
+  have h4h' := eval_nil_inv h4h; subst h4h'
+  injection h4r4 with e4; subst e4; injection h4r3 with e3; subst e3
+  injection h4r2 with e2; subst e2; injection h4r with e1; subst e1
+  rcases eval_rd_enum_den hp lineNo v
+    (["default", "implicit", "strictImplicit", "instImplicit"].map encodeStr) [b1, b2, b3, b4] w hbody with
+    ⟨k, cs, rfl, hget, _⟩
+  match k with
+  | 0 => simp at hget; subst hget; exact Or.inl rfl
+  | 1 => simp at hget; subst hget; exact Or.inr (Or.inl rfl)
+  | 2 => simp at hget; subst hget; exact Or.inr (Or.inr (Or.inl rfl))
+  | 3 => simp at hget; subst hget; exact Or.inr (Or.inr (Or.inr rfl))
+  | n + 4 => simp at hget
+
+private theorem eval_rd_nat_string_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_nat_string.body (Result.val w)) :
+    ∃ n : Int, DenotesNatString v n ∧ w = Val.int n := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+  | conHit _ _ _ _ _ _ sargs _ hseq hslen hbs =>
+    rcases vargs_1_of_len1 hslen with ⟨vcs, rfl⟩; subst hseq
+    rcases eval_letE_inv hbs with ⟨vk, hvk, hcond1⟩
+    rcases eval_global_inv hvk with ⟨lvs, ld, hlvs, hllook, _, hlbody⟩
+    rw [hp.l_length] at hllook; injection hllook with hld; subst hld
+    rcases evalList_1_inv hlvs with ⟨gl, rfl, hgl⟩; cases eval_var_eq hgl rfl
+    rcases eval_matchE_inv hcond1 with ⟨vnot, hvnot, hmnot⟩
+    cases hmnot with
+    | conHit _ _ _ _ _ _ _ _ _ _ hbt =>
+      exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hbt)
+    | conMiss _ _ _ _ _ _ _ _ hmnot2 =>
+      cases hmnot2 with
+      | conMiss _ _ _ _ _ _ _ _ hmnot3 => exact absurd hmnot3 matchClause_nil_false
+      | conHit _ _ _ _ _ _ fargs _ hfeq hflen hbf =>
+        rw [vargs_nil_of_len0 hflen] at hfeq; subst hfeq
+        rcases eval_global_inv hvnot with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+        rw [hp.l_not] at hnlook; injection hnlook with hnd; subst hnd
+        rcases evalList_1_inv hnvs with ⟨vdig, rfl, hvdig⟩
+        rcases eval_not_inv hnbody with ⟨rfl, _⟩ | ⟨_, hne⟩
+        · rcases eval_global_inv hvdig with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+          rw [hp.l_digits_p] at hdlook; injection hdlook with hdd; subst hdd
+          rcases evalList_1_inv hdvs with ⟨gd, rfl, hgd⟩; cases eval_var_eq hgd rfl
+          rcases eval_digits_true_inv hp.l_all_digits_p vcs hdbody with ⟨cs, rfl, hne_cs, hdig⟩
+          rcases eval_length_inv hp.l_length _ vk hlbody with ⟨cvals, hcvals, rfl⟩
+          rw [encodeIntList_eq_encodeList] at hcvals
+          have := encodeList_injective hcvals; subst this
+          rw [List.length_map] at hbf
+          rcases eval_matchE_inv hbf with ⟨vlead, hvlead, hmlead⟩
+          cases hmlead with
+          | conHit _ _ _ _ _ _ _ _ _ _ hbl =>
+            exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hbl)
+          | conMiss _ _ _ _ _ _ _ _ hmlead2 =>
+            cases hmlead2 with
+            | conMiss _ _ _ _ _ _ _ _ hmlead3 => exact absurd hmlead3 matchClause_nil_false
+            | conHit _ _ _ _ _ _ f2args _ hf2eq hf2len hbelse =>
+              rw [vargs_nil_of_len0 hf2len] at hf2eq; subst hf2eq
+              -- Show (cs.length > 1 → cs.head? ≠ some 48) from hvlead = False
+              have hno_lead : cs.length > 1 → cs.head? ≠ some 48 := by
+                intro hgt hhead
+                cases cs with
+                | nil => simp at hhead
+                | cons c0 crest =>
+                  simp only [List.head?, Option.some.injEq] at hhead; subst hhead
+                  rcases eval_matchE_inv hvlead with ⟨v1, hv1, hm1⟩
+                  rcases eval_int_lt_inv hv1 with ⟨a, b, ha, hb, hv1_eq⟩
+                  cases eval_int_eq ha
+                  cases eval_var_eq hb rfl; subst hv1_eq
+                  have hlt_true : decide ((1 : Int) < ((48 :: crest).length : Int)) = true := by
+                    simp only [decide_eq_true_eq]; omega
+                  rw [hlt_true] at hm1
+                  have hbt := matchClause_con_hit rfl hm1
+                  rcases eval_equal_inv hbt with ⟨e1, e2, b, he1, he2, hbw, _, hbf_ne⟩
+                  cases b with
+                  | true => simp [boolVal] at hbw
+                  | false =>
+                    -- e1 = take 1 (48 :: crest) = [48], e2 = [48], contradiction with hbf_ne
+                    rcases eval_global_inv he1 with ⟨tvs, td, htvs, htlook, _, htbody⟩
+                    rw [hp.l_take] at htlook; injection htlook with htd; subst htd
+                    rcases evalList_2_inv htvs with ⟨tn, txs, rfl, htn, htxs⟩
+                    have htn' := eval_int_inv htn; injection htn' with htn''; subst htn''
+                    cases eval_var_eq htxs rfl
+                    have he1_eq : e1 = Val.con "Cons" [Val.int 48, Val.con "Nil" []] :=
+                      eval_take_inv hp.l_take 1 (48 :: crest) e1 htbody
+                    have he2_eq : e2 = Val.con "Cons" [Val.int 48, Val.con "Nil" []] := by
+                      rcases eval_cons_int_inv he2 with ⟨r, hr, rfl⟩
+                      rw [eval_nil_inv hr]
+                    exact hbf_ne rfl (he1_eq.trans he2_eq.symm)
+              rcases eval_global_inv hbelse with ⟨dvvs, dvd, hdvvs, hdvlook, _, hdvbody⟩
+              rw [hp.l_digits_value] at hdvlook; injection hdvlook with hdvd'; subst hdvd'
+              rcases evalList_2_inv hdvvs with ⟨dvc, dvk, rfl, hdvc, hdvk⟩
+              cases eval_var_eq hdvc rfl; cases eval_var_eq hdvk rfl
+              have hw := eval_digits_value_inv hp cs w hdvbody
+              exact ⟨digitsVal cs, ⟨cs, rfl, ⟨hne_cs, hdig⟩, hno_lead, rfl⟩, hw⟩
+        · simp at hne
+
+private theorem eval_rd_hints_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_hints.body (Result.val w)) :
+    DenotesHint v w := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conHit _ _ _ _ _ _ sargs _ hseq hslen hbs =>
+    rcases vargs_1_of_len1 hslen with ⟨vcs, rfl⟩; subst hseq
+    rcases eval_global_inv hbs with ⟨evs, ed, hevs, helook, _, hebody⟩
+    rw [hp.l_rd_enum] at helook; injection helook with hed; subst hed
+    rcases evalList_4_inv hevs with ⟨e1, e2, e3, e4, rfl, he1, he2, he3, he4⟩
+    cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+    have he3' := eval_exprStrList ["opaque", "abbrev"] e3 he3; subst he3'
+    rcases eval_con_inv he4 with ⟨c1, hc1, hr1⟩
+    rcases evalList_2_inv hc1 with ⟨v1, v1r, rfl, hv1, hv1r⟩
+    rcases eval_con_inv hv1 with ⟨z1, hz1, hz1r⟩; rw [evalList_nil_inv hz1] at hz1r; injection hz1r with hv1'; subst hv1'
+    rcases eval_con_inv hv1r with ⟨c2, hc2, hr2⟩
+    rcases evalList_2_inv hc2 with ⟨v2, v2r, rfl, hv2, hv2r⟩
+    rcases eval_con_inv hv2 with ⟨z2, hz2, hz2r⟩; rw [evalList_nil_inv hz2] at hz2r; injection hz2r with hv2'; subst hv2'
+    have hv2r' := eval_nil_inv hv2r; subst hv2r'
+    injection hr2 with e2'; subst e2'; injection hr1 with e1'; subst e1'
+    rcases eval_rd_enum_den hp lineNo _ (["opaque", "abbrev"].map encodeStr)
+      [Val.con "HintOpaque" [], Val.con "HintAbbrev" []] w hebody with ⟨k, cs, hjeq, hget, hval⟩
+    injection hjeq with _ hja; injection hja with hcs; subst hcs
+    match k with
+    | 0 => simp at hget hval; subst hget; subst hval; exact Or.inl ⟨rfl, rfl⟩
+    | 1 => simp at hget hval; subst hget; subst hval; exact Or.inr (Or.inl ⟨rfl, rfl⟩)
+    | n + 2 => simp at hget
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    have hb := matchClause_default_inv hm_def
+    rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_1_inv hcvs with ⟨vn, rfl, hvn⟩
+    rcases eval_global_inv hvn with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+    rw [hp.l_rd_nat] at hnlook; injection hnlook with hnd; subst hnd
+    rcases evalList_2_inv hnvs with ⟨gn, gget, rfl, hgn, hgget⟩
+    cases eval_var_eq hgn rfl
+    rcases eval_rd_nat_den hp hnbody with ⟨n, hnat, rfl⟩
+    rcases eval_global_inv hgget with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_get] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_2_inv hgvs with ⟨gobj, gkey, rfl, hgobj, hgkey⟩
+    rcases eval_rd_object_str_inv hp (keys := ["regular"]) rfl rfl hgobj with ⟨kvs, rfl, hobj⟩
+    have hkey' := eval_exprStr "regular" gkey hgkey; subst hkey'
+    rcases eval_matchE_inv hgbody with ⟨vr, hvr, hm2⟩
+    rcases eval_global_inv hvr with ⟨fvs, fd, hfvs, hflook, _, hfbody⟩
+    rw [hp.l_rd_field] at hflook; injection hflook with hfd; subst hfd
+    rcases evalList_2_inv hfvs with ⟨f1, f2, rfl, hf1, hf2⟩
+    cases eval_var_eq hf1 rfl; cases eval_var_eq hf2 rfl
+    rcases eval_rd_field_inv hp.l_rd_field kvs (encodeStr "regular") vr hfbody with ⟨rfl, _⟩ | ⟨fv, hmem, rfl⟩
+    · exact absurd (matchClause_con_miss (by decide) hm2) matchClause_nil_false
+    · have hbs := matchClause_con_hit (vargs := [fv]) rfl hm2
+      cases eval_var_eq hbs rfl
+      injection hceq with hw
+      exact Or.inr (Or.inr ⟨kvs, gget, n, hobj, hmem, hnat, hw⟩)
+
+private theorem eval_rd_safety_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_safety.body (Result.val w)) :
+    DenotesSafety v w := by
+  rcases eval_global_inv h with ⟨evs, ed, hevs, helook, _, hebody⟩
+  rw [hp.l_rd_enum] at helook; injection helook with hed; subst hed
+  rcases evalList_4_inv hevs with ⟨e1, e2, e3, e4, rfl, he1, he2, he3, he4⟩
+  cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+  have he3' := eval_exprStrList ["unsafe", "safe", "partial"] e3 he3; subst he3'
+  rcases eval_con_inv he4 with ⟨c1, hc1, hr1⟩
+  rcases evalList_2_inv hc1 with ⟨v1, v1r, rfl, hv1, hv1r⟩
+  rcases eval_con_inv hv1 with ⟨z1, hz1, hz1r⟩; rw [evalList_nil_inv hz1] at hz1r; injection hz1r with hv1'; subst hv1'
+  rcases eval_con_inv hv1r with ⟨c2, hc2, hr2⟩
+  rcases evalList_2_inv hc2 with ⟨v2, v2r, rfl, hv2, hv2r⟩
+  rcases eval_con_inv hv2 with ⟨z2, hz2, hz2r⟩; rw [evalList_nil_inv hz2] at hz2r; injection hz2r with hv2'; subst hv2'
+  rcases eval_con_inv hv2r with ⟨c3, hc3, hr3⟩
+  rcases evalList_2_inv hc3 with ⟨v3, v3r, rfl, hv3, hv3r⟩
+  rcases eval_con_inv hv3 with ⟨z3, hz3, hz3r⟩; rw [evalList_nil_inv hz3] at hz3r; injection hz3r with hv3'; subst hv3'
+  have hv3r' := eval_nil_inv hv3r; subst hv3r'
+  injection hr3 with e3'; subst e3'; injection hr2 with e2'; subst e2'; injection hr1 with e1'; subst e1'
+  rcases eval_rd_enum_den hp lineNo v (["unsafe", "safe", "partial"].map encodeStr)
+    [Val.con "False" [], Val.con "True" [], Val.con "False" []] w hebody with ⟨k, cs, rfl, hget, hval⟩
+  match k with
+  | 0 => simp at hget hval; subst hget; subst hval; exact Or.inr ⟨Or.inl rfl, rfl⟩
+  | 1 => simp at hget hval; subst hget; subst hval; exact Or.inl ⟨rfl, rfl⟩
+  | 2 => simp at hget hval; subst hget; subst hval; exact Or.inr ⟨Or.inr rfl, rfl⟩
+  | n + 3 => simp at hget
+
+private theorem eval_rd_quot_kind_den {p : Prog} (hp : ReadProg p)
+    {lineNo v w : Val}
+    (h : Eval p [("n", lineNo), ("v", v)] fn_rd_quot_kind.body (Result.val w)) :
+    DenotesQuotKind v w := by
+  rcases eval_global_inv h with ⟨evs, ed, hevs, helook, _, hebody⟩
+  rw [hp.l_rd_enum] at helook; injection helook with hed; subst hed
+  rcases evalList_4_inv hevs with ⟨e1, e2, e3, e4, rfl, he1, he2, he3, he4⟩
+  cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+  have he3' := eval_exprStrList ["type", "ctor", "lift", "ind"] e3 he3; subst he3'
+  rcases eval_con_inv he4 with ⟨c1, hc1, hr1⟩
+  rcases evalList_2_inv hc1 with ⟨v1, v1r, rfl, hv1, hv1r⟩
+  rcases eval_con_inv hv1 with ⟨z1, hz1, hz1r⟩; rw [evalList_nil_inv hz1] at hz1r; injection hz1r with hv1'; subst hv1'
+  rcases eval_con_inv hv1r with ⟨c2, hc2, hr2⟩
+  rcases evalList_2_inv hc2 with ⟨v2, v2r, rfl, hv2, hv2r⟩
+  rcases eval_con_inv hv2 with ⟨z2, hz2, hz2r⟩; rw [evalList_nil_inv hz2] at hz2r; injection hz2r with hv2'; subst hv2'
+  rcases eval_con_inv hv2r with ⟨c3, hc3, hr3⟩
+  rcases evalList_2_inv hc3 with ⟨v3, v3r, rfl, hv3, hv3r⟩
+  rcases eval_con_inv hv3 with ⟨z3, hz3, hz3r⟩; rw [evalList_nil_inv hz3] at hz3r; injection hz3r with hv3'; subst hv3'
+  rcases eval_con_inv hv3r with ⟨c4, hc4, hr4⟩
+  rcases evalList_2_inv hc4 with ⟨v4, v4r, rfl, hv4, hv4r⟩
+  rcases eval_con_inv hv4 with ⟨z4, hz4, hz4r⟩; rw [evalList_nil_inv hz4] at hz4r; injection hz4r with hv4'; subst hv4'
+  have hv4r' := eval_nil_inv hv4r; subst hv4r'
+  injection hr4 with e4'; subst e4'; injection hr3 with e3'; subst e3'
+  injection hr2 with e2'; subst e2'; injection hr1 with e1'; subst e1'
+  rcases eval_rd_enum_den hp lineNo v (["type", "ctor", "lift", "ind"].map encodeStr)
+    [Val.con "QType" [], Val.con "QCtor" [], Val.con "QLift" [], Val.con "QInd" []] w hebody with
+    ⟨k, cs, rfl, hget, hval⟩
+  match k with
+  | 0 => simp at hget hval; subst hget; subst hval; exact Or.inl ⟨rfl, rfl⟩
+  | 1 => simp at hget hval; subst hget; subst hval; exact Or.inr (Or.inl ⟨rfl, rfl⟩)
+  | 2 => simp at hget hval; subst hget; subst hval; exact Or.inr (Or.inr (Or.inl ⟨rfl, rfl⟩))
+  | 3 => simp at hget hval; subst hget; subst hval; exact Or.inr (Or.inr (Or.inr ⟨rfl, rfl⟩))
+  | n + 4 => simp at hget
+
+private theorem eval_adjoin_den {p : Prog}
+    (hl_m : lookupProg p "member?" = some fn_member_p)
+    (x : Val) (xs : List Val) (w : Val)
+    (h : Eval p [("x", x), ("xs", encodeList xs)] fn_adjoin.body (Result.val w)) :
+    (x ∈ xs ∧ w = encodeList xs) ∨ (x ∉ xs ∧ w = encodeList (x :: xs)) := by
+  rcases eval_matchE_inv h with ⟨vm, hvm, hm⟩
+  rcases eval_global_inv hvm with ⟨mvs, md, hmvs, hmlook, _, hmbody⟩
+  rw [hl_m] at hmlook; injection hmlook with hmd; subst hmd
+  rcases evalList_2_inv hmvs with ⟨mx, mxs, rfl, hmx, hmxs⟩
+  cases eval_var_eq hmx rfl; cases eval_var_eq hmxs rfl
+  rcases eval_member_inv hl_m x xs vm hmbody with ⟨bm, rfl, hmt, hmf⟩
+  cases bm with
+  | true =>
+    have hb := matchClause_con_hit rfl hm
+    cases eval_var_eq hb rfl
+    exact Or.inl ⟨hmt rfl, rfl⟩
+  | false =>
+    have hb := matchClause_con_hit rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    cases eval_var_eq hc1 rfl; cases eval_var_eq hc2 rfl
+    injection hceq with hw; subst hw
+    exact Or.inr ⟨hmf rfl, rfl⟩
+
+private theorem eval_rd_dedup_onto_den {p : Prog}
+    (hl_do : lookupProg p "rd-dedup-onto" = some fn_rd_dedup_onto)
+    (hl_adj : lookupProg p "adjoin" = some fn_adjoin)
+    (hl_m : lookupProg p "member?" = some fn_member_p) :
+    ∀ (xs seen : List Val) (w : Val),
+    Eval p [("xs", encodeList xs), ("seen", encodeList seen)] fn_rd_dedup_onto.body (Result.val w) →
+    ∃ ys : List Val, w = encodeList ys ∧ DedupOnto xs seen ys
+  | [], seen, w, h => by
+    rcases eval_matchE_inv h with ⟨vx, hvx, hm⟩; cases eval_var_eq hvx rfl
+    have hb := matchClause_con_hit rfl hm; cases eval_var_eq hb rfl
+    exact ⟨seen, rfl, DedupOnto.nil seen⟩
+  | x :: rest, seen, w, h => by
+    rcases eval_matchE_inv h with ⟨vx, hvx, hm⟩; cases eval_var_eq hvx rfl
+    have hb := matchClause_con_hit (vargs := [x, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_global_inv hb with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hl_do] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_2_inv hgvs with ⟨gr, gseen, rfl, hgr, hgseen⟩
+    cases eval_var_eq hgr rfl
+    rcases eval_global_inv hgseen with ⟨avs, ad, havs, halook, _, habody⟩
+    rw [hl_adj] at halook; injection halook with had; subst had
+    rcases evalList_2_inv havs with ⟨ax, as, rfl, hax, has⟩
+    cases eval_var_eq hax rfl; cases eval_var_eq has rfl
+    rcases eval_adjoin_den hl_m x seen gseen habody with ⟨hmem, rfl⟩ | ⟨hnmem, rfl⟩
+    · rcases eval_rd_dedup_onto_den hl_do hl_adj hl_m rest seen w hgbody with ⟨ys, rfl, hd⟩
+      exact ⟨ys, rfl, DedupOnto.skip x rest seen ys hmem hd⟩
+    · rcases eval_rd_dedup_onto_den hl_do hl_adj hl_m rest (x :: seen) w hgbody with ⟨ys, rfl, hd⟩
+      exact ⟨ys, rfl, DedupOnto.keep x rest seen ys hnmem hd⟩
+
+private theorem eval_rd_dedup_den {p : Prog} (hp : ReadProg p)
+    (xs : List Val) (w : Val)
+    (h : Eval p [("xs", encodeList xs)] fn_rd_dedup.body (Result.val w)) :
+    ∃ ys : List Val, w = encodeList ys ∧ Dedup xs ys := by
+  rcases eval_global_inv h with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_reverse] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_1_inv hrvs with ⟨vdo, rfl, hvdo⟩
+  rcases eval_global_inv hvdo with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+  rw [hp.l_rd_dedup_onto] at hdlook; injection hdlook with hdd; subst hdd
+  rcases evalList_2_inv hdvs with ⟨dx, dnil, rfl, hdx, hdnil⟩
+  cases eval_var_eq hdx rfl
+  have hdnil' := eval_nil_inv hdnil; subst hdnil'
+  rcases eval_rd_dedup_onto_den hp.l_rd_dedup_onto hp.l_adjoin hp.l_member_p xs [] vdo hdbody with ⟨ys, rfl, hd⟩
+  have hrev := eval_reverse_inv hp.l_reverse_onto ys w hrbody
+  exact ⟨ys.reverse, hrev, ⟨ys, hd, rfl⟩⟩
+
+-- Compact field-accessor + decoder combinators for `rd-get f "k"`
+
+private theorem eval_field_name_ref_den {p : Prog} (hp : ReadProg p)
+    {env : Env} {lineNo st w : Val} {dst : DeclReadState} {kvs : List (Val × Val)} (k : String)
+    (hn : lookupEnv env "n" = some lineNo)
+    (hs : lookupEnv env "st" = some st)
+    (hf : lookupEnv env "f" = some (encodeFields kvs))
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p env (Expr.global "rd-name-ref" [Expr.var "n", Expr.var "st",
+      Expr.global "rd-get" [Expr.var "f", exprStr k]]) (Result.val w)) :
+    ∃ v, FieldVal kvs k v ∧ DenotesRef dst.names v w := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_name_ref] at hlook; injection hlook with hd; subst hd
+  rcases evalList_3_inv hvs with ⟨v1, v2, v3, rfl, h1, h2, h3⟩
+  cases eval_var_eq h1 hn; cases eval_var_eq h2 hs
+  exact ⟨v3, eval_rd_get_str_inv hp hf h3, eval_rd_name_ref_den hp hst href hbody⟩
+
+private theorem eval_field_expr_ref_den {p : Prog} (hp : ReadProg p)
+    {env : Env} {lineNo st w : Val} {dst : DeclReadState} {kvs : List (Val × Val)} (k : String)
+    (hn : lookupEnv env "n" = some lineNo)
+    (hs : lookupEnv env "st" = some st)
+    (hf : lookupEnv env "f" = some (encodeFields kvs))
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p env (Expr.global "rd-expr-ref" [Expr.var "n", Expr.var "st",
+      Expr.global "rd-get" [Expr.var "f", exprStr k]]) (Result.val w)) :
+    ∃ v, FieldVal kvs k v ∧ DenotesRef dst.exprs v w := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_expr_ref] at hlook; injection hlook with hd; subst hd
+  rcases evalList_3_inv hvs with ⟨v1, v2, v3, rfl, h1, h2, h3⟩
+  cases eval_var_eq h1 hn; cases eval_var_eq h2 hs
+  exact ⟨v3, eval_rd_get_str_inv hp hf h3, eval_rd_expr_ref_den hp hst href hbody⟩
+
+private theorem eval_field_names_den {p : Prog} (hp : ReadProg p)
+    {env : Env} {lineNo st w : Val} {dst : DeclReadState} {kvs : List (Val × Val)} (k : String)
+    (hn : lookupEnv env "n" = some lineNo)
+    (hs : lookupEnv env "st" = some st)
+    (hf : lookupEnv env "f" = some (encodeFields kvs))
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p env (Expr.global "rd-names" [Expr.var "n", Expr.var "st",
+      Expr.global "rd-get" [Expr.var "f", exprStr k]]) (Result.val w)) :
+    ∃ v xs, FieldVal kvs k v ∧ w = encodeList xs ∧ DenotesNames dst.names v xs := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_names] at hlook; injection hlook with hd; subst hd
+  rcases evalList_3_inv hvs with ⟨v1, v2, v3, rfl, h1, h2, h3⟩
+  cases eval_var_eq h1 hn; cases eval_var_eq h2 hs
+  rcases eval_rd_names_den hp hst href hbody with ⟨xs, rfl, hden⟩
+  exact ⟨v3, xs, eval_rd_get_str_inv hp hf h3, rfl, hden⟩
+
+private theorem eval_field_nat_den {p : Prog} (hp : ReadProg p)
+    {env : Env} {lineNo w : Val} {kvs : List (Val × Val)} (k : String)
+    (hn : lookupEnv env "n" = some lineNo)
+    (hf : lookupEnv env "f" = some (encodeFields kvs))
+    (h : Eval p env (Expr.global "rd-nat" [Expr.var "n",
+      Expr.global "rd-get" [Expr.var "f", exprStr k]]) (Result.val w)) :
+    ∃ v, ∃ i : Nat, FieldVal kvs k v ∧ DenotesNat v i ∧ w = Val.int i := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_nat] at hlook; injection hlook with hd; subst hd
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  cases eval_var_eq h1 hn
+  rcases eval_rd_nat_den hp hbody with ⟨i, hnat, hw⟩
+  exact ⟨v2, i, eval_rd_get_str_inv hp hf h2, hnat, hw⟩
+
+private theorem eval_field_bool_den {p : Prog} (hp : ReadProg p)
+    {env : Env} {lineNo w : Val} {kvs : List (Val × Val)} (k : String)
+    (hn : lookupEnv env "n" = some lineNo)
+    (hf : lookupEnv env "f" = some (encodeFields kvs))
+    (h : Eval p env (Expr.global "rd-bool" [Expr.var "n",
+      Expr.global "rd-get" [Expr.var "f", exprStr k]]) (Result.val w)) :
+    ∃ v, FieldVal kvs k v ∧ DenotesBool v w := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_bool] at hlook; injection hlook with hd; subst hd
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  cases eval_var_eq h1 hn
+  exact ⟨v2, eval_rd_get_str_inv hp hf h2, eval_rd_bool_den hp hbody⟩
+
+private theorem eval_field_string_den {p : Prog} (hp : ReadProg p)
+    {env : Env} {lineNo w : Val} {kvs : List (Val × Val)} (k : String)
+    (hn : lookupEnv env "n" = some lineNo)
+    (hf : lookupEnv env "f" = some (encodeFields kvs))
+    (h : Eval p env (Expr.global "rd-string" [Expr.var "n",
+      Expr.global "rd-get" [Expr.var "f", exprStr k]]) (Result.val w)) :
+    ∃ v, FieldVal kvs k v ∧ DenotesString v w := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_rd_string] at hlook; injection hlook with hd; subst hd
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  cases eval_var_eq h1 hn
+  exact ⟨v2, eval_rd_get_str_inv hp hf h2, eval_rd_string_den hp hbody⟩
+
+private theorem eval_rd_name_record_den {p : Prog} (hp : ReadProg p)
+    {lineNo st idx kind payload st' : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("index", idx), ("kind", kind), ("payload", payload)]
+      fn_rd_name_record.body (Result.val st')) :
+    ∃ i : Nat, ∃ x : Val,
+      idx = Val.con "JInt" [Val.int i] ∧
+      dst.names i = none ∧
+      ((kind = encodeStr "str" ∧ ∃ kvs vpre vstr pre s,
+        JsonObjExact payload ["pre", "str"] kvs ∧
+        FieldVal kvs "pre" vpre ∧ DenotesRef dst.names vpre pre ∧
+        FieldVal kvs "str" vstr ∧ DenotesString vstr s ∧
+        x = Val.con "Str" [pre, s]) ∨
+       (kind = encodeStr "num" ∧ ∃ kvs vpre vi pre, ∃ num : Nat,
+        JsonObjExact payload ["pre", "i"] kvs ∧
+        FieldVal kvs "pre" vpre ∧ DenotesRef dst.names vpre pre ∧
+        FieldVal kvs "i" vi ∧ DenotesNat vi num ∧
+        x = Val.con "Num" [pre, Val.int num])) ∧
+      StateRefines hp st' { dst with names := tableUpdate dst.names i x } := by
+  rcases eval_letE_inv h with ⟨vx, hvx, hbody⟩
+  have hwf_and_den : WFName vx ∧
+      ((kind = encodeStr "str" ∧ ∃ kvs vpre vstr pre s,
+        JsonObjExact payload ["pre", "str"] kvs ∧
+        FieldVal kvs "pre" vpre ∧ DenotesRef dst.names vpre pre ∧
+        FieldVal kvs "str" vstr ∧ DenotesString vstr s ∧
+        vx = Val.con "Str" [pre, s]) ∨
+       (kind = encodeStr "num" ∧ ∃ kvs vpre vi pre, ∃ num : Nat,
+        JsonObjExact payload ["pre", "i"] kvs ∧
+        FieldVal kvs "pre" vpre ∧ DenotesRef dst.names vpre pre ∧
+        FieldVal kvs "i" vi ∧ DenotesNat vi num ∧
+        vx = Val.con "Num" [pre, Val.int num])) := by
+    rcases eval_matchE_inv hvx with ⟨v1, hv1, hm1⟩
+    cases hm1 with
+    | conHit _ _ _ _ _ _ targs _ hteq htlen hb1 =>
+      rw [vargs_nil_of_len0 htlen] at hteq; subst hteq
+      have hkind := eval_equal_var_str_true_inv "str" rfl hv1
+      rcases eval_letE_inv hb1 with ⟨vf, hvf, hstr⟩
+      rcases eval_rd_object_str_inv hp (keys := ["pre", "str"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+      rcases eval_con_inv hstr with ⟨svs, hsvs, hseq⟩
+      rcases evalList_2_inv hsvs with ⟨spre, sstr, rfl, hpre, hstr'⟩
+      rcases eval_field_name_ref_den hp "pre" rfl rfl rfl hst href hpre with ⟨vpre, hfpre, hdpre⟩
+      rcases eval_field_string_den hp "str" rfl rfl hstr' with ⟨vstr, hfstr, hdstr⟩
+      -- Also extract WFName spre from hpre
+      have hpre_wf : WFName spre := by
+        rcases eval_global_inv hpre with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+        rw [hp.l_rd_name_ref] at hnlook; injection hnlook with hnd; subst hnd
+        rcases evalList_3_inv hnvs with ⟨gn, gst, gv, rfl, hgn, hgst, _⟩
+        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl
+        exact eval_rd_name_ref_inv hp lineNo st gv spre hst hnbody
+      injection hseq with hvx_eq; subst hvx_eq
+      exact ⟨WFName.str spre sstr hpre_wf, Or.inl ⟨hkind, kvs, vpre, vstr, spre, sstr, hobj, hfpre, hdpre, hfstr, hdstr, rfl⟩⟩
+    | conMiss _ _ _ _ _ _ _ _ hm1' =>
+      cases hm1' with
+      | conMiss _ _ _ _ _ _ _ _ hm1'' => exact absurd hm1'' matchClause_nil_false
+      | conHit _ _ _ _ _ _ _ _ _ _ hb1f =>
+        rcases eval_matchE_inv hb1f with ⟨v2, hv2, hm2⟩
+        cases hm2 with
+        | conHit _ _ _ _ _ _ targs _ hteq htlen hb2 =>
+          rw [vargs_nil_of_len0 htlen] at hteq; subst hteq
+          have hkind := eval_equal_var_str_true_inv "num" rfl hv2
+          rcases eval_letE_inv hb2 with ⟨vf, hvf, hnum⟩
+          rcases eval_rd_object_str_inv hp (keys := ["pre", "i"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+          rcases eval_con_inv hnum with ⟨nvs, hnvs, hneq⟩
+          rcases evalList_2_inv hnvs with ⟨npre, ni, rfl, hpre, hni⟩
+          rcases eval_field_name_ref_den hp "pre" rfl rfl rfl hst href hpre with ⟨vpre, hfpre, hdpre⟩
+          rcases eval_field_nat_den hp "i" rfl rfl hni with ⟨vi, num, hfi, hdi, rfl⟩
+          have hpre_wf : WFName npre := by
+            rcases eval_global_inv hpre with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+            rw [hp.l_rd_name_ref] at hplook; injection hplook with hpd; subst hpd
+            rcases evalList_3_inv hpvs with ⟨gn, gst, gv, rfl, hgn, hgst, _⟩
+            cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl
+            exact eval_rd_name_ref_inv hp lineNo st gv npre hst hpbody
+          injection hneq with hvx_eq; subst hvx_eq
+          exact ⟨WFName.num npre num hpre_wf (Int.natCast_nonneg num),
+            Or.inr ⟨hkind, kvs, vpre, vi, npre, num, hobj, hfpre, hdpre, hfi, hdi, rfl⟩⟩
+        | conMiss _ _ _ _ _ _ _ _ hm2' =>
+          cases hm2' with
+          | conMiss _ _ _ _ _ _ _ _ hm2'' => exact absurd hm2'' matchClause_nil_false
+          | conHit _ _ _ _ _ _ _ _ _ _ hb2f =>
+            exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hb2f)
+  rcases hwf_and_den with ⟨hwf_x, hden_x⟩
+  rcases hst with ⟨ns, ls, es, items, rfl, hns, hls, hes, _, _, _⟩
+  rcases href with ⟨ns', ls', es', items', heq, hns_r, hls_r, hes_r, hit_r⟩
+  injection heq with _ ha; injection ha with h1 hr1; injection hr1 with h2 hr2; injection hr2 with h3 hr3
+  injection hr3 with h4 _; subst h1; subst h2; subst h3; have h4' := encodeList_injective h4; subst h4'
+  rcases eval_matchE_inv hbody with ⟨vst, hvst, hmst⟩; cases eval_var_eq hvst rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hmst
+  rcases eval_con_inv hb with ⟨svs, hsvs, hseq⟩
+  rcases evalList_4_inv hsvs with ⟨ns'', ls'', es'', items'', rfl, hns', hls', hes', hitems'⟩
+  cases eval_var_eq hls' rfl; cases eval_var_eq hes' rfl; cases eval_var_eq hitems' rfl
+  rcases eval_global_inv hns' with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+  rw [hp.l_rd_define] at hdlook; injection hdlook with hdd; subst hdd
+  rcases evalList_4_inv hdvs with ⟨dn, dt, didx, dx, rfl, hdn, hdt, hdidx, hdx⟩
+  cases eval_var_eq hdn rfl; cases eval_var_eq hdt rfl; cases eval_var_eq hdidx rfl; cases eval_var_eq hdx rfl
+  rcases eval_rd_define_inv hp lineNo ns idx vx ns'' hns hwf_x hdbody with ⟨i, rfl, hi_ge, hfresh, _, hmap_i, hother⟩
+  injection hseq with hst'_eq
+  have hi_eq : (i.toNat : Int) = i := Int.toNat_of_nonneg hi_ge
+  refine ⟨i.toNat, vx, by rw [hi_eq], ?_, hden_x, ns'', ls, es, items, hst'_eq, ?_, hls_r, hes_r, hit_r⟩
+  · rw [← hns_r i.toNat, hi_eq]; exact hfresh
+  · intro j
+    by_cases hji : j = i.toNat
+    · subst hji; simp only [tableUpdate, ite_true, hi_eq]; exact hmap_i
+    · have hji' : (j : Int) ≠ i := fun h => hji (by omega)
+      simp only [tableUpdate, hji, ite_false]; rw [hother j hji', hns_r j]
+
+private theorem eval_rd_level_pair_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v w : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_level_pair.body (Result.val w)) :
+    ∃ va vb a b : Val, DenotesArray v [va, vb] ∧ w = Val.con "MkPair" [a, b] ∧
+      DenotesRef dst.levels va a ∧ DenotesRef dst.levels vb b := by
+  rcases eval_matchE_inv h with ⟨varr, hvarr, hm1⟩
+  rcases eval_global_inv hvarr with ⟨avs, ad, havs, halook, _, habody⟩
+  rw [hp.l_rd_array] at halook; injection halook with had; subst had
+  rcases evalList_2_inv havs with ⟨an, av, rfl, han, hav⟩
+  cases eval_var_eq han rfl; cases eval_var_eq hav rfl
+  have harr := eval_rd_array_val_inv hp habody
+  cases hm1 with
+  | conMiss _ _ _ _ _ _ _ _ hm1_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm1_def))
+  | conHit _ _ _ _ _ _ args1 _ heq1 hlen1 hb1 =>
+    rcases vargs_2_of_len2 hlen1 with ⟨va, vrest, rfl⟩; subst heq1
+    rcases eval_matchE_inv hb1 with ⟨vr, hvr, hm2⟩; cases eval_var_eq hvr rfl
+    cases hm2 with
+    | conMiss _ _ _ _ _ _ _ _ hm2_def =>
+      exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm2_def))
+    | conHit _ _ _ _ _ _ args2 _ heq2 hlen2 hb2 =>
+      rcases vargs_2_of_len2 hlen2 with ⟨vb, vmore, rfl⟩; subst heq2
+      rcases eval_matchE_inv hb2 with ⟨vm, hvm, hm3⟩; cases eval_var_eq hvm rfl
+      cases hm3 with
+      | conMiss _ _ _ _ _ _ _ _ hm3_def =>
+        exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm3_def))
+      | conHit _ _ _ _ _ _ args3 _ heq3 hlen3 hb3 =>
+        rw [vargs_nil_of_len0 hlen3] at heq3; subst heq3
+        rcases eval_con_inv hb3 with ⟨pvs, hpvs, hpeq⟩
+        rcases evalList_2_inv hpvs with ⟨la, lb, rfl, hla, hlb⟩
+        rcases eval_global_inv hla with ⟨a1vs, a1d, ha1vs, ha1look, _, ha1body⟩
+        rw [hp.l_rd_level_ref] at ha1look; injection ha1look with ha1d'; subst ha1d'
+        rcases evalList_3_inv ha1vs with ⟨gn1, gst1, ga1, rfl, hgn1, hgst1, hga1⟩
+        cases eval_var_eq hgn1 rfl; cases eval_var_eq hgst1 rfl; cases eval_var_eq hga1 rfl
+        rcases eval_global_inv hlb with ⟨b1vs, b1d, hb1vs, hb1look, _, hb1body⟩
+        rw [hp.l_rd_level_ref] at hb1look; injection hb1look with hb1d'; subst hb1d'
+        rcases evalList_3_inv hb1vs with ⟨gn2, gst2, gb1, rfl, hgn2, hgst2, hgb1⟩
+        cases eval_var_eq hgn2 rfl; cases eval_var_eq hgst2 rfl; cases eval_var_eq hgb1 rfl
+        injection hpeq with hw
+        exact ⟨va, vb, la, lb, harr, hw, eval_rd_level_ref_den hp hst href ha1body,
+          eval_rd_level_ref_den hp hst href hb1body⟩
+
+private theorem eval_rd_level_record_den {p : Prog} (hp : ReadProg p)
+    {lineNo st idx kind payload st' : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("index", idx), ("kind", kind), ("payload", payload)]
+      fn_rd_level_record.body (Result.val st')) :
+    ∃ i : Nat, ∃ x : Val,
+      idx = Val.con "JInt" [Val.int i] ∧
+      dst.levels i = none ∧
+      ((kind = encodeStr "succ" ∧ ∃ a, DenotesRef dst.levels payload a ∧ x = Val.con "Succ" [a]) ∨
+       (kind = encodeStr "max" ∧ ∃ va vb a b, DenotesArray payload [va, vb] ∧
+          DenotesRef dst.levels va a ∧ DenotesRef dst.levels vb b ∧ x = Val.con "Max" [a, b]) ∨
+       (kind = encodeStr "imax" ∧ ∃ va vb a b, DenotesArray payload [va, vb] ∧
+          DenotesRef dst.levels va a ∧ DenotesRef dst.levels vb b ∧ x = Val.con "IMax" [a, b]) ∨
+       (kind = encodeStr "param" ∧ ∃ n, DenotesRef dst.names payload n ∧ x = Val.con "Param" [n])) ∧
+      StateRefines hp st' { dst with levels := tableUpdate dst.levels i x } := by
+  rcases eval_letE_inv h with ⟨vx, hvx, hbody⟩
+  have hwf_and_den : WFLevel vx ∧
+      ((kind = encodeStr "succ" ∧ ∃ a, DenotesRef dst.levels payload a ∧ vx = Val.con "Succ" [a]) ∨
+       (kind = encodeStr "max" ∧ ∃ va vb a b, DenotesArray payload [va, vb] ∧
+          DenotesRef dst.levels va a ∧ DenotesRef dst.levels vb b ∧ vx = Val.con "Max" [a, b]) ∨
+       (kind = encodeStr "imax" ∧ ∃ va vb a b, DenotesArray payload [va, vb] ∧
+          DenotesRef dst.levels va a ∧ DenotesRef dst.levels vb b ∧ vx = Val.con "IMax" [a, b]) ∨
+       (kind = encodeStr "param" ∧ ∃ n, DenotesRef dst.names payload n ∧ vx = Val.con "Param" [n])) := by
+    rcases eval_matchE_inv hvx with ⟨v1, hv1, hm1⟩
+    cases hm1 with
+    | conHit _ _ _ _ _ _ targs _ hteq htlen hb1 =>
+      rw [vargs_nil_of_len0 htlen] at hteq; subst hteq
+      have hkind := eval_equal_var_str_true_inv "succ" rfl hv1
+      rcases eval_con_inv hb1 with ⟨svs, hsvs, hseq⟩
+      rcases evalList_1_inv hsvs with ⟨vl, rfl, hvl⟩
+      rcases eval_global_inv hvl with ⟨lvs, ld, hlvs, hllook, _, hlbody⟩
+      rw [hp.l_rd_level_ref] at hllook; injection hllook with hld; subst hld
+      rcases evalList_3_inv hlvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+      cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+      injection hseq with hvx_eq; subst hvx_eq
+      exact ⟨WFLevel.succ vl (eval_rd_level_ref_inv hp lineNo st payload vl hst hlbody),
+        Or.inl ⟨hkind, vl, eval_rd_level_ref_den hp hst href hlbody, rfl⟩⟩
+    | conMiss _ _ _ _ _ _ _ _ hm1' =>
+      cases hm1' with
+      | conMiss _ _ _ _ _ _ _ _ hm1'' => exact absurd hm1'' matchClause_nil_false
+      | conHit _ _ _ _ _ _ _ _ _ _ hb1f =>
+        rcases eval_matchE_inv hb1f with ⟨v2, hv2, hm2⟩
+        cases hm2 with
+        | conHit _ _ _ _ _ _ targs _ hteq htlen hb2 =>
+          rw [vargs_nil_of_len0 htlen] at hteq; subst hteq
+          have hkind := eval_equal_var_str_true_inv "max" rfl hv2
+          rcases eval_matchE_inv hb2 with ⟨vp, hvp, hmp⟩
+          rcases eval_global_inv hvp with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+          rw [hp.l_rd_level_pair] at hplook; injection hplook with hpd; subst hpd
+          rcases evalList_3_inv hpvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+          cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+          rcases eval_rd_level_pair_inv hp lineNo st payload vp hst hpbody with ⟨a, b, rfl, ha, hb⟩
+          rcases eval_rd_level_pair_den hp hst href hpbody with ⟨va, vb, a', b', harr, hpeq, hda, hdb⟩
+          injection hpeq with _ hpa; injection hpa with ha' hpb; injection hpb with hb' _; subst ha'; subst hb'
+          have hbm := matchClause_con_hit (vargs := [a, b]) rfl hmp
+          rcases eval_con_inv hbm with ⟨mvs, hmvs, hmeq⟩
+          rcases evalList_2_inv hmvs with ⟨ma, mb, rfl, hma, hmb⟩
+          cases eval_var_eq hma rfl; cases eval_var_eq hmb rfl
+          injection hmeq with hvx_eq; subst hvx_eq
+          exact ⟨WFLevel.max a b ha hb, Or.inr (Or.inl ⟨hkind, va, vb, a, b, harr, hda, hdb, rfl⟩)⟩
+        | conMiss _ _ _ _ _ _ _ _ hm2' =>
+          cases hm2' with
+          | conMiss _ _ _ _ _ _ _ _ hm2'' => exact absurd hm2'' matchClause_nil_false
+          | conHit _ _ _ _ _ _ _ _ _ _ hb2f =>
+            rcases eval_matchE_inv hb2f with ⟨v3, hv3, hm3⟩
+            cases hm3 with
+            | conHit _ _ _ _ _ _ targs _ hteq htlen hb3 =>
+              rw [vargs_nil_of_len0 htlen] at hteq; subst hteq
+              have hkind := eval_equal_var_str_true_inv "imax" rfl hv3
+              rcases eval_matchE_inv hb3 with ⟨vp, hvp, hmp⟩
+              rcases eval_global_inv hvp with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+              rw [hp.l_rd_level_pair] at hplook; injection hplook with hpd; subst hpd
+              rcases evalList_3_inv hpvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+              cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+              rcases eval_rd_level_pair_inv hp lineNo st payload vp hst hpbody with ⟨a, b, rfl, ha, hb⟩
+              rcases eval_rd_level_pair_den hp hst href hpbody with ⟨va, vb, a', b', harr, hpeq, hda, hdb⟩
+              injection hpeq with _ hpa; injection hpa with ha' hpb; injection hpb with hb' _; subst ha'; subst hb'
+              have hbm := matchClause_con_hit (vargs := [a, b]) rfl hmp
+              rcases eval_con_inv hbm with ⟨mvs, hmvs, hmeq⟩
+              rcases evalList_2_inv hmvs with ⟨ma, mb, rfl, hma, hmb⟩
+              cases eval_var_eq hma rfl; cases eval_var_eq hmb rfl
+              injection hmeq with hvx_eq; subst hvx_eq
+              exact ⟨WFLevel.imax a b ha hb, Or.inr (Or.inr (Or.inl ⟨hkind, va, vb, a, b, harr, hda, hdb, rfl⟩))⟩
+            | conMiss _ _ _ _ _ _ _ _ hm3' =>
+              cases hm3' with
+              | conMiss _ _ _ _ _ _ _ _ hm3'' => exact absurd hm3'' matchClause_nil_false
+              | conHit _ _ _ _ _ _ _ _ _ _ hb3f =>
+                rcases eval_matchE_inv hb3f with ⟨v4, hv4, hm4⟩
+                cases hm4 with
+                | conHit _ _ _ _ _ _ targs _ hteq htlen hb4 =>
+                  rw [vargs_nil_of_len0 htlen] at hteq; subst hteq
+                  have hkind := eval_equal_var_str_true_inv "param" rfl hv4
+                  rcases eval_con_inv hb4 with ⟨pvs, hpvs, hpeq⟩
+                  rcases evalList_1_inv hpvs with ⟨vn, rfl, hvn⟩
+                  rcases eval_global_inv hvn with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+                  rw [hp.l_rd_name_ref] at hnlook; injection hnlook with hnd; subst hnd
+                  rcases evalList_3_inv hnvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+                  cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+                  injection hpeq with hvx_eq; subst hvx_eq
+                  exact ⟨WFLevel.param vn (eval_rd_name_ref_inv hp lineNo st payload vn hst hnbody),
+                    Or.inr (Or.inr (Or.inr ⟨hkind, vn, eval_rd_name_ref_den hp hst href hnbody, rfl⟩))⟩
+                | conMiss _ _ _ _ _ _ _ _ hm4' =>
+                  cases hm4' with
+                  | conMiss _ _ _ _ _ _ _ _ hm4'' => exact absurd hm4'' matchClause_nil_false
+                  | conHit _ _ _ _ _ _ _ _ _ _ hb4f =>
+                    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hb4f)
+  rcases hwf_and_den with ⟨hwf_x, hden_x⟩
+  rcases hst with ⟨ns, ls, es, items, rfl, hns, hls, hes, _, _, _⟩
+  rcases href with ⟨ns', ls', es', items', heq, hns_r, hls_r, hes_r, hit_r⟩
+  injection heq with _ ha; injection ha with h1 hr1; injection hr1 with h2 hr2; injection hr2 with h3 hr3
+  injection hr3 with h4 _; subst h1; subst h2; subst h3; have h4' := encodeList_injective h4; subst h4'
+  rcases eval_matchE_inv hbody with ⟨vst, hvst, hmst⟩; cases eval_var_eq hvst rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hmst
+  rcases eval_con_inv hb with ⟨svs, hsvs, hseq⟩
+  rcases evalList_4_inv hsvs with ⟨ns'', ls'', es'', items'', rfl, hns', hls', hes', hitems'⟩
+  cases eval_var_eq hns' rfl; cases eval_var_eq hes' rfl; cases eval_var_eq hitems' rfl
+  rcases eval_global_inv hls' with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+  rw [hp.l_rd_define] at hdlook; injection hdlook with hdd; subst hdd
+  rcases evalList_4_inv hdvs with ⟨dn, dt, didx, dx, rfl, hdn, hdt, hdidx, hdx⟩
+  cases eval_var_eq hdn rfl; cases eval_var_eq hdt rfl; cases eval_var_eq hdidx rfl; cases eval_var_eq hdx rfl
+  rcases eval_rd_define_inv hp lineNo ls idx vx ls'' hls hwf_x hdbody with ⟨i, rfl, hi_ge, hfresh, _, hmap_i, hother⟩
+  injection hseq with hst'_eq
+  have hi_eq : (i.toNat : Int) = i := Int.toNat_of_nonneg hi_ge
+  refine ⟨i.toNat, vx, by rw [hi_eq], ?_, hden_x, ns, ls'', es, items, hst'_eq, hns_r, ?_, hes_r, hit_r⟩
+  · rw [← hls_r i.toNat, hi_eq]; exact hfresh
+  · intro j
+    by_cases hji : j = i.toNat
+    · subst hji; simp only [tableUpdate, ite_true, hi_eq]; exact hmap_i
+    · have hji' : (j : Int) ≠ i := fun h => hji (by omega)
+      simp only [tableUpdate, hji, ite_false]; rw [hother j hji', hls_r j]
+
+private theorem eval_rd_binder_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v w : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_binder.body (Result.val w)) :
+    ∃ kvs vname vty vbody vbi name ty body,
+      JsonObjExact v ["name", "type", "body", "binderInfo"] kvs ∧
+      FieldVal kvs "name" vname ∧ DenotesRef dst.names vname name ∧
+      FieldVal kvs "binderInfo" vbi ∧ DenotesBinderInfo vbi ∧
+      FieldVal kvs "type" vty ∧ DenotesRef dst.exprs vty ty ∧
+      FieldVal kvs "body" vbody ∧ DenotesRef dst.exprs vbody body ∧
+      w = Val.con "MkPair" [ty, body] := by
+  rcases eval_letE_inv h with ⟨vf, hvf, h2⟩
+  rcases eval_rd_object_str_inv hp (keys := ["name", "type", "body", "binderInfo"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+  rcases eval_letE_inv h2 with ⟨vnm, hvnm, h3⟩
+  rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvnm with ⟨vname, hfn, hdn⟩
+  rcases eval_letE_inv h3 with ⟨vinfo, hvinfo, h4⟩
+  rcases eval_global_inv hvinfo with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
+  rw [hp.l_rd_binder_info] at hblook; injection hblook with hbd; subst hbd
+  rcases evalList_2_inv hbvs with ⟨bn, bv, rfl, hbn, hbv⟩
+  cases eval_var_eq hbn rfl
+  have hfbi := eval_rd_get_str_inv hp (k := "binderInfo") rfl hbv
+  have hdbi := eval_rd_binder_info_den hp hbbody
+  rcases eval_con_inv h4 with ⟨pvs, hpvs, hpeq⟩
+  rcases evalList_2_inv hpvs with ⟨vd, vb, rfl, hvd, hvb⟩
+  rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hvd with ⟨vty, hfty, hdty⟩
+  rcases eval_field_expr_ref_den hp "body" rfl rfl rfl hst href hvb with ⟨vbody, hfb, hdb⟩
+  injection hpeq with hw
+  exact ⟨kvs, vname, vty, vbody, bv, vnm, vd, vb, hobj, hfn, hdn, hfbi, hdbi, hfty, hdty, hfb, hdb, hw⟩
+
+private theorem eval_rd_expr_den {p : Prog} (hp : ReadProg p)
+    {lineNo st kind v w : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("kind", kind), ("v", v)] fn_rd_expr.body (Result.val w)) :
+    ∃ kstr : String, kind = encodeStr kstr ∧ DenotesExprPayload dst.names dst.levels dst.exprs kstr v w := by
+  -- 1. const
+  rcases eval_matchE_inv h with ⟨_, hv1, hm1⟩
+  cases hm1 with
+  | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+    rw [vargs_nil_of_len0 htl] at hte; subst hte
+    have hk := eval_equal_var_str_true_inv "const" rfl hv1
+    rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+    rcases eval_rd_object_str_inv hp (keys := ["name", "us"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+    rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨cn, cl, rfl, hcn, hcl⟩
+    rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hcn with ⟨vname, hfn, hdn⟩
+    rcases eval_global_inv hcl with ⟨lvs, ld, hlvs, hllook, _, hlbody⟩
+    rw [hp.l_rd_level_refs] at hllook; injection hllook with hld; subst hld
+    rcases evalList_3_inv hlvs with ⟨gn2, gst2, gv2, rfl, hgn2, hgst2, hgv2⟩
+    cases eval_var_eq hgn2 rfl; cases eval_var_eq hgst2 rfl
+    rcases eval_global_inv hgv2 with ⟨avs, ad, havs, halook, _, habody⟩
+    rw [hp.l_rd_array] at halook; injection halook with had; subst had
+    rcases evalList_2_inv havs with ⟨an, av, rfl, han, hav⟩
+    cases eval_var_eq han rfl
+    have hfus := eval_rd_get_str_inv hp (k := "us") rfl hav
+    have harr := eval_rd_array_val_inv hp habody
+    rcases eval_rd_level_refs_den hp hst href gv2 cl hlbody with ⟨vls, ls, rfl, rfl, hdls⟩
+    injection hceq with hw
+    exact ⟨"const", hk, Or.inl ⟨rfl, kvs, vname, av, cn, ls, hobj, hfn, hdn, hfus, ⟨vls, harr, hdls⟩, hw⟩⟩
+  | conMiss _ _ _ _ _ _ _ _ hm1' =>
+    cases hm1' with
+    | conMiss _ _ _ _ _ _ _ _ hm1'' => exact absurd hm1'' matchClause_nil_false
+    | conHit _ _ _ _ _ _ _ _ _ _ hb1f =>
+      -- 2. app
+      rcases eval_matchE_inv hb1f with ⟨_, hv2, hm2⟩
+      cases hm2 with
+      | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+        rw [vargs_nil_of_len0 htl] at hte; subst hte
+        have hk := eval_equal_var_str_true_inv "app" rfl hv2
+        rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+        rcases eval_rd_object_str_inv hp (keys := ["fn", "arg"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+        rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨cf, ca, rfl, hcf, hca⟩
+        rcases eval_field_expr_ref_den hp "fn" rfl rfl rfl hst href hcf with ⟨vfn, hffn, hdfn⟩
+        rcases eval_field_expr_ref_den hp "arg" rfl rfl rfl hst href hca with ⟨varg, hfarg, hdarg⟩
+        injection hceq with hw
+        exact ⟨"app", hk, Or.inr (Or.inl ⟨rfl, kvs, vfn, varg, cf, ca, hobj, hffn, hdfn, hfarg, hdarg, hw⟩)⟩
+      | conMiss _ _ _ _ _ _ _ _ hm2' =>
+        cases hm2' with
+        | conMiss _ _ _ _ _ _ _ _ hm2'' => exact absurd hm2'' matchClause_nil_false
+        | conHit _ _ _ _ _ _ _ _ _ _ hb2f =>
+          -- 3. bvar
+          rcases eval_matchE_inv hb2f with ⟨_, hv3, hm3⟩
+          cases hm3 with
+          | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+            rw [vargs_nil_of_len0 htl] at hte; subst hte
+            have hk := eval_equal_var_str_true_inv "bvar" rfl hv3
+            rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+            rcases evalList_1_inv hcvs with ⟨vi, rfl, hvi⟩
+            rcases eval_global_inv hvi with ⟨ivs, id, hivs, hilook, _, hibody⟩
+            rw [hp.l_rd_nat] at hilook; injection hilook with hid; subst hid
+            rcases evalList_2_inv hivs with ⟨gn, gv, rfl, hgn, hgv⟩
+            cases eval_var_eq hgn rfl; cases eval_var_eq hgv rfl
+            rcases eval_rd_nat_den hp hibody with ⟨i, hnat, rfl⟩
+            injection hceq with hw
+            exact ⟨"bvar", hk, Or.inr (Or.inr (Or.inl ⟨rfl, i, hnat, hw⟩))⟩
+          | conMiss _ _ _ _ _ _ _ _ hm3' =>
+            cases hm3' with
+            | conMiss _ _ _ _ _ _ _ _ hm3'' => exact absurd hm3'' matchClause_nil_false
+            | conHit _ _ _ _ _ _ _ _ _ _ hb3f =>
+              -- 4. sort
+              rcases eval_matchE_inv hb3f with ⟨_, hv4, hm4⟩
+              cases hm4 with
+              | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                rw [vargs_nil_of_len0 htl] at hte; subst hte
+                have hk := eval_equal_var_str_true_inv "sort" rfl hv4
+                rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+                rcases evalList_1_inv hcvs with ⟨vl, rfl, hvl⟩
+                rcases eval_global_inv hvl with ⟨lvs, ld, hlvs, hllook, _, hlbody⟩
+                rw [hp.l_rd_level_ref] at hllook; injection hllook with hld; subst hld
+                rcases evalList_3_inv hlvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+                cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+                injection hceq with hw
+                exact ⟨"sort", hk, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, vl, eval_rd_level_ref_den hp hst href hlbody, hw⟩)))⟩
+              | conMiss _ _ _ _ _ _ _ _ hm4' =>
+                cases hm4' with
+                | conMiss _ _ _ _ _ _ _ _ hm4'' => exact absurd hm4'' matchClause_nil_false
+                | conHit _ _ _ _ _ _ _ _ _ _ hb4f =>
+                  -- 5. lam
+                  rcases eval_matchE_inv hb4f with ⟨_, hv5, hm5⟩
+                  cases hm5 with
+                  | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                    rw [vargs_nil_of_len0 htl] at hte; subst hte
+                    have hk := eval_equal_var_str_true_inv "lam" rfl hv5
+                    rcases eval_matchE_inv hb with ⟨vp, hvp, hmp⟩
+                    rcases eval_global_inv hvp with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+                    rw [hp.l_rd_binder] at hplook; injection hplook with hpd; subst hpd
+                    rcases evalList_3_inv hpvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+                    cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+                    rcases eval_rd_binder_den hp hst href hpbody with
+                      ⟨kvs, vname, vty, vbody, vbi, name, ty, body, hobj, hfn, hdn, hfbi, hdbi, hfty, hdty, hfb, hdb, rfl⟩
+                    have hbm := matchClause_con_hit (vargs := [ty, body]) rfl hmp
+                    rcases eval_con_inv hbm with ⟨mvs, hmvs, hmeq⟩
+                    rcases evalList_2_inv hmvs with ⟨md, mb, rfl, hmd, hmb⟩
+                    cases eval_var_eq hmd rfl; cases eval_var_eq hmb rfl
+                    injection hmeq with hw
+                    exact ⟨"lam", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                      ⟨rfl, kvs, vname, vty, vbody, vbi, name, ty, body, hobj, hfn, hdn, hfbi, hdbi, hfty, hdty, hfb, hdb, hw⟩))))⟩
+                  | conMiss _ _ _ _ _ _ _ _ hm5' =>
+                    cases hm5' with
+                    | conMiss _ _ _ _ _ _ _ _ hm5'' => exact absurd hm5'' matchClause_nil_false
+                    | conHit _ _ _ _ _ _ _ _ _ _ hb5f =>
+                      -- 6. forallE
+                      rcases eval_matchE_inv hb5f with ⟨_, hv6, hm6⟩
+                      cases hm6 with
+                      | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                        rw [vargs_nil_of_len0 htl] at hte; subst hte
+                        have hk := eval_equal_var_str_true_inv "forallE" rfl hv6
+                        rcases eval_matchE_inv hb with ⟨vp, hvp, hmp⟩
+                        rcases eval_global_inv hvp with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+                        rw [hp.l_rd_binder] at hplook; injection hplook with hpd; subst hpd
+                        rcases evalList_3_inv hpvs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+                        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+                        rcases eval_rd_binder_den hp hst href hpbody with
+                          ⟨kvs, vname, vty, vbody, vbi, name, ty, body, hobj, hfn, hdn, hfbi, hdbi, hfty, hdty, hfb, hdb, rfl⟩
+                        have hbm := matchClause_con_hit (vargs := [ty, body]) rfl hmp
+                        rcases eval_con_inv hbm with ⟨mvs, hmvs, hmeq⟩
+                        rcases evalList_2_inv hmvs with ⟨md, mb, rfl, hmd, hmb⟩
+                        cases eval_var_eq hmd rfl; cases eval_var_eq hmb rfl
+                        injection hmeq with hw
+                        exact ⟨"forallE", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                          ⟨rfl, kvs, vname, vty, vbody, vbi, name, ty, body, hobj, hfn, hdn, hfbi, hdbi, hfty, hdty, hfb, hdb, hw⟩)))))⟩
+                      | conMiss _ _ _ _ _ _ _ _ hm6' =>
+                        cases hm6' with
+                        | conMiss _ _ _ _ _ _ _ _ hm6'' => exact absurd hm6'' matchClause_nil_false
+                        | conHit _ _ _ _ _ _ _ _ _ _ hb6f =>
+                          -- 7. letE
+                          rcases eval_matchE_inv hb6f with ⟨_, hv7, hm7⟩
+                          cases hm7 with
+                          | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                            rw [vargs_nil_of_len0 htl] at hte; subst hte
+                            have hk := eval_equal_var_str_true_inv "letE" rfl hv7
+                            rcases eval_letE_inv hb with ⟨vf, hvf, hl2⟩
+                            rcases eval_rd_object_str_inv hp (keys := ["name", "type", "value", "body", "nondep"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+                            rcases eval_letE_inv hl2 with ⟨vnm, hvnm, hl3⟩
+                            rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvnm with ⟨vname, hfn, hdn⟩
+                            rcases eval_letE_inv hl3 with ⟨vnd_val, hvnd, hcon⟩
+                            rcases eval_field_bool_den hp "nondep" rfl rfl hvnd with ⟨vnd, hfnd, hdnd⟩
+                            rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+                            rcases evalList_3_inv hcvs with ⟨ct, cv, cb, rfl, hct, hcv, hcb⟩
+                            rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hct with ⟨vty, hfty, hdty⟩
+                            rcases eval_field_expr_ref_den hp "value" rfl rfl rfl hst href hcv with ⟨vval, hfval, hdval⟩
+                            rcases eval_field_expr_ref_den hp "body" rfl rfl rfl hst href hcb with ⟨vbody, hfb, hdb⟩
+                            injection hceq with hw
+                            exact ⟨"letE", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                              ⟨rfl, kvs, vname, vty, vval, vbody, vnd, vnm, ct, cv, cb, vnd_val,
+                                hobj, hfn, hdn, hfnd, hdnd, hfty, hdty, hfval, hdval, hfb, hdb, hw⟩))))))⟩
+                          | conMiss _ _ _ _ _ _ _ _ hm7' =>
+                            cases hm7' with
+                            | conMiss _ _ _ _ _ _ _ _ hm7'' => exact absurd hm7'' matchClause_nil_false
+                            | conHit _ _ _ _ _ _ _ _ _ _ hb7f =>
+                              -- 8. proj
+                              rcases eval_matchE_inv hb7f with ⟨_, hv8, hm8⟩
+                              cases hm8 with
+                              | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                                rw [vargs_nil_of_len0 htl] at hte; subst hte
+                                have hk := eval_equal_var_str_true_inv "proj" rfl hv8
+                                rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+                                rcases eval_rd_object_str_inv hp (keys := ["typeName", "idx", "struct"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+                                rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+                                rcases evalList_3_inv hcvs with ⟨ctn, cidx, cst, rfl, hctn, hcidx, hcst⟩
+                                rcases eval_field_name_ref_den hp "typeName" rfl rfl rfl hst href hctn with ⟨vtn, hftn, hdtn⟩
+                                rcases eval_field_nat_den hp "idx" rfl rfl hcidx with ⟨vidx, i, hfidx, hdidx, rfl⟩
+                                rcases eval_field_expr_ref_den hp "struct" rfl rfl rfl hst href hcst with ⟨vst, hfst, hdst⟩
+                                injection hceq with hw
+                                exact ⟨"proj", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                                  ⟨rfl, kvs, vtn, vidx, vst, ctn, cst, i, hobj, hftn, hdtn, hfidx, hdidx, hfst, hdst, hw⟩)))))))⟩
+                              | conMiss _ _ _ _ _ _ _ _ hm8' =>
+                                cases hm8' with
+                                | conMiss _ _ _ _ _ _ _ _ hm8'' => exact absurd hm8'' matchClause_nil_false
+                                | conHit _ _ _ _ _ _ _ _ _ _ hb8f =>
+                                  -- 9. natVal
+                                  rcases eval_matchE_inv hb8f with ⟨_, hv9, hm9⟩
+                                  cases hm9 with
+                                  | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                                    rw [vargs_nil_of_len0 htl] at hte; subst hte
+                                    have hk := eval_equal_var_str_true_inv "natVal" rfl hv9
+                                    rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+                                    rcases evalList_1_inv hcvs with ⟨vn, rfl, hvn⟩
+                                    rcases eval_global_inv hvn with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+                                    rw [hp.l_rd_nat_string] at hnlook; injection hnlook with hnd; subst hnd
+                                    rcases evalList_2_inv hnvs with ⟨gn, gv, rfl, hgn, hgv⟩
+                                    cases eval_var_eq hgn rfl; cases eval_var_eq hgv rfl
+                                    rcases eval_rd_nat_string_den hp hnbody with ⟨num, hdnum, rfl⟩
+                                    injection hceq with hw
+                                    exact ⟨"natVal", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                                      ⟨rfl, num, hdnum, hw⟩))))))))⟩
+                                  | conMiss _ _ _ _ _ _ _ _ hm9' =>
+                                    cases hm9' with
+                                    | conMiss _ _ _ _ _ _ _ _ hm9'' => exact absurd hm9'' matchClause_nil_false
+                                    | conHit _ _ _ _ _ _ _ _ _ _ hb9f =>
+                                      -- 10. strVal
+                                      rcases eval_matchE_inv hb9f with ⟨_, hv10, hm10⟩
+                                      cases hm10 with
+                                      | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                                        rw [vargs_nil_of_len0 htl] at hte; subst hte
+                                        have hk := eval_equal_var_str_true_inv "strVal" rfl hv10
+                                        rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+                                        rcases evalList_1_inv hcvs with ⟨vs, rfl, hvs⟩
+                                        rcases eval_global_inv hvs with ⟨svs, sd, hsvs, hslook, _, hsbody⟩
+                                        rw [hp.l_rd_string] at hslook; injection hslook with hsd; subst hsd
+                                        rcases evalList_2_inv hsvs with ⟨gn, gv, rfl, hgn, hgv⟩
+                                        cases eval_var_eq hgn rfl; cases eval_var_eq hgv rfl
+                                        have hdstr := eval_rd_string_den hp hsbody
+                                        injection hceq with hw
+                                        exact ⟨"strVal", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+                                          ⟨rfl, vs, hdstr, hw⟩)))))))))⟩
+                                      | conMiss _ _ _ _ _ _ _ _ hm10' =>
+                                        cases hm10' with
+                                        | conMiss _ _ _ _ _ _ _ _ hm10'' => exact absurd hm10'' matchClause_nil_false
+                                        | conHit _ _ _ _ _ _ _ _ _ _ hb10f =>
+                                          -- 11. mdata
+                                          rcases eval_matchE_inv hb10f with ⟨_, hv11, hm11⟩
+                                          cases hm11 with
+                                          | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                                            rw [vargs_nil_of_len0 htl] at hte; subst hte
+                                            have hk := eval_equal_var_str_true_inv "mdata" rfl hv11
+                                            rcases eval_letE_inv hb with ⟨vf, hvf, hmd⟩
+                                            rcases eval_rd_object_str_inv hp (keys := ["expr", "data"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+                                            rcases eval_matchE_inv hmd with ⟨vdata, hvdata, hmdata⟩
+                                            have hfd := eval_rd_get_str_inv hp (k := "data") rfl hvdata
+                                            cases hmdata with
+                                            | conMiss _ _ _ _ _ _ _ _ hm_def =>
+                                              exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+                                            | conHit _ _ _ _ _ _ dargs _ hdeq hdlen hbd =>
+                                              rcases vargs_1_of_len1 hdlen with ⟨dfields, rfl⟩; subst hdeq
+                                              rcases eval_field_expr_ref_den hp "expr" rfl rfl rfl hst href hbd with ⟨vexpr, hfe, hde⟩
+                                              exact ⟨"mdata", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+                                                ⟨rfl, kvs, vexpr, Val.con "JObj" [dfields], dfields, hobj, hfd, rfl, hfe, hde⟩)))))))))⟩
+                                          | conMiss _ _ _ _ _ _ _ _ hm11' =>
+                                            cases hm11' with
+                                            | conMiss _ _ _ _ _ _ _ _ hm11'' => exact absurd hm11'' matchClause_nil_false
+                                            | conHit _ _ _ _ _ _ _ _ _ _ hb11f =>
+                                              exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hb11f)
+
+private theorem eval_rd_expr_record_den {p : Prog} (hp : ReadProg p)
+    {lineNo st idx kind payload st' : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("index", idx), ("kind", kind), ("payload", payload)]
+      fn_rd_expr_record.body (Result.val st')) :
+    ∃ i : Nat, ∃ kstr : String, ∃ x : Val,
+      idx = Val.con "JInt" [Val.int i] ∧
+      kind = encodeStr kstr ∧
+      dst.exprs i = none ∧
+      DenotesExprPayload dst.names dst.levels dst.exprs kstr payload x ∧
+      StateRefines hp st' { dst with exprs := tableUpdate dst.exprs i x } := by
+  rcases eval_letE_inv h with ⟨vx, hvx, hbody⟩
+  rcases eval_global_inv hvx with ⟨evs, ed, hevs, helook, _, hebody⟩
+  rw [hp.l_rd_expr] at helook; injection helook with hed; subst hed
+  rcases evalList_4_inv hevs with ⟨e1, e2, e3, e4, rfl, he1, he2, he3, he4⟩
+  cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+  cases eval_var_eq he3 rfl; cases eval_var_eq he4 rfl
+  have hwf_x := eval_rd_expr_inv hp lineNo st kind payload vx hst hebody
+  rcases eval_rd_expr_den hp hst href hebody with ⟨kstr, hkind, hden_x⟩
+  rcases hst with ⟨ns, ls, es, items, rfl, hns, hls, hes, _, _, _⟩
+  rcases href with ⟨ns', ls', es', items', heq, hns_r, hls_r, hes_r, hit_r⟩
+  injection heq with _ ha; injection ha with h1 hr1; injection hr1 with h2 hr2; injection hr2 with h3 hr3
+  injection hr3 with h4 _; subst h1; subst h2; subst h3; have h4' := encodeList_injective h4; subst h4'
+  rcases eval_matchE_inv hbody with ⟨vst, hvst, hmst⟩; cases eval_var_eq hvst rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hmst
+  rcases eval_con_inv hb with ⟨svs, hsvs, hseq⟩
+  rcases evalList_4_inv hsvs with ⟨ns'', ls'', es'', items'', rfl, hns', hls', hes', hitems'⟩
+  cases eval_var_eq hns' rfl; cases eval_var_eq hls' rfl; cases eval_var_eq hitems' rfl
+  rcases eval_global_inv hes' with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+  rw [hp.l_rd_define] at hdlook; injection hdlook with hdd; subst hdd
+  rcases evalList_4_inv hdvs with ⟨dn, dt, didx, dx, rfl, hdn, hdt, hdidx, hdx⟩
+  cases eval_var_eq hdn rfl; cases eval_var_eq hdt rfl; cases eval_var_eq hdidx rfl; cases eval_var_eq hdx rfl
+  rcases eval_rd_define_inv hp lineNo es idx vx es'' hes hwf_x hdbody with ⟨i, rfl, hi_ge, hfresh, _, hmap_i, hother⟩
+  injection hseq with hst'_eq
+  have hi_eq : (i.toNat : Int) = i := Int.toNat_of_nonneg hi_ge
+  refine ⟨i.toNat, kstr, vx, by rw [hi_eq], hkind, ?_, hden_x, ns, ls, es'', items, hst'_eq, hns_r, hls_r, ?_, hit_r⟩
+  · rw [← hes_r i.toNat, hi_eq]; exact hfresh
+  · intro j
+    by_cases hji : j = i.toNat
+    · subst hji; simp only [tableUpdate, ite_true, hi_eq]; exact hmap_i
+    · have hji' : (j : Int) ≠ i := fun h => hji (by omega)
+      simp only [tableUpdate, hji, ite_false]; rw [hother j hji', hes_r j]
+
+-- Inductive record denotational refinement (M-5, M-6)
+
+private theorem eval_rd_rules_den {p : Prog} (hp : ReadProg p)
+    {lineNo st : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst) :
+    ∀ (vs w : Val), Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_rules.body (Result.val w) →
+    ∃ vxs rs : List Val, vs = encodeList vxs ∧ w = encodeList rs ∧
+      Forall₂ (DenotesRuleRecord dst.names dst.exprs) vxs rs := by
+  suffices ∀ m vs, sizeOf vs = m → ∀ w,
+      Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_rules.body (Result.val w) →
+      ∃ vxs rs : List Val, vs = encodeList vxs ∧ w = encodeList rs ∧
+        Forall₂ (DenotesRuleRecord dst.names dst.exprs) vxs rs from
+    fun vs w h => this (sizeOf vs) vs rfl w h
+  refine nat_strong_ind fun m ih vs hm w h => by
+    rcases eval_matchE_inv h with ⟨vvs, hvvs, hmatch⟩; cases eval_var_eq hvvs rfl
+    cases hmatch with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨nvs, hnvs, hr⟩
+      rw [evalList_nil_inv hnvs] at hr; injection hr with hw
+      exact ⟨[], [], rfl, hw, Forall₂.nil⟩
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+        rcases vargs_2_of_len2 hlen with ⟨vv, vrest, rfl⟩; subst heq
+        rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+        rcases eval_rd_object_str_inv hp (keys := ["ctor", "nfields", "rhs"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+        rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+        rcases eval_con_inv hc1 with ⟨rvs, hrvs, hreq⟩
+        rcases evalList_3_inv hrvs with ⟨rc, rnf, rrhs, rfl, hrc, hrnf, hrrhs⟩
+        rcases eval_field_name_ref_den hp "ctor" rfl rfl rfl hst href hrc with ⟨vc, hfc, hdc⟩
+        rcases eval_field_nat_den hp "nfields" rfl rfl hrnf with ⟨vnf, nf, hfnf, hdnf, rfl⟩
+        rcases eval_field_expr_ref_den hp "rhs" rfl rfl rfl hst href hrrhs with ⟨vrhs, hfrhs, hdrhs⟩
+        injection hreq with hc1_eq; subst hc1_eq
+        rcases eval_global_inv hc2 with ⟨r2vs, r2d, hr2vs, hr2look, _, hr2body⟩
+        rw [hp.l_rd_rules] at hr2look; injection hr2look with hr2d'; subst hr2d'
+        rcases evalList_3_inv hr2vs with ⟨gn4, gst4, gr4, rfl, hgn4, hgst4, hgr4⟩
+        cases eval_var_eq hgn4 rfl; cases eval_var_eq hgst4 rfl; cases eval_var_eq hgr4 rfl
+        have hlt : sizeOf vrest < m := hm ▸ sizeOf_cons_tail vv vrest
+        rcases ih (sizeOf vrest) hlt vrest rfl c2 hr2body with ⟨vxs, rs, rfl, rfl, hrs⟩
+        injection hceq with hw
+        exact ⟨vv :: vxs, _ :: rs, rfl, hw,
+          Forall₂.cons ⟨kvs, vc, vnf, vrhs, rc, rrhs, nf, hobj, hfc, hdc, hfnf, hdnf, hfrhs, hdrhs, rfl⟩ hrs⟩
+      | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
+
+private theorem eval_rd_type_records_den {p : Prog} (hp : ReadProg p)
+    {lineNo st : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst) :
+    ∀ (vs w : Val), Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_type_records.body (Result.val w) →
+    ∃ (vxs : List Val) (tps : List (Val × Val)),
+      vs = encodeList vxs ∧
+      w = encodeList (tps.map fun (c, u) => Val.con "MkPair" [c, u]) ∧
+      Forall₂ (fun v pr => DenotesTypeRecord dst.names dst.exprs v pr.1 pr.2) vxs tps ∧
+      (∀ pr ∈ tps, WFTypeClaim pr.1 ∧ IsBoolVal pr.2) := by
+  suffices ∀ m vs, sizeOf vs = m → ∀ w,
+      Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_type_records.body (Result.val w) →
+      ∃ (vxs : List Val) (tps : List (Val × Val)),
+        vs = encodeList vxs ∧
+        w = encodeList (tps.map fun (c, u) => Val.con "MkPair" [c, u]) ∧
+        Forall₂ (fun v pr => DenotesTypeRecord dst.names dst.exprs v pr.1 pr.2) vxs tps ∧
+        (∀ pr ∈ tps, WFTypeClaim pr.1 ∧ IsBoolVal pr.2) from
+    fun vs w h => this (sizeOf vs) vs rfl w h
+  refine nat_strong_ind fun m ih vs hm w h => by
+    rcases eval_matchE_inv h with ⟨vvs, hvvs, hmatch⟩; cases eval_var_eq hvvs rfl
+    cases hmatch with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨nvs, hnvs, hr⟩
+      rw [evalList_nil_inv hnvs] at hr; injection hr with hw
+      exact ⟨[], [], rfl, hw, Forall₂.nil, by simp⟩
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+        rcases vargs_2_of_len2 hlen with ⟨vv, vrest, rfl⟩; subst heq
+        rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+        rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "numParams", "numIndices",
+          "all", "ctors", "numNested", "isRec", "isReflexive", "isUnsafe"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+        rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+        rcases eval_con_inv hc1 with ⟨pvs, hpvs, hpeq⟩
+        rcases evalList_2_inv hpvs with ⟨vtc, vuns, rfl, hvtc, hvuns⟩
+        rcases eval_con_inv hvtc with ⟨tvs, htvs, hteq⟩
+        rcases evalList_10_inv htvs with ⟨t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, rfl,
+          ht1, ht2, ht3, ht4, ht5, ht6, ht7, ht8, ht9, ht10⟩
+        rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href ht1 with ⟨vname, hfn, hdn⟩
+        rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href ht2 with ⟨vus, us, hfus, rfl, hdus⟩
+        rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href ht3 with ⟨vty, hfty, hdty⟩
+        rcases eval_field_nat_den hp "numParams" rfl rfl ht4 with ⟨vnp, np, hfnp, hdnp, rfl⟩
+        rcases eval_field_nat_den hp "numIndices" rfl rfl ht5 with ⟨vni, ni, hfni, hdni, rfl⟩
+        rcases eval_field_names_den hp "all" rfl rfl rfl hst href ht6 with ⟨vall, all, hfall, rfl, hdall⟩
+        rcases eval_field_names_den hp "ctors" rfl rfl rfl hst href ht7 with ⟨vctors, ctors, hfctors, rfl, hdctors⟩
+        rcases eval_field_nat_den hp "numNested" rfl rfl ht8 with ⟨vnn, nn, hfnn, hdnn, rfl⟩
+        rcases eval_field_bool_den hp "isRec" rfl rfl ht9 with ⟨vrec, hfrec, hdrec⟩
+        rcases eval_field_bool_den hp "isReflexive" rfl rfl ht10 with ⟨vrefl, hfrefl, hdrefl⟩
+        rcases eval_field_bool_den hp "isUnsafe" rfl rfl hvuns with ⟨vuns_j, hfuns, hduns⟩
+        injection hteq with hvtc_eq; subst hvtc_eq
+        injection hpeq with hc1_eq; subst hc1_eq
+        rcases eval_global_inv hc2 with ⟨_, _, hrvs, hrl, _, hrb⟩
+        rw [hp.l_rd_type_records] at hrl; injection hrl with hrd; subst hrd
+        rcases evalList_3_inv hrvs with ⟨gn, gst, gr, rfl, hgn, hgst, hgr⟩
+        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgr rfl
+        have hlt : sizeOf vrest < m := hm ▸ sizeOf_cons_tail vv vrest
+        rcases ih (sizeOf vrest) hlt vrest rfl c2 hrb with ⟨vxs, tps, rfl, rfl, htps_den, htps_wf⟩
+        injection hceq with hw
+        -- WF of head element via existing eval_rd_type_records_inv
+        have hwf_all := eval_rd_type_records_inv hp lineNo st hst _ w h
+        rcases hwf_all with ⟨ts_wf, hw_wf, hts_wf⟩
+        rw [hw] at hw_wf
+        let tc := Val.con "TypeClaim" [t1, encodeList us, t3, Val.int np, Val.int ni,
+          encodeList all, encodeList ctors, Val.int nn, t9, t10]
+        have hts_eq : ((tc, vuns) :: tps).map (fun (c, u) => Val.con "MkPair" [c, u]) = ts_wf :=
+          encodeList_injective hw_wf
+        have hhead_wf : WFTypeClaim tc ∧ IsBoolVal vuns := by
+          have hmem := hts_wf (Val.con "MkPair" [tc, vuns]) (by rw [← hts_eq]; exact List.mem_cons_self ..)
+          rcases hmem with ⟨c', u', hpeq', hc', hu'⟩
+          injection hpeq' with _ ha; injection ha with h1 hr; injection hr with h2 _
+          subst h1; subst h2; exact ⟨hc', hu'⟩
+        refine ⟨vv :: vxs, (tc, vuns) :: tps, rfl, hw,
+          Forall₂.cons ⟨kvs, vname, vus, vty, vnp, vni, vall, vctors, vnn, vrec, vrefl, vuns_j,
+            t1, t3, t9, t10, us, all, ctors, np, ni, nn,
+            hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfnp, hdnp, hfni, hdni, hfall, hdall,
+            hfctors, hdctors, hfnn, hdnn, hfrec, hdrec, hfrefl, hdrefl, hfuns, hduns, rfl⟩ htps_den,
+          fun pr hpr => ?_⟩
+        rcases List.mem_cons.mp hpr with rfl | hmem
+        · exact hhead_wf
+        · exact htps_wf pr hmem
+      | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
+
+private theorem eval_rd_ctor_records_den {p : Prog} (hp : ReadProg p)
+    {lineNo st : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst) :
+    ∀ (vs w : Val), Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_ctor_records.body (Result.val w) →
+    ∃ (vxs : List Val) (cps : List (Val × Val)),
+      vs = encodeList vxs ∧
+      w = encodeList (cps.map fun (c, u) => Val.con "MkPair" [c, u]) ∧
+      Forall₂ (fun v pr => DenotesCtorRecord dst.names dst.exprs v pr.1 pr.2) vxs cps ∧
+      (∀ pr ∈ cps, WFCtorClaim pr.1 ∧ IsBoolVal pr.2) := by
+  suffices ∀ m vs, sizeOf vs = m → ∀ w,
+      Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_ctor_records.body (Result.val w) →
+      ∃ (vxs : List Val) (cps : List (Val × Val)),
+        vs = encodeList vxs ∧
+        w = encodeList (cps.map fun (c, u) => Val.con "MkPair" [c, u]) ∧
+        Forall₂ (fun v pr => DenotesCtorRecord dst.names dst.exprs v pr.1 pr.2) vxs cps ∧
+        (∀ pr ∈ cps, WFCtorClaim pr.1 ∧ IsBoolVal pr.2) from
+    fun vs w h => this (sizeOf vs) vs rfl w h
+  refine nat_strong_ind fun m ih vs hm w h => by
+    rcases eval_matchE_inv h with ⟨vvs, hvvs, hmatch⟩; cases eval_var_eq hvvs rfl
+    cases hmatch with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨nvs, hnvs, hr⟩
+      rw [evalList_nil_inv hnvs] at hr; injection hr with hw
+      exact ⟨[], [], rfl, hw, Forall₂.nil, by simp⟩
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+        rcases vargs_2_of_len2 hlen with ⟨vv, vrest, rfl⟩; subst heq
+        rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+        rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "induct", "cidx",
+          "numParams", "numFields", "isUnsafe"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+        rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+        rcases eval_con_inv hc1 with ⟨pvs, hpvs, hpeq⟩
+        rcases evalList_2_inv hpvs with ⟨vcc, vuns, rfl, hvcc, hvuns⟩
+        rcases eval_con_inv hvcc with ⟨tvs, htvs, hteq⟩
+        rcases evalList_7_inv htvs with ⟨t1, t2, t3, t4, t5, t6, t7, rfl,
+          ht1, ht2, ht3, ht4, ht5, ht6, ht7⟩
+        rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href ht1 with ⟨vname, hfn, hdn⟩
+        rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href ht2 with ⟨vus, us, hfus, rfl, hdus⟩
+        rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href ht3 with ⟨vty, hfty, hdty⟩
+        rcases eval_field_name_ref_den hp "induct" rfl rfl rfl hst href ht4 with ⟨vind, hfind, hdind⟩
+        rcases eval_field_nat_den hp "cidx" rfl rfl ht5 with ⟨vcidx, cidx, hfcidx, hdcidx, rfl⟩
+        rcases eval_field_nat_den hp "numParams" rfl rfl ht6 with ⟨vnp, np, hfnp, hdnp, rfl⟩
+        rcases eval_field_nat_den hp "numFields" rfl rfl ht7 with ⟨vnf, nf, hfnf, hdnf, rfl⟩
+        rcases eval_field_bool_den hp "isUnsafe" rfl rfl hvuns with ⟨vuns_j, hfuns, hduns⟩
+        injection hteq with hvcc_eq; subst hvcc_eq
+        injection hpeq with hc1_eq; subst hc1_eq
+        rcases eval_global_inv hc2 with ⟨_, _, hrvs, hrl, _, hrb⟩
+        rw [hp.l_rd_ctor_records] at hrl; injection hrl with hrd; subst hrd
+        rcases evalList_3_inv hrvs with ⟨gn, gst, gr, rfl, hgn, hgst, hgr⟩
+        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgr rfl
+        have hlt : sizeOf vrest < m := hm ▸ sizeOf_cons_tail vv vrest
+        rcases ih (sizeOf vrest) hlt vrest rfl c2 hrb with ⟨vxs, cps, rfl, rfl, hcps_den, hcps_wf⟩
+        injection hceq with hw
+        have hwf_all := eval_rd_ctor_records_inv hp lineNo st hst _ w h
+        rcases hwf_all with ⟨cs_wf, hw_wf, hcs_wf⟩
+        rw [hw] at hw_wf
+        let cc := Val.con "CtorClaim" [t1, encodeList us, t3, t4, Val.int cidx, Val.int np, Val.int nf]
+        have hcs_eq : ((cc, vuns) :: cps).map (fun (c, u) => Val.con "MkPair" [c, u]) = cs_wf :=
+          encodeList_injective hw_wf
+        have hhead_wf : WFCtorClaim cc ∧ IsBoolVal vuns := by
+          have hmem := hcs_wf (Val.con "MkPair" [cc, vuns]) (by rw [← hcs_eq]; exact List.mem_cons_self ..)
+          rcases hmem with ⟨c', u', hpeq', hc', hu'⟩
+          injection hpeq' with _ ha; injection ha with h1 hr; injection hr with h2 _
+          subst h1; subst h2; exact ⟨hc', hu'⟩
+        refine ⟨vv :: vxs, (cc, vuns) :: cps, rfl, hw,
+          Forall₂.cons ⟨kvs, vname, vus, vty, vind, vcidx, vnp, vnf, vuns_j,
+            t1, t3, t4, us, cidx, np, nf,
+            hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfind, hdind, hfcidx, hdcidx,
+            hfnp, hdnp, hfnf, hdnf, hfuns, hduns, rfl⟩ hcps_den,
+          fun pr hpr => ?_⟩
+        rcases List.mem_cons.mp hpr with rfl | hmem
+        · exact hhead_wf
+        · exact hcps_wf pr hmem
+      | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
+
+private theorem eval_rd_rec_records_den {p : Prog} (hp : ReadProg p)
+    {lineNo st : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst) :
+    ∀ (vs w : Val), Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_rec_records.body (Result.val w) →
+    ∃ (vxs : List Val) (rps : List (Val × Val)),
+      vs = encodeList vxs ∧
+      w = encodeList (rps.map fun (c, u) => Val.con "MkPair" [c, u]) ∧
+      Forall₂ (fun v pr => DenotesRecRecord dst.names dst.exprs v pr.1 pr.2) vxs rps ∧
+      (∀ pr ∈ rps, WFRecClaim pr.1 ∧ IsBoolVal pr.2) := by
+  suffices ∀ m vs, sizeOf vs = m → ∀ w,
+      Eval p [("n", lineNo), ("st", st), ("vs", vs)] fn_rd_rec_records.body (Result.val w) →
+      ∃ (vxs : List Val) (rps : List (Val × Val)),
+        vs = encodeList vxs ∧
+        w = encodeList (rps.map fun (c, u) => Val.con "MkPair" [c, u]) ∧
+        Forall₂ (fun v pr => DenotesRecRecord dst.names dst.exprs v pr.1 pr.2) vxs rps ∧
+        (∀ pr ∈ rps, WFRecClaim pr.1 ∧ IsBoolVal pr.2) from
+    fun vs w h => this (sizeOf vs) vs rfl w h
+  refine nat_strong_ind fun m ih vs hm w h => by
+    rcases eval_matchE_inv h with ⟨vvs, hvvs, hmatch⟩; cases eval_var_eq hvvs rfl
+    cases hmatch with
+    | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+      rw [vargs_nil_of_len0 hlen] at heq; subst heq
+      rcases eval_con_inv hb with ⟨nvs, hnvs, hr⟩
+      rw [evalList_nil_inv hnvs] at hr; injection hr with hw
+      exact ⟨[], [], rfl, hw, Forall₂.nil, by simp⟩
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ args _ heq hlen hb =>
+        rcases vargs_2_of_len2 hlen with ⟨vv, vrest, rfl⟩; subst heq
+        rcases eval_letE_inv hb with ⟨vf, hvf, hcon⟩
+        rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "all", "numParams",
+          "numIndices", "numMotives", "numMinors", "rules", "k", "isUnsafe"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+        rcases eval_con_inv hcon with ⟨cvs, hcvs, hceq⟩
+        rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+        rcases eval_con_inv hc1 with ⟨pvs, hpvs, hpeq⟩
+        rcases evalList_2_inv hpvs with ⟨vrc, vuns, rfl, hvrc, hvuns⟩
+        rcases eval_con_inv hvrc with ⟨tvs, htvs, hteq⟩
+        rcases evalList_10_inv htvs with ⟨t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, rfl,
+          ht1, ht2, ht3, ht4, ht5, ht6, ht7, ht8, ht9, ht10⟩
+        rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href ht1 with ⟨vname, hfn, hdn⟩
+        rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href ht2 with ⟨vus, us, hfus, rfl, hdus⟩
+        rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href ht3 with ⟨vty, hfty, hdty⟩
+        rcases eval_field_names_den hp "all" rfl rfl rfl hst href ht4 with ⟨vall, all, hfall, rfl, hdall⟩
+        rcases eval_field_nat_den hp "numParams" rfl rfl ht5 with ⟨vnp, np, hfnp, hdnp, rfl⟩
+        rcases eval_field_nat_den hp "numIndices" rfl rfl ht6 with ⟨vni, ni, hfni, hdni, rfl⟩
+        rcases eval_field_nat_den hp "numMotives" rfl rfl ht7 with ⟨vnm, nm, hfnm, hdnm, rfl⟩
+        rcases eval_field_nat_den hp "numMinors" rfl rfl ht8 with ⟨vnmin, nmin, hfnmin, hdnmin, rfl⟩
+        -- rules: rd-rules n st (rd-array n (rd-get f "rules"))
+        rcases eval_global_inv ht9 with ⟨_, _, h9vs, h9l, _, h9b⟩
+        rw [hp.l_rd_rules] at h9l; injection h9l with h9d; subst h9d
+        rcases evalList_3_inv h9vs with ⟨gn9, gst9, ga9, rfl, hgn9, hgst9, hga9⟩
+        cases eval_var_eq hgn9 rfl; cases eval_var_eq hgst9 rfl
+        rcases eval_global_inv hga9 with ⟨avs, ad, havs, halook, _, habody⟩
+        rw [hp.l_rd_array] at halook; injection halook with had; subst had
+        rcases evalList_2_inv havs with ⟨an, av, rfl, han, hav⟩
+        cases eval_var_eq han rfl
+        have hfrules := eval_rd_get_str_inv hp (k := "rules") rfl hav
+        have harr_rules := eval_rd_array_val_inv hp habody
+        rcases eval_rd_rules_den hp hst href ga9 t9 h9b with ⟨ruleVs, rules, rfl, rfl, hdrules⟩
+        rcases eval_field_bool_den hp "k" rfl rfl ht10 with ⟨vk, hfk, hdk⟩
+        rcases eval_field_bool_den hp "isUnsafe" rfl rfl hvuns with ⟨vuns_j, hfuns, hduns⟩
+        injection hteq with hvrc_eq; subst hvrc_eq
+        injection hpeq with hc1_eq; subst hc1_eq
+        rcases eval_global_inv hc2 with ⟨_, _, hrvs, hrl, _, hrb⟩
+        rw [hp.l_rd_rec_records] at hrl; injection hrl with hrd; subst hrd
+        rcases evalList_3_inv hrvs with ⟨gn, gst, gr, rfl, hgn, hgst, hgr⟩
+        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgr rfl
+        have hlt : sizeOf vrest < m := hm ▸ sizeOf_cons_tail vv vrest
+        rcases ih (sizeOf vrest) hlt vrest rfl c2 hrb with ⟨vxs, rps, rfl, rfl, hrps_den, hrps_wf⟩
+        injection hceq with hw
+        have hwf_all := eval_rd_rec_records_inv hp lineNo st hst _ w h
+        rcases hwf_all with ⟨rs_wf, hw_wf, hrs_wf⟩
+        rw [hw] at hw_wf
+        let rc := Val.con "RecClaim" [t1, encodeList us, t3, encodeList all,
+          Val.int np, Val.int ni, Val.int nm, Val.int nmin, encodeList rules, t10]
+        have hrs_eq : ((rc, vuns) :: rps).map (fun (c, u) => Val.con "MkPair" [c, u]) = rs_wf :=
+          encodeList_injective hw_wf
+        have hhead_wf : WFRecClaim rc ∧ IsBoolVal vuns := by
+          have hmem := hrs_wf (Val.con "MkPair" [rc, vuns]) (by rw [← hrs_eq]; exact List.mem_cons_self ..)
+          rcases hmem with ⟨c', u', hpeq', hc', hu'⟩
+          injection hpeq' with _ ha; injection ha with h1 hr; injection hr with h2 _
+          subst h1; subst h2; exact ⟨hc', hu'⟩
+        refine ⟨vv :: vxs, (rc, vuns) :: rps, rfl, hw,
+          Forall₂.cons ⟨kvs, vname, vus, vty, vall, vnp, vni, vnm, vnmin, av, vk, vuns_j,
+            t1, t3, t10, us, all, ruleVs, rules, np, ni, nm, nmin,
+            hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfall, hdall, hfnp, hdnp, hfni, hdni,
+            hfnm, hdnm, hfnmin, hdnmin, hfrules, harr_rules, hdrules, hfk, hdk, hfuns, hduns, rfl⟩ hrps_den,
+          fun pr hpr => ?_⟩
+        rcases List.mem_cons.mp hpr with rfl | hmem
+        · exact hhead_wf
+        · exact hrps_wf pr hmem
+      | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
+
+private theorem eval_rd_any_unsafe_den {p : Prog} (hp : ReadProg p) :
+    ∀ (ps : List (Val × Val)) (w : Val), (∀ pr ∈ ps, IsBoolVal pr.2) →
+    Eval p [("rs", encodeList (ps.map fun (c, u) => Val.con "MkPair" [c, u]))]
+      fn_rd_any_unsafe_p.body (Result.val w) →
+    w = boolVal (anyUnsafePairs ps)
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | (c, u) :: rest, w, hps, h => by
+    have hu := hps (c, u) (List.mem_cons_self ..)
+    have hrest : ∀ pr ∈ rest, IsBoolVal pr.2 := fun pr hpr => hps pr (List.mem_cons_of_mem _ hpr)
+    rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+    have hb := matchClause_con_hit (vargs := [Val.con "MkPair" [c, u], _]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vr1, hvr1, hmr⟩; cases eval_var_eq hvr1 rfl
+    have hbr := matchClause_con_hit (vargs := [c, u]) rfl hmr
+    rcases eval_matchE_inv hbr with ⟨vu, hvu, hmu⟩; cases eval_var_eq hvu rfl
+    rcases hu with rfl | rfl
+    · have hbt := matchClause_con_hit rfl hmu
+      rcases eval_con_inv hbt with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+    · have hbf := matchClause_con_hit rfl (matchClause_con_miss (by decide) hmu)
+      rcases eval_global_inv hbf with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_any_unsafe_p] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+      exact eval_rd_any_unsafe_den hp rest w hrest hgbody
+
+private theorem eval_rd_claims_den {p : Prog} (hp : ReadProg p) :
+    ∀ (ps : List (Val × Val)) (w : Val),
+    Eval p [("rs", encodeList (ps.map fun (c, u) => Val.con "MkPair" [c, u]))]
+      fn_rd_claims.body (Result.val w) →
+    w = encodeList (ps.map Prod.fst)
+  | [], w, h => by
+    rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | (c, u) :: rest, w, h => by
+    rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+    have hb := matchClause_con_hit (vargs := [Val.con "MkPair" [c, u], _]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vr1, hvr1, hmr⟩; cases eval_var_eq hvr1 rfl
+    have hbr := matchClause_con_hit (vargs := [c, u]) rfl hmr
+    rcases eval_con_inv hbr with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    cases eval_var_eq hc1 rfl
+    rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_claims] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+    rw [eval_rd_claims_den hp rest c2 hgbody] at hceq
+    injection hceq
+
+private theorem eval_rd_type_names_lists_den {p : Prog} (hp : ReadProg p) :
+    ∀ (ps : List (Val × Val)) (w : Val), (∀ pr ∈ ps, WFTypeClaim pr.1) →
+    Eval p [("types", encodeList (ps.map fun (c, u) => Val.con "MkPair" [c, u]))]
+      fn_rd_type_names_lists.body (Result.val w) →
+    w = encodeList (pendingTypeNames (ps.map Prod.fst))
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | (c, u) :: rest, w, hps, h => by
+    rcases hps (c, u) (List.mem_cons_self ..) with
+      ⟨name, ty, isRec, isRefl, us, all, ctors, np, ni, nn, rfl, _, _, _, _, _, _, _, _, _, _⟩
+    have hrest : ∀ pr ∈ rest, WFTypeClaim pr.1 := fun pr hpr => hps pr (List.mem_cons_of_mem _ hpr)
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit (vargs := [Val.con "MkPair" [_, u], _]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vr1, hvr1, hmr⟩; cases eval_var_eq hvr1 rfl
+    have hbr := matchClause_con_hit (vargs := [_, u]) rfl hmr
+    rcases eval_matchE_inv hbr with ⟨vc, hvc, hmc⟩; cases eval_var_eq hvc rfl
+    have hbc := matchClause_con_hit (vargs := [name, encodeList us, ty, Val.int np, Val.int ni,
+      encodeList all, encodeList ctors, Val.int nn, isRec, isRefl]) rfl hmc
+    rcases eval_con_inv hbc with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    cases eval_var_eq hc1 rfl
+    rcases eval_global_inv hc2 with ⟨a1vs, a1d, ha1vs, ha1look, _, ha1body⟩
+    rw [hp.l_append] at ha1look; injection ha1look with ha1d'; subst ha1d'
+    rcases evalList_2_inv ha1vs with ⟨a1x, a1y, rfl, ha1x, ha1y⟩
+    cases eval_var_eq ha1x rfl
+    rcases eval_global_inv ha1y with ⟨a2vs, a2d, ha2vs, ha2look, _, ha2body⟩
+    rw [hp.l_append] at ha2look; injection ha2look with ha2d'; subst ha2d'
+    rcases evalList_2_inv ha2vs with ⟨a2x, a2y, rfl, ha2x, ha2y⟩
+    cases eval_var_eq ha2x rfl
+    rcases eval_global_inv ha2y with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_type_names_lists] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+    have hr_eq := eval_rd_type_names_lists_den hp rest a2y hrest hgbody; subst hr_eq
+    have ha2_eq := eval_append_inv hp.l_append all (pendingTypeNames (rest.map Prod.fst)) a1y ha2body; subst ha2_eq
+    have ha1_eq := eval_append_inv hp.l_append ctors (all ++ pendingTypeNames (rest.map Prod.fst)) c2 ha1body; subst ha1_eq
+    injection hceq with hw
+    simp only [List.map_cons, pendingTypeNames, decodeValList_encodeList, List.append_assoc]
+    exact hw
+
+private theorem eval_rd_claim_names_den {p : Prog} (hp : ReadProg p) :
+    ∀ (ps : List (Val × Val)) (w : Val), (∀ pr ∈ ps, WFCtorClaim pr.1 ∨ WFRecClaim pr.1) →
+    Eval p [("rs", encodeList (ps.map fun (c, u) => Val.con "MkPair" [c, u]))]
+      fn_rd_claim_names.body (Result.val w) →
+    w = encodeList (claimNames (ps.map Prod.fst))
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | (c, u) :: rest, w, hps, h => by
+    have hrest : ∀ pr ∈ rest, WFCtorClaim pr.1 ∨ WFRecClaim pr.1 := fun pr hpr => hps pr (List.mem_cons_of_mem _ hpr)
+    rcases hps (c, u) (List.mem_cons_self ..) with hcc | hrc
+    · rcases hcc with ⟨name, ty, induct, us, cidx, np, nf, rfl, _, _, _, _, _, _, _⟩
+      rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+      have hb := matchClause_con_hit (vargs := [Val.con "MkPair" [_, u], _]) rfl (matchClause_con_miss (by decide) hm)
+      rcases eval_matchE_inv hb with ⟨vr1, hvr1, hmr⟩; cases eval_var_eq hvr1 rfl
+      have hbr := matchClause_con_hit (vargs := [_, u]) rfl hmr
+      rcases eval_con_inv hbr with ⟨cvs, hcvs, hceq⟩
+      rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+      rcases eval_matchE_inv hc1 with ⟨vc, hvc, hmc⟩; cases eval_var_eq hvc rfl
+      have hbc := matchClause_con_hit (vargs := [name, encodeList us, ty, induct, Val.int cidx, Val.int np, Val.int nf]) rfl hmc
+      cases eval_var_eq hbc rfl
+      rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_claim_names] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+      rw [eval_rd_claim_names_den hp rest c2 hrest hgbody] at hceq
+      injection hceq
+    · rcases hrc with ⟨name, ty, k, us, all, rules, np, ni, nm, nmin, rfl, _, _, _, _, _, _, _, _, _, _⟩
+      rcases eval_matchE_inv h with ⟨vr, hvr, hm⟩; cases eval_var_eq hvr rfl
+      have hb := matchClause_con_hit (vargs := [Val.con "MkPair" [_, u], _]) rfl (matchClause_con_miss (by decide) hm)
+      rcases eval_matchE_inv hb with ⟨vr1, hvr1, hmr⟩; cases eval_var_eq hvr1 rfl
+      have hbr := matchClause_con_hit (vargs := [_, u]) rfl hmr
+      rcases eval_con_inv hbr with ⟨cvs, hcvs, hceq⟩
+      rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+      rcases eval_matchE_inv hc1 with ⟨vc, hvc, hmc⟩; cases eval_var_eq hvc rfl
+      have hbc := matchClause_con_hit (vargs := [name, encodeList us, ty, encodeList all,
+        Val.int np, Val.int ni, Val.int nm, Val.int nmin, encodeList rules, k]) rfl (matchClause_con_miss (by decide) hmc)
+      cases eval_var_eq hbc rfl
+      rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_claim_names] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+      rw [eval_rd_claim_names_den hp rest c2 hrest hgbody] at hceq
+      injection hceq
+
+private theorem eval_rd_pending_names_den {p : Prog} (hp : ReadProg p)
+    (tps cps rps : List (Val × Val)) (w : Val)
+    (htps : ∀ pr ∈ tps, WFTypeClaim pr.1)
+    (hcps : ∀ pr ∈ cps, WFCtorClaim pr.1)
+    (hrps : ∀ pr ∈ rps, WFRecClaim pr.1)
+    (h : Eval p [("types", encodeList (tps.map fun (c, u) => Val.con "MkPair" [c, u])),
+                 ("ctors", encodeList (cps.map fun (c, u) => Val.con "MkPair" [c, u])),
+                 ("recs", encodeList (rps.map fun (c, u) => Val.con "MkPair" [c, u]))]
+      fn_rd_pending_names.body (Result.val w)) :
+    w = encodeList (pendingTypeNames (tps.map Prod.fst) ++
+      (claimNames (cps.map Prod.fst) ++ claimNames (rps.map Prod.fst))) := by
+  rcases eval_global_inv h with ⟨a1vs, a1d, ha1vs, ha1look, _, ha1body⟩
+  rw [hp.l_append] at ha1look; injection ha1look with ha1d'; subst ha1d'
+  rcases evalList_2_inv ha1vs with ⟨v1, v2, rfl, hv1, hv2⟩
+  rcases eval_global_inv hv1 with ⟨tvs, td, htvs, htlook, _, htbody⟩
+  rw [hp.l_rd_type_names_lists] at htlook; injection htlook with htd; subst htd
+  rcases evalList_1_inv htvs with ⟨gt, rfl, hgt⟩; cases eval_var_eq hgt rfl
+  have hv1_eq := eval_rd_type_names_lists_den hp tps v1 htps htbody; subst hv1_eq
+  rcases eval_global_inv hv2 with ⟨a2vs, a2d, ha2vs, ha2look, _, ha2body⟩
+  rw [hp.l_append] at ha2look; injection ha2look with ha2d'; subst ha2d'
+  rcases evalList_2_inv ha2vs with ⟨vc, vr, rfl, hvc, hvr⟩
+  rcases eval_global_inv hvc with ⟨cvs, cd, hcvs, hclook, _, hcbody⟩
+  rw [hp.l_rd_claim_names] at hclook; injection hclook with hcd; subst hcd
+  rcases evalList_1_inv hcvs with ⟨gc, rfl, hgc⟩; cases eval_var_eq hgc rfl
+  have hvc_eq := eval_rd_claim_names_den hp cps vc (fun pr hpr => Or.inl (hcps pr hpr)) hcbody; subst hvc_eq
+  rcases eval_global_inv hvr with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_claim_names] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_1_inv hrvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+  have hvr_eq := eval_rd_claim_names_den hp rps vr (fun pr hpr => Or.inr (hrps pr hpr)) hrbody; subst hvr_eq
+  have ha2_eq := eval_append_inv hp.l_append (claimNames (cps.map Prod.fst)) (claimNames (rps.map Prod.fst)) v2 ha2body
+  subst ha2_eq
+  exact eval_append_inv hp.l_append (pendingTypeNames (tps.map Prod.fst))
+    (claimNames (cps.map Prod.fst) ++ claimNames (rps.map Prod.fst)) w ha1body
+
+private theorem eval_rd_ind_ctors_den {p : Prog} (hp : ReadProg p) (tname : Val) :
+    ∀ (ccs : List Val) (w : Val), (∀ c ∈ ccs, WFCtorClaim c) →
+    Eval p [("tname", tname), ("ccs", encodeList ccs)] fn_rd_ind_ctors.body (Result.val w) →
+    ∃ out : List Val, w = encodeList out ∧ FilterIndCtors tname ccs out
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr with hw
+    exact ⟨[], hw, FilterIndCtors.nil⟩
+  | c :: rest, w, hccs, h => by
+    rcases hccs c (List.mem_cons_self ..) with ⟨name, ty, induct, us, cidx, np, nf, rfl, _, _, _, _, _, _, _⟩
+    have hrest : ∀ c ∈ rest, WFCtorClaim c := fun c hc => hccs c (List.mem_cons_of_mem _ hc)
+    rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+    have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vc1, hvc1, hmc⟩; cases eval_var_eq hvc1 rfl
+    have hbc := matchClause_con_hit (vargs := [name, encodeList us, ty, induct, Val.int cidx, Val.int np, Val.int nf]) rfl hmc
+    rcases eval_matchE_inv hbc with ⟨veq, hveq, hmeq⟩
+    rcases eval_equal_inv hveq with ⟨v1, v2, b, h1, h2, rfl, ht, hf⟩
+    cases eval_var_eq h1 rfl; cases eval_var_eq h2 rfl
+    cases b with
+    | true =>
+      have heq := ht rfl; subst heq
+      have hbt := matchClause_con_hit rfl hmeq
+      rcases eval_con_inv hbt with ⟨cvs, hcvs, hceq⟩
+      rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+      rcases eval_con_inv hc1 with ⟨ivs, hivs, hieq⟩
+      rcases evalList_2_inv hivs with ⟨i1, i2, rfl, hi1, hi2⟩
+      cases eval_var_eq hi1 rfl; cases eval_var_eq hi2 rfl
+      injection hieq with hc1_eq; subst hc1_eq
+      rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_ind_ctors] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_2_inv hgvs with ⟨gt, gr, rfl, hgt, hgr⟩
+      cases eval_var_eq hgt rfl; cases eval_var_eq hgr rfl
+      rcases eval_rd_ind_ctors_den hp induct rest c2 hrest hgbody with ⟨out, rfl, hout⟩
+      injection hceq with hw
+      exact ⟨Val.con "IndCtor" [name, ty] :: out, hw, FilterIndCtors.hit name (encodeList us) ty (Val.int cidx) (Val.int np) (Val.int nf) rest out hout⟩
+    | false =>
+      have hne := hf rfl
+      have hbf := matchClause_con_hit rfl (matchClause_con_miss (by decide) hmeq)
+      rcases eval_global_inv hbf with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_ind_ctors] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_2_inv hgvs with ⟨gt, gr, rfl, hgt, hgr⟩
+      cases eval_var_eq hgt rfl; cases eval_var_eq hgr rfl
+      rcases eval_rd_ind_ctors_den hp tname rest w hrest hgbody with ⟨out, rfl, hout⟩
+      exact ⟨out, rfl, FilterIndCtors.miss name (encodeList us) ty induct (Val.int cidx) (Val.int np) (Val.int nf) rest out hne hout⟩
+
+private theorem eval_rd_ind_types_den {p : Prog} (hp : ReadProg p)
+    (ccs : List Val) (hccs : ∀ c ∈ ccs, WFCtorClaim c) :
+    ∀ (tcs : List Val) (w : Val), (∀ t ∈ tcs, WFTypeClaim t) →
+    Eval p [("tcs", encodeList tcs), ("ccs", encodeList ccs)] fn_rd_ind_types.body (Result.val w) →
+    ∃ types : List Val, w = encodeList types ∧ IndTypesRel ccs tcs types
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr with hw
+    exact ⟨[], hw, IndTypesRel.nil⟩
+  | t :: rest, w, htcs, h => by
+    rcases htcs t (List.mem_cons_self ..) with ⟨name, ty, isRec, isRefl, us, all, ctors, np, ni, nn, rfl,
+      _, _, _, _, _, _, _, _, _, _⟩
+    have hrest : ∀ t ∈ rest, WFTypeClaim t := fun t ht => htcs t (List.mem_cons_of_mem _ ht)
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vt1, hvt1, hmt⟩; cases eval_var_eq hvt1 rfl
+    have hbt := matchClause_con_hit (vargs := [name, encodeList us, ty, Val.int np, Val.int ni,
+      encodeList all, encodeList ctors, Val.int nn, isRec, isRefl]) rfl hmt
+    rcases eval_con_inv hbt with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    rcases eval_con_inv hc1 with ⟨ivs, hivs, hieq⟩
+    rcases evalList_3_inv hivs with ⟨i1, i2, i3, rfl, hi1, hi2, hi3⟩
+    cases eval_var_eq hi1 rfl; cases eval_var_eq hi2 rfl
+    rcases eval_global_inv hi3 with ⟨icvs, icd, hicvs, hiclook, _, hicbody⟩
+    rw [hp.l_rd_ind_ctors] at hiclook; injection hiclook with hicd'; subst hicd'
+    rcases evalList_2_inv hicvs with ⟨gn, gc, rfl, hgn, hgc⟩
+    cases eval_var_eq hgn rfl; cases eval_var_eq hgc rfl
+    rcases eval_rd_ind_ctors_den hp name ccs i3 hccs hicbody with ⟨inds, rfl, hinds⟩
+    injection hieq with hc1_eq; subst hc1_eq
+    rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_ind_types] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_2_inv hgvs with ⟨gr, gc2, rfl, hgr, hgc2⟩
+    cases eval_var_eq hgr rfl; cases eval_var_eq hgc2 rfl
+    rcases eval_rd_ind_types_den hp ccs hccs rest c2 hrest hgbody with ⟨types, rfl, htypes⟩
+    injection hceq with hw
+    exact ⟨Val.con "IndType" [name, ty, encodeList inds] :: types, hw,
+      IndTypesRel.cons name (encodeList us) ty (Val.int np) (Val.int ni) (encodeList all)
+        (encodeList ctors) (Val.int nn) isRec isRefl rest inds types hinds htypes⟩
+
+private theorem eval_rd_ctor_input_names_den {p : Prog} (hp : ReadProg p) :
+    ∀ (ctors : List Val) (w : Val), (∀ c ∈ ctors, WFIndCtor c) →
+    Eval p [("ctors", encodeList ctors)] fn_rd_ctor_input_names.body (Result.val w) →
+    w = encodeList (decodeIndCtorNames (encodeList ctors))
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | c :: rest, w, hcs, h => by
+    rcases hcs c (List.mem_cons_self ..) with ⟨name, ty, rfl, _, _⟩
+    have hrest : ∀ c ∈ rest, WFIndCtor c := fun c hc => hcs c (List.mem_cons_of_mem _ hc)
+    rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+    have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vc1, hvc1, hmc⟩; cases eval_var_eq hvc1 rfl
+    have hbc := matchClause_con_hit (vargs := [name, ty]) rfl hmc
+    rcases eval_con_inv hbc with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    cases eval_var_eq hc1 rfl
+    rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_ctor_input_names] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+    rw [eval_rd_ctor_input_names_den hp rest c2 hrest hgbody] at hceq
+    injection hceq
+
+private theorem eval_rd_input_names_den {p : Prog} (hp : ReadProg p) :
+    ∀ (types : List Val) (w : Val), (∀ t ∈ types, WFIndType t) →
+    Eval p [("types", encodeList types)] fn_rd_input_names.body (Result.val w) →
+    w = encodeList (inputTypeNames types)
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | t :: rest, w, hts, h => by
+    rcases hts t (List.mem_cons_self ..) with ⟨name, ty, ctors, rfl, hname, _, hctors⟩
+    have hrest : ∀ t ∈ rest, WFIndType t := fun t ht => hts t (List.mem_cons_of_mem _ ht)
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vt1, hvt1, hmt⟩; cases eval_var_eq hvt1 rfl
+    have hbt := matchClause_con_hit (vargs := [name, ty, encodeList ctors]) rfl hmt
+    rcases eval_con_inv hbt with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    cases eval_var_eq hc1 rfl
+    rcases eval_global_inv hc2 with ⟨avs, ad, havs, halook, _, habody⟩
+    rw [hp.l_append] at halook; injection halook with had; subst had
+    rcases evalList_2_inv havs with ⟨ax, ay, rfl, hax, hay⟩
+    rcases eval_global_inv hax with ⟨cnvs, cnd, hcnvs, hcnlook, _, hcnbody⟩
+    rw [hp.l_rd_ctor_input_names] at hcnlook; injection hcnlook with hcnd; subst hcnd
+    rcases evalList_1_inv hcnvs with ⟨gc, rfl, hgc⟩; cases eval_var_eq hgc rfl
+    have hax_eq := eval_rd_ctor_input_names_den hp ctors ax hctors hcnbody; subst hax_eq
+    rcases eval_con_inv hay with ⟨rvs, hrvs, hreq⟩
+    rcases evalList_2_inv hrvs with ⟨rrec, rrest, rfl, hrrec, hrrest⟩
+    have hrec_eq := hp.rec_name_sound _ _ name rrec hname (Eval.var _ "name" _ rfl) hrrec; subst hrec_eq
+    rcases eval_global_inv hrrest with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_input_names] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+    have hrest_eq := eval_rd_input_names_den hp rest rrest hrest hgbody; subst hrest_eq
+    injection hreq with hay_eq; subst hay_eq
+    have ha_eq := eval_append_inv hp.l_append (decodeIndCtorNames (encodeList ctors))
+      (Val.con "Str" [name, encodeStr "rec"] :: inputTypeNames rest) c2 habody; subst ha_eq
+    injection hceq
+
+private theorem eval_rd_type_claim_names_den {p : Prog} (hp : ReadProg p) :
+    ∀ (tcs : List Val) (w : Val), (∀ t ∈ tcs, WFTypeClaim t) →
+    Eval p [("tcs", encodeList tcs)] fn_rd_type_claim_names.body (Result.val w) →
+    w = encodeList (checkTypeClaimNames tcs)
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | t :: rest, w, htcs, h => by
+    rcases htcs t (List.mem_cons_self ..) with ⟨name, ty, isRec, isRefl, us, all, ctors, np, ni, nn, rfl,
+      _, _, _, _, _, _, _, _, _, _⟩
+    have hrest : ∀ t ∈ rest, WFTypeClaim t := fun t ht => htcs t (List.mem_cons_of_mem _ ht)
+    rcases eval_matchE_inv h with ⟨vt, hvt, hm⟩; cases eval_var_eq hvt rfl
+    have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+    rcases eval_matchE_inv hb with ⟨vt1, hvt1, hmt⟩; cases eval_var_eq hvt1 rfl
+    have hbt := matchClause_con_hit (vargs := [name, encodeList us, ty, Val.int np, Val.int ni,
+      encodeList all, encodeList ctors, Val.int nn, isRec, isRefl]) rfl hmt
+    rcases eval_con_inv hbt with ⟨cvs, hcvs, hceq⟩
+    rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+    cases eval_var_eq hc1 rfl
+    rcases eval_global_inv hc2 with ⟨a1vs, a1d, ha1vs, ha1look, _, ha1body⟩
+    rw [hp.l_append] at ha1look; injection ha1look with ha1d'; subst ha1d'
+    rcases evalList_2_inv ha1vs with ⟨a1x, a1y, rfl, ha1x, ha1y⟩
+    cases eval_var_eq ha1x rfl
+    rcases eval_global_inv ha1y with ⟨a2vs, a2d, ha2vs, ha2look, _, ha2body⟩
+    rw [hp.l_append] at ha2look; injection ha2look with ha2d'; subst ha2d'
+    rcases evalList_2_inv ha2vs with ⟨a2x, a2y, rfl, ha2x, ha2y⟩
+    cases eval_var_eq ha2x rfl
+    rcases eval_global_inv ha2y with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+    rw [hp.l_rd_type_claim_names] at hglook; injection hglook with hgd; subst hgd
+    rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+    have hrest_eq := eval_rd_type_claim_names_den hp rest a2y hrest hgbody; subst hrest_eq
+    have ha2_eq := eval_append_inv hp.l_append ctors (checkTypeClaimNames rest) a1y ha2body; subst ha2_eq
+    have ha1_eq := eval_append_inv hp.l_append all (ctors ++ checkTypeClaimNames rest) c2 ha1body; subst ha1_eq
+    injection hceq with hw
+    simp only [checkTypeClaimNames, decodeValList_encodeList, List.append_assoc]
+    exact hw
+
+private theorem eval_rd_claim_list_names_den {p : Prog} (hp : ReadProg p) :
+    ∀ (cs : List Val) (w : Val), (∀ c ∈ cs, WFCtorClaim c ∨ WFRecClaim c) →
+    Eval p [("cs", encodeList cs)] fn_rd_claim_list_names.body (Result.val w) →
+    w = encodeList (claimNames cs)
+  | [], w, _, h => by
+    rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+    have hb := matchClause_con_hit rfl hm
+    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
+  | c :: rest, w, hcs, h => by
+    have hrest : ∀ c ∈ rest, WFCtorClaim c ∨ WFRecClaim c := fun c hc => hcs c (List.mem_cons_of_mem _ hc)
+    rcases hcs c (List.mem_cons_self ..) with hcc | hrc
+    · rcases hcc with ⟨name, ty, induct, us, cidx, np, nf, rfl, _, _, _, _, _, _, _⟩
+      rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+      have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+      rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+      rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+      rcases eval_matchE_inv hc1 with ⟨vc1, hvc1, hmc⟩; cases eval_var_eq hvc1 rfl
+      have hbc := matchClause_con_hit (vargs := [name, encodeList us, ty, induct, Val.int cidx, Val.int np, Val.int nf]) rfl hmc
+      cases eval_var_eq hbc rfl
+      rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_claim_list_names] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+      rw [eval_rd_claim_list_names_den hp rest c2 hrest hgbody] at hceq
+      injection hceq
+    · rcases hrc with ⟨name, ty, k, us, all, rules, np, ni, nm, nmin, rfl, _, _, _, _, _, _, _, _, _, _⟩
+      rcases eval_matchE_inv h with ⟨vc, hvc, hm⟩; cases eval_var_eq hvc rfl
+      have hb := matchClause_con_hit (vargs := [_, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
+      rcases eval_con_inv hb with ⟨cvs, hcvs, hceq⟩
+      rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+      rcases eval_matchE_inv hc1 with ⟨vc1, hvc1, hmc⟩; cases eval_var_eq hvc1 rfl
+      have hbc := matchClause_con_hit (vargs := [name, encodeList us, ty, encodeList all,
+        Val.int np, Val.int ni, Val.int nm, Val.int nmin, encodeList rules, k]) rfl (matchClause_con_miss (by decide) hmc)
+      cases eval_var_eq hbc rfl
+      rcases eval_global_inv hc2 with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_claim_list_names] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_1_inv hgvs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+      rw [eval_rd_claim_list_names_den hp rest c2 hrest hgbody] at hceq
+      injection hceq
+
+private theorem eval_rd_ind_names_den {p : Prog} (hp : ReadProg p)
+    (types tcs ccs rcs : List Val) (w : Val)
+    (htypes : ∀ t ∈ types, WFIndType t) (htcs : ∀ t ∈ tcs, WFTypeClaim t)
+    (hccs : ∀ c ∈ ccs, WFCtorClaim c) (hrcs : ∀ r ∈ rcs, WFRecClaim r)
+    (h : Eval p [("types", encodeList types), ("tcs", encodeList tcs),
+      ("ccs", encodeList ccs), ("rcs", encodeList rcs)] fn_rd_ind_names.body (Result.val w)) :
+    w = encodeList (inputTypeNames types ++ (checkTypeClaimNames tcs ++ (claimNames ccs ++ claimNames rcs))) := by
+  rcases eval_global_inv h with ⟨a1vs, a1d, ha1vs, ha1look, _, ha1body⟩
+  rw [hp.l_append] at ha1look; injection ha1look with ha1d'; subst ha1d'
+  rcases evalList_2_inv ha1vs with ⟨v1, v2, rfl, hv1, hv2⟩
+  rcases eval_global_inv hv1 with ⟨ivs, id, hivs, hilook, _, hibody⟩
+  rw [hp.l_rd_input_names] at hilook; injection hilook with hid; subst hid
+  rcases evalList_1_inv hivs with ⟨gt, rfl, hgt⟩; cases eval_var_eq hgt rfl
+  have hv1_eq := eval_rd_input_names_den hp types v1 htypes hibody; subst hv1_eq
+  rcases eval_global_inv hv2 with ⟨a2vs, a2d, ha2vs, ha2look, _, ha2body⟩
+  rw [hp.l_append] at ha2look; injection ha2look with ha2d'; subst ha2d'
+  rcases evalList_2_inv ha2vs with ⟨v2a, v2b, rfl, hv2a, hv2b⟩
+  rcases eval_global_inv hv2a with ⟨tvs, td, htvs, htlook, _, htbody⟩
+  rw [hp.l_rd_type_claim_names] at htlook; injection htlook with htd; subst htd
+  rcases evalList_1_inv htvs with ⟨gtc, rfl, hgtc⟩; cases eval_var_eq hgtc rfl
+  have hv2a_eq := eval_rd_type_claim_names_den hp tcs v2a htcs htbody; subst hv2a_eq
+  rcases eval_global_inv hv2b with ⟨a3vs, a3d, ha3vs, ha3look, _, ha3body⟩
+  rw [hp.l_append] at ha3look; injection ha3look with ha3d'; subst ha3d'
+  rcases evalList_2_inv ha3vs with ⟨vc, vr, rfl, hvc, hvr⟩
+  rcases eval_global_inv hvc with ⟨cvs, cd, hcvs, hclook, _, hcbody⟩
+  rw [hp.l_rd_claim_list_names] at hclook; injection hclook with hcd; subst hcd
+  rcases evalList_1_inv hcvs with ⟨gcc, rfl, hgcc⟩; cases eval_var_eq hgcc rfl
+  have hvc_eq := eval_rd_claim_list_names_den hp ccs vc (fun x hx => Or.inl (hccs x hx)) hcbody; subst hvc_eq
+  rcases eval_global_inv hvr with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_claim_list_names] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_1_inv hrvs with ⟨grc, rfl, hgrc⟩; cases eval_var_eq hgrc rfl
+  have hvr_eq := eval_rd_claim_list_names_den hp rcs vr (fun x hx => Or.inr (hrcs x hx)) hrbody; subst hvr_eq
+  have ha3 := eval_append_inv hp.l_append (claimNames ccs) (claimNames rcs) v2b ha3body; subst ha3
+  have ha2 := eval_append_inv hp.l_append (checkTypeClaimNames tcs) (claimNames ccs ++ claimNames rcs) v2 ha2body; subst ha2
+  exact eval_append_inv hp.l_append (inputTypeNames types)
+    (checkTypeClaimNames tcs ++ (claimNames ccs ++ claimNames rcs)) w ha1body
+
+private theorem eval_rd_inductive_den {p : Prog} (hp : ReadProg p)
+    {lineNo st v w : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("v", v)] fn_rd_inductive.body (Result.val w)) :
+    DenotesInductivePayload dst.names dst.exprs v w := by
+  rcases eval_letE_inv h with ⟨vf, hvf, h2⟩
+  rcases eval_rd_object_str_inv hp (keys := ["types", "ctors", "recs"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+  rcases eval_letE_inv h2 with ⟨vtypes, hvtypes, h3⟩
+  rcases eval_global_inv hvtypes with ⟨tvs, td, htvs, htlook, _, htbody⟩
+  rw [hp.l_rd_type_records] at htlook; injection htlook with htd; subst htd
+  rcases evalList_3_inv htvs with ⟨gn, gst, gva, rfl, hgn, hgst, hgva⟩
+  cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl
+  rcases eval_global_inv hgva with ⟨a1vs, a1d, ha1vs, ha1look, _, ha1body⟩
+  rw [hp.l_rd_array] at ha1look; injection ha1look with ha1d'; subst ha1d'
+  rcases evalList_2_inv ha1vs with ⟨a1n, a1v, rfl, ha1n, ha1v⟩; cases eval_var_eq ha1n rfl
+  have hftypes := eval_rd_get_str_inv hp (k := "types") rfl ha1v
+  have harr_types := eval_rd_array_val_inv hp ha1body
+  rcases eval_rd_type_records_den hp hst href gva vtypes htbody with ⟨tvals, tps, rfl, rfl, htps_den, htps_wf⟩
+  rcases eval_letE_inv h3 with ⟨vctors, hvctors, h4⟩
+  rcases eval_global_inv hvctors with ⟨cvs, cd, hcvs, hclook, _, hcbody⟩
+  rw [hp.l_rd_ctor_records] at hclook; injection hclook with hcd; subst hcd
+  rcases evalList_3_inv hcvs with ⟨gn, gst, gva2, rfl, hgn, hgst, hgva2⟩
+  cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl
+  rcases eval_global_inv hgva2 with ⟨a2vs, a2d, ha2vs, ha2look, _, ha2body⟩
+  rw [hp.l_rd_array] at ha2look; injection ha2look with ha2d'; subst ha2d'
+  rcases evalList_2_inv ha2vs with ⟨a2n, a2v, rfl, ha2n, ha2v⟩; cases eval_var_eq ha2n rfl
+  have hfctors := eval_rd_get_str_inv hp (k := "ctors") rfl ha2v
+  have harr_ctors := eval_rd_array_val_inv hp ha2body
+  rcases eval_rd_ctor_records_den hp hst href gva2 vctors hcbody with ⟨cvals, cps, rfl, rfl, hcps_den, hcps_wf⟩
+  rcases eval_letE_inv h4 with ⟨vrecs, hvrecs, h5⟩
+  rcases eval_global_inv hvrecs with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+  rw [hp.l_rd_rec_records] at hrlook; injection hrlook with hrd; subst hrd
+  rcases evalList_3_inv hrvs with ⟨gn, gst, gva3, rfl, hgn, hgst, hgva3⟩
+  cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl
+  rcases eval_global_inv hgva3 with ⟨a3vs, a3d, ha3vs, ha3look, _, ha3body⟩
+  rw [hp.l_rd_array] at ha3look; injection ha3look with ha3d'; subst ha3d'
+  rcases evalList_2_inv ha3vs with ⟨a3n, a3v, rfl, ha3n, ha3v⟩; cases eval_var_eq ha3n rfl
+  have hfrecs := eval_rd_get_str_inv hp (k := "recs") rfl ha3v
+  have harr_recs := eval_rd_array_val_inv hp ha3body
+  rcases eval_rd_rec_records_den hp hst href gva3 vrecs hrbody with ⟨rvals, rps, rfl, rfl, hrps_den, hrps_wf⟩
+  rcases eval_letE_inv h5 with ⟨vnames, hvnames, hcond⟩
+  rcases eval_global_inv hvnames with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+  rw [hp.l_rd_dedup] at hdlook; injection hdlook with hdd; subst hdd
+  rcases evalList_1_inv hdvs with ⟨vpn, rfl, hvpn⟩
+  rcases eval_global_inv hvpn with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+  rw [hp.l_rd_pending_names] at hplook; injection hplook with hpd; subst hpd
+  rcases evalList_3_inv hpvs with ⟨gt, gc, gr, rfl, hgt, hgc, hgr⟩
+  cases eval_var_eq hgt rfl; cases eval_var_eq hgc rfl; cases eval_var_eq hgr rfl
+  have hvpn_eq := eval_rd_pending_names_den hp tps cps rps vpn
+    (fun pr hpr => (htps_wf pr hpr).1) (fun pr hpr => (hcps_wf pr hpr).1) (fun pr hpr => (hrps_wf pr hpr).1) hpbody
+  subst hvpn_eq
+  rcases eval_rd_dedup_den hp _ vnames hdbody with ⟨pnames, rfl, hpnames_ded⟩
+  -- Evaluate `or (rd-any-unsafe? types) (or (rd-any-unsafe? ctors) (rd-any-unsafe? recs))`
+  rcases eval_matchE_inv hcond with ⟨vuns_cond, hvuns_cond, hm1⟩
+  have huns_val : vuns_cond = boolVal (anyUnsafePairs tps || anyUnsafePairs cps || anyUnsafePairs rps) := by
+    rcases eval_matchE_inv hvuns_cond with ⟨vu1, hvu1, hmu1⟩
+    rcases eval_global_inv hvu1 with ⟨u1vs, u1d, hu1vs, hu1look, _, hu1body⟩
+    rw [hp.l_rd_any_unsafe_p] at hu1look; injection hu1look with hu1d'; subst hu1d'
+    rcases evalList_1_inv hu1vs with ⟨g1, rfl, hg1⟩; cases eval_var_eq hg1 rfl
+    have hu1_eq := eval_rd_any_unsafe_den hp tps vu1 (fun pr hpr => (htps_wf pr hpr).2) hu1body; subst hu1_eq
+    cases hb1 : anyUnsafePairs tps with
+    | true =>
+      rw [hb1] at hmu1
+      have hbt := matchClause_con_hit rfl hmu1
+      rcases eval_con_inv hbt with ⟨tvs2, htvs2, hteq2⟩; rw [evalList_nil_inv htvs2] at hteq2
+      injection hteq2
+    | false =>
+      rw [hb1] at hmu1
+      have hbf := matchClause_con_hit rfl (matchClause_con_miss (by decide) hmu1)
+      rcases eval_matchE_inv hbf with ⟨vu2, hvu2, hmu2⟩
+      rcases eval_global_inv hvu2 with ⟨u2vs, u2d, hu2vs, hu2look, _, hu2body⟩
+      rw [hp.l_rd_any_unsafe_p] at hu2look; injection hu2look with hu2d'; subst hu2d'
+      rcases evalList_1_inv hu2vs with ⟨g2, rfl, hg2⟩; cases eval_var_eq hg2 rfl
+      have hu2_eq := eval_rd_any_unsafe_den hp cps vu2 (fun pr hpr => (hcps_wf pr hpr).2) hu2body; subst hu2_eq
+      cases hb2 : anyUnsafePairs cps with
+      | true =>
+        rw [hb2] at hmu2
+        have hbt := matchClause_con_hit rfl hmu2
+        rcases eval_con_inv hbt with ⟨tvs2, htvs2, hteq2⟩; rw [evalList_nil_inv htvs2] at hteq2
+        injection hteq2
+      | false =>
+        rw [hb2] at hmu2
+        have hbf2 := matchClause_con_hit rfl (matchClause_con_miss (by decide) hmu2)
+        rcases eval_global_inv hbf2 with ⟨u3vs, u3d, hu3vs, hu3look, _, hu3body⟩
+        rw [hp.l_rd_any_unsafe_p] at hu3look; injection hu3look with hu3d'; subst hu3d'
+        rcases evalList_1_inv hu3vs with ⟨g3, rfl, hg3⟩; cases eval_var_eq hg3 rfl
+        have hu3_eq := eval_rd_any_unsafe_den hp rps vuns_cond (fun pr hpr => (hrps_wf pr hpr).2) hu3body
+        simpa using hu3_eq
+  refine ⟨kvs, a1v, a2v, a3v, tvals, cvals, rvals, tps, cps, rps,
+    hobj, hftypes, harr_types, hfctors, harr_ctors, hfrecs, harr_recs, htps_den, hcps_den, hrps_den, ?_⟩
+  subst huns_val
+  cases hbu : (anyUnsafePairs tps || anyUnsafePairs cps || anyUnsafePairs rps) with
+  | true =>
+    rw [hbu] at hm1
+    have hb1 := matchClause_con_hit rfl hm1
+    rcases eval_con_inv hb1 with ⟨pvs2, hpvs2, hpeq2⟩
+    rcases evalList_2_inv hpvs2 with ⟨pn, pt, rfl, hpn, hpt⟩; cases eval_var_eq hpn rfl
+    rcases eval_con_inv hpt with ⟨tvs2, htvs2, hteq2⟩; rw [evalList_nil_inv htvs2] at hteq2
+    injection hteq2 with hteq2'; subst hteq2'; injection hpeq2 with hw
+    simpa [hbu] using ⟨pnames, hpnames_ded, hw⟩
+  | false =>
+    rw [hbu] at hm1
+    have hb1f := matchClause_con_hit rfl (matchClause_con_miss (by decide) hm1)
+    rcases eval_matchE_inv hb1f with ⟨veq_nil, hveq_nil, hm2⟩
+    rcases eval_equal_inv hveq_nil with ⟨e1, e2, beq, he1, he2, rfl, ht, hf⟩
+    cases eval_var_eq he1 rfl
+    have he2' := eval_nil_inv he2; subst he2'
+    cases beq with
+    | true =>
+      have hnil := ht rfl
+      have htps_nil : tps = [] := by
+        cases tps with
+        | nil => rfl
+        | cons _ _ => simp [encodeList] at hnil
+      subst htps_nil
+      have hb2 := matchClause_con_hit rfl hm2
+      rcases eval_con_inv hb2 with ⟨pvs2, hpvs2, hpeq2⟩
+      rcases evalList_2_inv hpvs2 with ⟨pn, pf, rfl, hpn, hpf⟩; cases eval_var_eq hpn rfl
+      rcases eval_con_inv hpf with ⟨fvs2, hfvs2, hfeq2⟩; rw [evalList_nil_inv hfvs2] at hfeq2
+      injection hfeq2 with hfeq2'; subst hfeq2'; injection hpeq2 with hw
+      simpa [hbu] using ⟨pnames, hpnames_ded, hw⟩
+    | false =>
+      have hne := hf rfl
+      have hb2f := matchClause_con_hit rfl (matchClause_con_miss (by decide) hm2)
+      rcases eval_global_inv hb2f with ⟨ivs, id, hivs, hilook, _, hibody⟩
+      rw [hp.l_rd_inductive_item] at hilook; injection hilook with hid; subst hid
+      rcases evalList_3_inv hivs with ⟨vtcs, vccs, vrcs, rfl, hvtcs, hvccs, hvrcs⟩
+      rcases eval_global_inv hvtcs with ⟨c1vs, c1d, hc1vs, hc1look, _, hc1body⟩
+      rw [hp.l_rd_claims] at hc1look; injection hc1look with hc1d'; subst hc1d'
+      rcases evalList_1_inv hc1vs with ⟨gt, rfl, hgt⟩; cases eval_var_eq hgt rfl
+      have hvtcs_eq := eval_rd_claims_den hp tps vtcs hc1body; subst hvtcs_eq
+      rcases eval_global_inv hvccs with ⟨c2vs, c2d, hc2vs, hc2look, _, hc2body⟩
+      rw [hp.l_rd_claims] at hc2look; injection hc2look with hc2d'; subst hc2d'
+      rcases evalList_1_inv hc2vs with ⟨gc, rfl, hgc⟩; cases eval_var_eq hgc rfl
+      have hvccs_eq := eval_rd_claims_den hp cps vccs hc2body; subst hvccs_eq
+      rcases eval_global_inv hvrcs with ⟨c3vs, c3d, hc3vs, hc3look, _, hc3body⟩
+      rw [hp.l_rd_claims] at hc3look; injection hc3look with hc3d'; subst hc3d'
+      rcases evalList_1_inv hc3vs with ⟨gr, rfl, hgr⟩; cases eval_var_eq hgr rfl
+      have hvrcs_eq := eval_rd_claims_den hp rps vrcs hc3body; subst hvrcs_eq
+      cases tps with
+      | nil => exact absurd rfl hne
+      | cons t0 trest =>
+        rcases (htps_wf t0 (List.mem_cons_self ..)).1 with
+          ⟨name, ty, isRec, isRefl, us, all, ctors, np, ni, nn, ht0_eq, _, _, _, _, _, _, _, _, _, _⟩
+        rcases t0 with ⟨t0c, t0u⟩; dsimp only at ht0_eq; subst ht0_eq
+        have htcs_wf : ∀ t ∈ (Val.con "TypeClaim" [name, encodeList us, ty, Val.int np, Val.int ni,
+          encodeList all, encodeList ctors, Val.int nn, isRec, isRefl] :: trest.map Prod.fst), WFTypeClaim t := by
+          intro t ht
+          rcases List.mem_cons.mp ht with rfl | hm'
+          · exact (htps_wf _ (List.mem_cons_self ..)).1
+          · rcases List.mem_map.mp hm' with ⟨pr, hpr, rfl⟩
+            exact (htps_wf pr (List.mem_cons_of_mem _ hpr)).1
+        have hccs_wf : ∀ c ∈ cps.map Prod.fst, WFCtorClaim c := by
+          intro c hc; rcases List.mem_map.mp hc with ⟨pr, hpr, rfl⟩; exact (hcps_wf pr hpr).1
+        have hrcs_wf : ∀ r ∈ rps.map Prod.fst, WFRecClaim r := by
+          intro r hr; rcases List.mem_map.mp hr with ⟨pr, hpr, rfl⟩; exact (hrps_wf pr hpr).1
+        rcases eval_matchE_inv hibody with ⟨vt, hvt, hmt⟩; cases eval_var_eq hvt rfl
+        have hbt := matchClause_con_hit (vargs := [_, encodeList (trest.map Prod.fst)]) rfl hmt
+        rcases eval_matchE_inv hbt with ⟨vt0, hvt0, hmt0⟩; cases eval_var_eq hvt0 rfl
+        have hbt0 := matchClause_con_hit (vargs := [name, encodeList us, ty, Val.int np, Val.int ni,
+          encodeList all, encodeList ctors, Val.int nn, isRec, isRefl]) rfl hmt0
+        rcases eval_letE_inv hbt0 with ⟨vtypes', hvtypes', hcheck⟩
+        rcases eval_global_inv hvtypes' with ⟨itvs, itd, hitvs, hitlook, _, hitbody⟩
+        rw [hp.l_rd_ind_types] at hitlook; injection hitlook with hitd'; subst hitd'
+        rcases evalList_2_inv hitvs with ⟨gtcs, gccs, rfl, hgtcs, hgccs⟩
+        cases eval_var_eq hgtcs rfl; cases eval_var_eq hgccs rfl
+        rcases eval_rd_ind_types_den hp (cps.map Prod.fst) hccs_wf _ vtypes' htcs_wf hitbody with ⟨types, rfl, htypes_rel⟩
+        rcases eval_rd_ind_types_inv hp (cps.map Prod.fst) hccs_wf _ (encodeList types) htcs_wf hitbody with ⟨types', ht_eq, htypes_wf⟩
+        have ht_eq' := encodeList_injective ht_eq; subst ht_eq'
+        rcases eval_con_inv hcheck with ⟨chvs, hchvs, hcheq⟩
+        rcases evalList_3_inv hchvs with ⟨c1, c2, c3, rfl, hc1, hc2, hc3⟩
+        cases eval_var_eq hc1 rfl
+        rcases eval_global_inv hc2 with ⟨dvs2, dd2, hdvs2, hdlook2, _, hdbody2⟩
+        rw [hp.l_rd_dedup] at hdlook2; injection hdlook2 with hdd2; subst hdd2
+        rcases evalList_1_inv hdvs2 with ⟨vin, rfl, hvin⟩
+        rcases eval_global_inv hvin with ⟨invs, ind_, hinvs, hinlook, _, hinbody⟩
+        rw [hp.l_rd_ind_names] at hinlook; injection hinlook with hind; subst hind
+        rcases evalList_4_inv hinvs with ⟨g1, g2, g3, g4, rfl, hg1, hg2, hg3, hg4⟩
+        cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg3 rfl; cases eval_var_eq hg4 rfl
+        have hvin_eq := eval_rd_ind_names_den hp types _ (cps.map Prod.fst) (rps.map Prod.fst) vin
+          htypes_wf htcs_wf hccs_wf hrcs_wf hinbody; subst hvin_eq
+        rcases eval_rd_dedup_den hp _ c2 hdbody2 with ⟨inames, rfl, hinames_ded⟩
+        rcases eval_con_inv hc3 with ⟨ivs2, hivs2, hieq2⟩
+        rcases evalList_4_inv hivs2 with ⟨iu, inp, ity, icl, rfl, hiu, hinp, hity, hicl⟩
+        cases eval_var_eq hiu rfl; cases eval_var_eq hinp rfl; cases eval_var_eq hity rfl
+        rcases eval_con_inv hicl with ⟨clvs, hclvs, hcleq⟩
+        rcases evalList_3_inv hclvs with ⟨cl1, cl2, cl3, rfl, hcl1, hcl2, hcl3⟩
+        cases eval_var_eq hcl1 rfl; cases eval_var_eq hcl2 rfl; cases eval_var_eq hcl3 rfl
+        injection hcleq with hicl_eq; subst hicl_eq
+        injection hieq2 with hc3_eq; subst hc3_eq
+        injection hcheq with hw
+        simp only [Bool.false_eq_true, ↓reduceIte, List.map_cons]
+        exact ⟨types, inames, htypes_rel, hinames_ded, hw⟩
+
+-- Declaration & record dispatch denotational refinement (M-4..M-7)
+
+private theorem eval_rd_plain_eq {p : Prog}
+    (k name us ty oval hint w : Val)
+    (h : Eval p [("kind", k), ("name", name), ("us", us), ("type", ty), ("value", oval), ("hint", hint)]
+      fn_rd_plain.body (Result.val w)) :
+    w = Val.con "Check" [name, encodeList [name], Val.con "Declaration" [k, name, us, ty, oval, hint]] := by
+  rcases eval_con_inv h with ⟨cvs, hcvs, hceq⟩
+  rcases evalList_3_inv hcvs with ⟨c1, c2, c3, rfl, hc1, hc2, hc3⟩
+  cases eval_var_eq hc1 rfl
+  rcases eval_con_inv hc2 with ⟨lvs, hlvs, hleq⟩
+  rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2⟩
+  cases eval_var_eq hl1 rfl
+  have hl2' := eval_nil_inv hl2; subst hl2'
+  injection hleq with hc2_eq; subst hc2_eq
+  rcases eval_con_inv hc3 with ⟨dvs, hdvs, hdeq⟩
+  rcases evalList_6_inv hdvs with ⟨d1, d2, d3, d4, d5, d6, rfl, hd1, hd2, hd3, hd4, hd5, hd6⟩
+  cases eval_var_eq hd1 rfl; cases eval_var_eq hd2 rfl; cases eval_var_eq hd3 rfl
+  cases eval_var_eq hd4 rfl; cases eval_var_eq hd5 rfl; cases eval_var_eq hd6 rfl
+  injection hdeq with hc3_eq; subst hc3_eq
+  injection hceq
+
+private theorem eval_rd_decl_den {p : Prog} (hp : ReadProg p)
+    {lineNo st kind v w : Val} {dst : DeclReadState}
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("st", st), ("kind", kind), ("v", v)] fn_rd_decl.body (Result.val w)) :
+    ∃ kstr : String, kind = encodeStr kstr ∧ DenotesDeclPayload dst.names dst.levels dst.exprs kstr v w := by
+  -- 1. axiom
+  rcases eval_matchE_inv h with ⟨_, hv1, hm1⟩
+  cases hm1 with
+  | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+    rw [vargs_nil_of_len0 htl] at hte; subst hte
+    have hk := eval_equal_var_str_true_inv "axiom" rfl hv1
+    rcases eval_letE_inv hb with ⟨vf, hvf, hl2⟩
+    rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "isUnsafe"]) rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+    rcases eval_letE_inv hl2 with ⟨vname, hvname, hl3⟩
+    rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvname with ⟨vn_j, hfn, hdn⟩
+    rcases eval_letE_inv hl3 with ⟨vus, hvus, hl4⟩
+    rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href hvus with ⟨vus_j, us, hfus, rfl, hdus⟩
+    rcases eval_letE_inv hl4 with ⟨vty, hvty, hif⟩
+    rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hvty with ⟨vty_j, hfty, hdty⟩
+    rcases eval_matchE_inv hif with ⟨vuns, hvuns, hmif⟩
+    rcases eval_field_bool_den hp "isUnsafe" rfl rfl hvuns with ⟨vuns_j, hfuns, hduns⟩
+    cases hmif with
+    | conHit _ _ _ _ _ _ ta2 _ hte2 htl2 hbt =>
+      rw [vargs_nil_of_len0 htl2] at hte2; subst hte2
+      rcases eval_con_inv hbt with ⟨pvs, hpvs, hpeq⟩
+      rcases evalList_2_inv hpvs with ⟨pn, pt, rfl, hpn, hpt⟩
+      rcases eval_con_inv hpn with ⟨lvs, hlvs, hleq⟩
+      rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2'⟩
+      cases eval_var_eq hl1 rfl
+      have hl2'' := eval_nil_inv hl2'; subst hl2''
+      injection hleq with hpn_eq; subst hpn_eq
+      rcases eval_con_inv hpt with ⟨tvs, htvs, hteq⟩; rw [evalList_nil_inv htvs] at hteq; injection hteq with hteq'; subst hteq'
+      injection hpeq with hw
+      exact ⟨"axiom", hk, Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vuns_j, vname, vty, Val.con "True" [], us,
+        hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfuns, hduns, Or.inl ⟨rfl, hw⟩⟩⟩
+    | conMiss _ _ _ _ _ _ _ _ hmif2 =>
+      cases hmif2 with
+      | conMiss _ _ _ _ _ _ _ _ hmif3 => exact absurd hmif3 matchClause_nil_false
+      | conHit _ _ _ _ _ _ fa2 _ hfe2 hfl2 hbf =>
+        rw [vargs_nil_of_len0 hfl2] at hfe2; subst hfe2
+        rcases eval_global_inv hbf with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+        rw [hp.l_rd_plain] at hplook; injection hplook with hpd; subst hpd
+        rcases evalList_6_inv hpvs with ⟨p1, p2, p3, p4, p5, p6, rfl, hp1, hp2, hp3, hp4, hp5, hp6⟩
+        rcases eval_con_inv hp1 with ⟨k1, hk1, hr1⟩; rw [evalList_nil_inv hk1] at hr1; injection hr1 with hk1'; subst hk1'
+        cases eval_var_eq hp2 rfl; cases eval_var_eq hp3 rfl; cases eval_var_eq hp4 rfl
+        rcases eval_con_inv hp5 with ⟨k5, hk5, hr5⟩; rw [evalList_nil_inv hk5] at hr5; injection hr5 with hk5'; subst hk5'
+        rcases eval_con_inv hp6 with ⟨k6, hk6, hr6⟩; rw [evalList_nil_inv hk6] at hr6; injection hr6 with hk6'; subst hk6'
+        have hw := eval_rd_plain_eq _ vname (encodeList us) vty _ _ w hpbody
+        exact ⟨"axiom", hk, Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vuns_j, vname, vty, Val.con "False" [], us,
+          hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfuns, hduns, Or.inr ⟨rfl, hw⟩⟩⟩
+  | conMiss _ _ _ _ _ _ _ _ hm1' =>
+    cases hm1' with
+    | conMiss _ _ _ _ _ _ _ _ hm1'' => exact absurd hm1'' matchClause_nil_false
+    | conHit _ _ _ _ _ _ _ _ _ _ hb1f =>
+      -- 2. def
+      rcases eval_matchE_inv hb1f with ⟨_, hv2, hm2⟩
+      cases hm2 with
+      | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+        rw [vargs_nil_of_len0 htl] at hte; subst hte
+        have hk := eval_equal_var_str_true_inv "def" rfl hv2
+        rcases eval_letE_inv hb with ⟨vf, hvf, hl2⟩
+        rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "value", "hints", "safety", "all"])
+          rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+        rcases eval_letE_inv hl2 with ⟨vname, hvname, hl3⟩
+        rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvname with ⟨vn_j, hfn, hdn⟩
+        rcases eval_letE_inv hl3 with ⟨vus, hvus, hl4⟩
+        rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href hvus with ⟨vus_j, us, hfus, rfl, hdus⟩
+        rcases eval_letE_inv hl4 with ⟨vty, hvty, hl5⟩
+        rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hvty with ⟨vty_j, hfty, hdty⟩
+        rcases eval_letE_inv hl5 with ⟨vval, hvval, hl6⟩
+        rcases eval_field_expr_ref_den hp "value" rfl rfl rfl hst href hvval with ⟨vval_j, hfval, hdval⟩
+        rcases eval_letE_inv hl6 with ⟨vhint, hvhint, hl7⟩
+        rcases eval_global_inv hvhint with ⟨h5vs, h5d, hh5vs, hh5l, _, hh5b⟩
+        rw [hp.l_rd_hints] at hh5l; injection hh5l with hh5d'; subst hh5d'
+        rcases evalList_2_inv hh5vs with ⟨gn5, gv5, rfl, hgn5, hgv5⟩; cases eval_var_eq hgn5 rfl
+        have hfhint := eval_rd_get_str_inv hp (k := "hints") rfl hgv5
+        have hdhint := eval_rd_hints_den hp hh5b
+        rcases eval_letE_inv hl7 with ⟨vsafe, hvsafe, hl8⟩
+        rcases eval_global_inv hvsafe with ⟨h6vs, h6d, hh6vs, hh6l, _, hh6b⟩
+        rw [hp.l_rd_safety] at hh6l; injection hh6l with hh6d'; subst hh6d'
+        rcases evalList_2_inv hh6vs with ⟨gn6, gv6, rfl, hgn6, hgv6⟩; cases eval_var_eq hgn6 rfl
+        have hfsafe := eval_rd_get_str_inv hp (k := "safety") rfl hgv6
+        have hdsafe := eval_rd_safety_den hp hh6b
+        rcases eval_letE_inv hl8 with ⟨vall, hvall, hif⟩
+        rcases eval_field_names_den hp "all" rfl rfl rfl hst href hvall with ⟨vall_j, all, hfall, rfl, hdall⟩
+        rcases eval_matchE_inv hif with ⟨vsf, hvsf, hmif⟩; cases eval_var_eq hvsf rfl
+        cases hmif with
+        | conHit _ _ _ _ _ _ ta2 _ hte2 htl2 hbt =>
+          rw [vargs_nil_of_len0 htl2] at hte2; subst hte2
+          rcases eval_global_inv hbt with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+          rw [hp.l_rd_plain] at hplook; injection hplook with hpd; subst hpd
+          rcases evalList_6_inv hpvs with ⟨p1, p2, p3, p4, p5, p6, rfl, hp1, hp2, hp3, hp4, hp5, hp6⟩
+          rcases eval_con_inv hp1 with ⟨k1, hk1, hr1⟩; rw [evalList_nil_inv hk1] at hr1; injection hr1 with hk1'; subst hk1'
+          cases eval_var_eq hp2 rfl; cases eval_var_eq hp3 rfl; cases eval_var_eq hp4 rfl
+          rcases eval_con_inv hp5 with ⟨s5, hs5, hr5⟩
+          rcases evalList_1_inv hs5 with ⟨sv, rfl, hsv⟩; cases eval_var_eq hsv rfl
+          injection hr5 with hp5_eq; subst hp5_eq
+          cases eval_var_eq hp6 rfl
+          have hw := eval_rd_plain_eq _ vname (encodeList us) vty _ vhint w hpbody
+          exact ⟨"def", hk, Or.inr (Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vval_j, gv5, gv6, vall_j,
+            vname, vty, vval, vhint, Val.con "True" [], us, all,
+            hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfval, hdval, hfhint, hdhint, hfsafe, hdsafe, hfall, hdall,
+            Or.inl ⟨rfl, hw⟩⟩)⟩
+        | conMiss _ _ _ _ _ _ _ _ hmif2 =>
+          cases hmif2 with
+          | conMiss _ _ _ _ _ _ _ _ hmif3 => exact absurd hmif3 matchClause_nil_false
+          | conHit _ _ _ _ _ _ fa2 _ hfe2 hfl2 hbf =>
+            rw [vargs_nil_of_len0 hfl2] at hfe2; subst hfe2
+            rcases eval_con_inv hbf with ⟨pvs, hpvs, hpeq⟩
+            rcases evalList_2_inv hpvs with ⟨pn, pt, rfl, hpn, hpt⟩
+            rcases eval_con_inv hpn with ⟨lvs, hlvs, hleq⟩
+            rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2'⟩
+            cases eval_var_eq hl1 rfl
+            have hl2'' := eval_nil_inv hl2'; subst hl2''
+            injection hleq with hpn_eq; subst hpn_eq
+            rcases eval_con_inv hpt with ⟨tvs, htvs, hteq⟩; rw [evalList_nil_inv htvs] at hteq; injection hteq with hteq'; subst hteq'
+            injection hpeq with hw
+            exact ⟨"def", hk, Or.inr (Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vval_j, gv5, gv6, vall_j,
+              vname, vty, vval, vhint, Val.con "False" [], us, all,
+              hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfval, hdval, hfhint, hdhint, hfsafe, hdsafe, hfall, hdall,
+              Or.inr ⟨rfl, hw⟩⟩)⟩
+      | conMiss _ _ _ _ _ _ _ _ hm2' =>
+        cases hm2' with
+        | conMiss _ _ _ _ _ _ _ _ hm2'' => exact absurd hm2'' matchClause_nil_false
+        | conHit _ _ _ _ _ _ _ _ _ _ hb2f =>
+          -- 3. thm
+          rcases eval_matchE_inv hb2f with ⟨_, hv3, hm3⟩
+          cases hm3 with
+          | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+            rw [vargs_nil_of_len0 htl] at hte; subst hte
+            have hk := eval_equal_var_str_true_inv "thm" rfl hv3
+            rcases eval_letE_inv hb with ⟨vf, hvf, hl2⟩
+            rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "value", "all"])
+              rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+            rcases eval_letE_inv hl2 with ⟨vname, hvname, hl3⟩
+            rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvname with ⟨vn_j, hfn, hdn⟩
+            rcases eval_letE_inv hl3 with ⟨vus, hvus, hl4⟩
+            rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href hvus with ⟨vus_j, us, hfus, rfl, hdus⟩
+            rcases eval_letE_inv hl4 with ⟨vty, hvty, hl5⟩
+            rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hvty with ⟨vty_j, hfty, hdty⟩
+            rcases eval_letE_inv hl5 with ⟨vval, hvval, hl6⟩
+            rcases eval_field_expr_ref_den hp "value" rfl rfl rfl hst href hvval with ⟨vval_j, hfval, hdval⟩
+            rcases eval_letE_inv hl6 with ⟨vall, hvall, hpl⟩
+            rcases eval_field_names_den hp "all" rfl rfl rfl hst href hvall with ⟨vall_j, all, hfall, rfl, hdall⟩
+            rcases eval_global_inv hpl with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+            rw [hp.l_rd_plain] at hplook; injection hplook with hpd; subst hpd
+            rcases evalList_6_inv hpvs with ⟨p1, p2, p3, p4, p5, p6, rfl, hp1, hp2, hp3, hp4, hp5, hp6⟩
+            rcases eval_con_inv hp1 with ⟨k1, hk1, hr1⟩; rw [evalList_nil_inv hk1] at hr1; injection hr1 with hk1'; subst hk1'
+            cases eval_var_eq hp2 rfl; cases eval_var_eq hp3 rfl; cases eval_var_eq hp4 rfl
+            rcases eval_con_inv hp5 with ⟨s5, hs5, hr5⟩
+            rcases evalList_1_inv hs5 with ⟨sv, rfl, hsv⟩; cases eval_var_eq hsv rfl
+            injection hr5 with hp5_eq; subst hp5_eq
+            rcases eval_con_inv hp6 with ⟨k6, hk6, hr6⟩; rw [evalList_nil_inv hk6] at hr6; injection hr6 with hk6'; subst hk6'
+            have hw := eval_rd_plain_eq _ vname (encodeList us) vty _ _ w hpbody
+            exact ⟨"thm", hk, Or.inr (Or.inr (Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vval_j, vall_j,
+              vname, vty, vval, us, all,
+              hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfval, hdval, hfall, hdall, hw⟩))⟩
+          | conMiss _ _ _ _ _ _ _ _ hm3' =>
+            cases hm3' with
+            | conMiss _ _ _ _ _ _ _ _ hm3'' => exact absurd hm3'' matchClause_nil_false
+            | conHit _ _ _ _ _ _ _ _ _ _ hb3f =>
+              -- 4. opaque
+              rcases eval_matchE_inv hb3f with ⟨_, hv4, hm4⟩
+              cases hm4 with
+              | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                rw [vargs_nil_of_len0 htl] at hte; subst hte
+                have hk := eval_equal_var_str_true_inv "opaque" rfl hv4
+                rcases eval_letE_inv hb with ⟨vf, hvf, hl2⟩
+                rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "value", "isUnsafe", "all"])
+                  rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+                rcases eval_letE_inv hl2 with ⟨vname, hvname, hl3⟩
+                rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvname with ⟨vn_j, hfn, hdn⟩
+                rcases eval_letE_inv hl3 with ⟨vus, hvus, hl4⟩
+                rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href hvus with ⟨vus_j, us, hfus, rfl, hdus⟩
+                rcases eval_letE_inv hl4 with ⟨vty, hvty, hl5⟩
+                rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hvty with ⟨vty_j, hfty, hdty⟩
+                rcases eval_letE_inv hl5 with ⟨vval, hvval, hl6⟩
+                rcases eval_field_expr_ref_den hp "value" rfl rfl rfl hst href hvval with ⟨vval_j, hfval, hdval⟩
+                rcases eval_letE_inv hl6 with ⟨vuns, hvuns, hl7⟩
+                rcases eval_field_bool_den hp "isUnsafe" rfl rfl hvuns with ⟨vuns_j, hfuns, hduns⟩
+                rcases eval_letE_inv hl7 with ⟨vall, hvall, hif⟩
+                rcases eval_field_names_den hp "all" rfl rfl rfl hst href hvall with ⟨vall_j, all, hfall, rfl, hdall⟩
+                rcases eval_matchE_inv hif with ⟨vu, hvu, hmif⟩; cases eval_var_eq hvu rfl
+                cases hmif with
+                | conHit _ _ _ _ _ _ ta2 _ hte2 htl2 hbt =>
+                  rw [vargs_nil_of_len0 htl2] at hte2; subst hte2
+                  rcases eval_con_inv hbt with ⟨pvs, hpvs, hpeq⟩
+                  rcases evalList_2_inv hpvs with ⟨pn, pt, rfl, hpn, hpt⟩
+                  rcases eval_con_inv hpn with ⟨lvs, hlvs, hleq⟩
+                  rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2'⟩
+                  cases eval_var_eq hl1 rfl
+                  have hl2'' := eval_nil_inv hl2'; subst hl2''
+                  injection hleq with hpn_eq; subst hpn_eq
+                  rcases eval_con_inv hpt with ⟨tvs, htvs, hteq⟩; rw [evalList_nil_inv htvs] at hteq; injection hteq with hteq'; subst hteq'
+                  injection hpeq with hw
+                  exact ⟨"opaque", hk, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vval_j, vuns_j, vall_j,
+                    vname, vty, vval, Val.con "True" [], us, all,
+                    hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfval, hdval, hfuns, hduns, hfall, hdall,
+                    Or.inl ⟨rfl, hw⟩⟩)))⟩
+                | conMiss _ _ _ _ _ _ _ _ hmif2 =>
+                  cases hmif2 with
+                  | conMiss _ _ _ _ _ _ _ _ hmif3 => exact absurd hmif3 matchClause_nil_false
+                  | conHit _ _ _ _ _ _ fa2 _ hfe2 hfl2 hbf =>
+                    rw [vargs_nil_of_len0 hfl2] at hfe2; subst hfe2
+                    rcases eval_global_inv hbf with ⟨pvs, pd, hpvs, hplook, _, hpbody⟩
+                    rw [hp.l_rd_plain] at hplook; injection hplook with hpd; subst hpd
+                    rcases evalList_6_inv hpvs with ⟨p1, p2, p3, p4, p5, p6, rfl, hp1, hp2, hp3, hp4, hp5, hp6⟩
+                    rcases eval_con_inv hp1 with ⟨k1, hk1, hr1⟩; rw [evalList_nil_inv hk1] at hr1; injection hr1 with hk1'; subst hk1'
+                    cases eval_var_eq hp2 rfl; cases eval_var_eq hp3 rfl; cases eval_var_eq hp4 rfl
+                    rcases eval_con_inv hp5 with ⟨s5, hs5, hr5⟩
+                    rcases evalList_1_inv hs5 with ⟨sv, rfl, hsv⟩; cases eval_var_eq hsv rfl
+                    injection hr5 with hp5_eq; subst hp5_eq
+                    rcases eval_con_inv hp6 with ⟨k6, hk6, hr6⟩; rw [evalList_nil_inv hk6] at hr6; injection hr6 with hk6'; subst hk6'
+                    have hw := eval_rd_plain_eq _ vname (encodeList us) vty _ _ w hpbody
+                    exact ⟨"opaque", hk, Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, vval_j, vuns_j, vall_j,
+                      vname, vty, vval, Val.con "False" [], us, all,
+                      hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfval, hdval, hfuns, hduns, hfall, hdall,
+                      Or.inr ⟨rfl, hw⟩⟩)))⟩
+              | conMiss _ _ _ _ _ _ _ _ hm4' =>
+                cases hm4' with
+                | conMiss _ _ _ _ _ _ _ _ hm4'' => exact absurd hm4'' matchClause_nil_false
+                | conHit _ _ _ _ _ _ _ _ _ _ hb4f =>
+                  -- 5. quot
+                  rcases eval_matchE_inv hb4f with ⟨_, hv5, hm5⟩
+                  cases hm5 with
+                  | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                    rw [vargs_nil_of_len0 htl] at hte; subst hte
+                    have hk := eval_equal_var_str_true_inv "quot" rfl hv5
+                    rcases eval_letE_inv hb with ⟨vf, hvf, hl2⟩
+                    rcases eval_rd_object_str_inv hp (keys := ["name", "levelParams", "type", "kind"])
+                      rfl rfl hvf with ⟨kvs, rfl, hobj⟩
+                    rcases eval_letE_inv hl2 with ⟨vname, hvname, hl3⟩
+                    rcases eval_field_name_ref_den hp "name" rfl rfl rfl hst href hvname with ⟨vn_j, hfn, hdn⟩
+                    rcases eval_letE_inv hl3 with ⟨vus, hvus, hl4⟩
+                    rcases eval_field_names_den hp "levelParams" rfl rfl rfl hst href hvus with ⟨vus_j, us, hfus, rfl, hdus⟩
+                    rcases eval_letE_inv hl4 with ⟨vty, hvty, hl5⟩
+                    rcases eval_field_expr_ref_den hp "type" rfl rfl rfl hst href hvty with ⟨vty_j, hfty, hdty⟩
+                    rcases eval_letE_inv hl5 with ⟨vq, hvq, hchk⟩
+                    rcases eval_global_inv hvq with ⟨qvs, qd, hqvs, hqlook, _, hqbody⟩
+                    rw [hp.l_rd_quot_kind] at hqlook; injection hqlook with hqd; subst hqd
+                    rcases evalList_2_inv hqvs with ⟨gnq, gvq, rfl, hgnq, hgvq⟩; cases eval_var_eq hgnq rfl
+                    have hfq := eval_rd_get_str_inv hp (k := "kind") rfl hgvq
+                    have hdq := eval_rd_quot_kind_den hp hqbody
+                    rcases eval_con_inv hchk with ⟨cvs, hcvs, hceq⟩
+                    rcases evalList_3_inv hcvs with ⟨c1, c2, c3, rfl, hc1, hc2, hc3⟩
+                    cases eval_var_eq hc1 rfl
+                    rcases eval_con_inv hc2 with ⟨lvs, hlvs, hleq⟩
+                    rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2'⟩
+                    cases eval_var_eq hl1 rfl
+                    have hl2'' := eval_nil_inv hl2'; subst hl2''
+                    injection hleq with hc2_eq; subst hc2_eq
+                    rcases eval_con_inv hc3 with ⟨qvs2, hqvs2, hqeq⟩
+                    rcases evalList_4_inv hqvs2 with ⟨q1, q2, q3, q4, rfl, hq1, hq2, hq3, hq4⟩
+                    cases eval_var_eq hq1 rfl; cases eval_var_eq hq2 rfl
+                    cases eval_var_eq hq3 rfl; cases eval_var_eq hq4 rfl
+                    injection hqeq with hc3_eq; subst hc3_eq
+                    injection hceq with hw
+                    exact ⟨"quot", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, kvs, vn_j, vus_j, vty_j, gvq,
+                      vname, vty, vq, us, hobj, hfn, hdn, hfus, hdus, hfty, hdty, hfq, hdq, hw⟩))))⟩
+                  | conMiss _ _ _ _ _ _ _ _ hm5' =>
+                    cases hm5' with
+                    | conMiss _ _ _ _ _ _ _ _ hm5'' => exact absurd hm5'' matchClause_nil_false
+                    | conHit _ _ _ _ _ _ _ _ _ _ hb5f =>
+                      -- 6. inductive
+                      rcases eval_matchE_inv hb5f with ⟨_, hv6, hm6⟩
+                      cases hm6 with
+                      | conHit _ _ _ _ _ _ ta _ hte htl hb =>
+                        rw [vargs_nil_of_len0 htl] at hte; subst hte
+                        have hk := eval_equal_var_str_true_inv "inductive" rfl hv6
+                        rcases eval_global_inv hb with ⟨ivs, id, hivs, hilook, _, hibody⟩
+                        rw [hp.l_rd_inductive] at hilook; injection hilook with hid; subst hid
+                        rcases evalList_3_inv hivs with ⟨gn, gst, gv, rfl, hgn, hgst, hgv⟩
+                        cases eval_var_eq hgn rfl; cases eval_var_eq hgst rfl; cases eval_var_eq hgv rfl
+                        exact ⟨"inductive", hk, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨rfl,
+                          eval_rd_inductive_den hp hst href hibody⟩))))⟩
+                      | conMiss _ _ _ _ _ _ _ _ hm6' =>
+                        cases hm6' with
+                        | conMiss _ _ _ _ _ _ _ _ hm6'' => exact absurd hm6'' matchClause_nil_false
+                        | conHit _ _ _ _ _ _ _ _ _ _ hb6f =>
+                          exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hb6f)
+
+private theorem eval_rd_other_field_inv {p : Prog} (hp : ReadProg p) :
+    ∀ (kvs : List (Val × Val)) (key w : Val),
+    Eval p [("fields", encodeFields kvs), ("key", key)] fn_rd_other_field.body (Result.val w) →
+    ∃ k v, w = Val.con "JField" [k, v] ∧ (k, v) ∈ kvs ∧ k ≠ key
+  | [], _, _, h => by
+    rcases eval_matchE_inv h with ⟨vf, hvf, hm⟩; cases eval_var_eq hvf rfl
+    exact absurd (matchClause_con_miss (by decide) hm) matchClause_nil_false
+  | (k, v) :: rest, key, w, h => by
+    rcases eval_matchE_inv h with ⟨vf, hvf, hm⟩; cases eval_var_eq hvf rfl
+    have hb := matchClause_con_hit (vargs := [Val.con "JField" [k, v], encodeFields rest]) rfl hm
+    rcases eval_matchE_inv hb with ⟨vf1, hvf1, hmf⟩; cases eval_var_eq hvf1 rfl
+    have hbf := matchClause_con_hit (vargs := [k, v]) rfl hmf
+    rcases eval_matchE_inv hbf with ⟨veq, hveq, hmeq⟩
+    rcases eval_equal_inv hveq with ⟨v1, v2, b, h1, h2, rfl, _, hf⟩
+    cases eval_var_eq h1 rfl; cases eval_var_eq h2 rfl
+    cases b with
+    | true =>
+      have hbt := matchClause_con_hit rfl hmeq
+      rcases eval_global_inv hbt with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_other_field] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_2_inv hgvs with ⟨gr, gk, rfl, hgr, hgk⟩
+      cases eval_var_eq hgr rfl; cases eval_var_eq hgk rfl
+      rcases eval_rd_other_field_inv hp rest key w hgbody with ⟨k', v', hw, hmem, hne⟩
+      exact ⟨k', v', hw, List.mem_cons_of_mem _ hmem, hne⟩
+    | false =>
+      have hbf2 := matchClause_con_hit rfl (matchClause_con_miss (by decide) hmeq)
+      cases eval_var_eq hbf2 rfl
+      exact ⟨k, v, rfl, List.mem_cons_self .., hf rfl⟩
+
+private theorem eval_rd_index_record_den {p : Prog} (hp : ReadProg p)
+    {lineNo key st st' : Val} {kvs : List (Val × Val)} {dst : DeclReadState}
+    (hkey : key = encodeStr "in" ∨ key = encodeStr "il" ∨ key = encodeStr "ie")
+    (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("fields", encodeFields kvs), ("key", key), ("st", st)]
+      fn_rd_index_record.body (Result.val st')) :
+    ∃ dst', DenotesLine dst dst' (Val.con "JObj" [encodeFields kvs]) ∧ StateRefines hp st' dst' := by
+  rcases eval_matchE_inv h with ⟨vcond, hvcond, hm⟩
+  cases hm with
+  | conMiss _ _ _ _ _ _ _ _ hm' =>
+    cases hm' with
+    | conHit _ _ _ _ _ _ _ _ _ _ hbf => exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hbf)
+    | conMiss _ _ _ _ _ _ _ _ hm'' => exact absurd hm'' matchClause_nil_false
+  | conHit _ _ _ _ _ _ ta _ hte htl hbt =>
+    rw [vargs_nil_of_len0 htl] at hte; subst hte
+    -- kvs.length = 2
+    rcases eval_int_eq_true_inv hvcond with ⟨lf, l2, hlf, hl2, hleq⟩
+    cases eval_int_eq hl2
+    rcases eval_global_inv hlf with ⟨lvs, ld, hlvs, hllook, _, hlbody⟩
+    rw [hp.l_length] at hllook; injection hllook with hld; subst hld
+    rcases evalList_1_inv hlvs with ⟨gf, rfl, hgf⟩; cases eval_var_eq hgf rfl
+    rcases eval_length_inv hp.l_length _ _ hlbody with ⟨fxs, hfxs_eq, hlf_eq⟩
+    have hfxs_eq' := encodeList_injective hfxs_eq; subst hfxs_eq'
+    injection hlf_eq with hlf_eq'
+    have hlen2 : kvs.length = 2 := by rw [List.length_map] at hlf_eq'; omega
+    -- index = rd-get fields key
+    rcases eval_letE_inv hbt with ⟨vidx, hvidx, hl2'⟩
+    have hidx_mem : (key, vidx) ∈ kvs := by
+      rcases eval_global_inv hvidx with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
+      rw [hp.l_rd_get] at hglook; injection hglook with hgd; subst hgd
+      rcases evalList_2_inv hgvs with ⟨gf', gk', rfl, hgf', hgk'⟩
+      cases eval_var_eq hgf' rfl; cases eval_var_eq hgk' rfl
+      rcases eval_matchE_inv hgbody with ⟨vr, hvr, hmr⟩
+      rcases eval_global_inv hvr with ⟨fvs, fd, hfvs, hflook, _, hfbody⟩
+      rw [hp.l_rd_field] at hflook; injection hflook with hfd; subst hfd
+      rcases evalList_2_inv hfvs with ⟨f1, f2, rfl, hf1, hf2⟩
+      cases eval_var_eq hf1 rfl; cases eval_var_eq hf2 rfl
+      rcases eval_rd_field_inv hp.l_rd_field kvs key vr hfbody with ⟨rfl, _⟩ | ⟨vv, hmem, rfl⟩
+      · exact absurd (matchClause_con_miss (by decide) hmr) matchClause_nil_false
+      · have hbs := matchClause_con_hit (vargs := [vv]) rfl hmr; cases eval_var_eq hbs rfl; exact hmem
+    -- other = rd-other-field fields key
+    rcases eval_letE_inv hl2' with ⟨vother, hvother, hmo⟩
+    rcases eval_global_inv hvother with ⟨ovs, od, hovs, holook, _, hobody⟩
+    rw [hp.l_rd_other_field] at holook; injection holook with hod; subst hod
+    rcases evalList_2_inv hovs with ⟨of1, ok1, rfl, hof1, hok1⟩
+    cases eval_var_eq hof1 rfl; cases eval_var_eq hok1 rfl
+    rcases eval_rd_other_field_inv hp kvs key vother hobody with ⟨vkind, vpay, rfl, hoth_mem, _⟩
+    rcases eval_matchE_inv hmo with ⟨vo, hvo, hmoth⟩; cases eval_var_eq hvo rfl
+    have hbf := matchClause_con_hit (vargs := [vkind, vpay]) rfl hmoth
+    rcases eval_matchE_inv hbf with ⟨vc1, hvc1, hm1⟩
+    cases hm1 with
+    | conHit _ _ _ _ _ _ ta1 _ hte1 htl1 hbn =>
+      rw [vargs_nil_of_len0 htl1] at hte1; subst hte1
+      have hkey_in := eval_equal_var_str_true_inv "in" rfl hvc1; subst hkey_in
+      rcases eval_global_inv hbn with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+      rw [hp.l_rd_name_record] at hnlook; injection hnlook with hnd; subst hnd
+      rcases evalList_5_inv hnvs with ⟨g1, g2, g3, g4, g5, rfl, hg1, hg2, hg3, hg4, hg5⟩
+      cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg3 rfl
+      cases eval_var_eq hg4 rfl; cases eval_var_eq hg5 rfl
+      rcases eval_rd_name_record_den hp hst href hnbody with ⟨i, x, rfl, hfresh, hden, href'⟩
+      refine ⟨{ dst with names := tableUpdate dst.names i x }, DenotesLine.nameRec dst _ i x hfresh ?_, href'⟩
+      rcases hden with ⟨rfl, kvs', vpre, vstr, pre, s, hobj', hfpre, hdpre, hfstr, hdstr, hx⟩ |
+                       ⟨rfl, kvs', vpre, vi, pre, num, hobj', hfpre, hdpre, hfi, hdi, hx⟩
+      · exact Or.inl ⟨vpay, kvs', vpre, vstr, pre, s, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩,
+          hobj', hfpre, hdpre, hfstr, hdstr, hx⟩
+      · exact Or.inr ⟨vpay, kvs', vpre, vi, pre, num, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩,
+          hobj', hfpre, hdpre, hfi, hdi, hx⟩
+    | conMiss _ _ _ _ _ _ _ _ hm1' =>
+      cases hm1' with
+      | conMiss _ _ _ _ _ _ _ _ hm1'' => exact absurd hm1'' matchClause_nil_false
+      | conHit _ _ _ _ _ _ fa1 _ hfe1 hfl1 hb1f =>
+        rw [vargs_nil_of_len0 hfl1] at hfe1; subst hfe1
+        rcases eval_equal_inv hvc1 with ⟨e1, e2, b1, he1, he2, hbw1, _, hne_in⟩
+        cases eval_var_eq he1 rfl; have he2' := eval_exprStr "in" e2 he2; subst he2'
+        have hnot_in : key ≠ encodeStr "in" := by
+          cases b1 with | true => simp [boolVal] at hbw1 | false => exact hne_in rfl
+        rcases eval_matchE_inv hb1f with ⟨vc2, hvc2, hm2⟩
+        cases hm2 with
+        | conHit _ _ _ _ _ _ ta2 _ hte2 htl2 hbl =>
+          rw [vargs_nil_of_len0 htl2] at hte2; subst hte2
+          have hkey_il := eval_equal_var_str_true_inv "il" rfl hvc2; subst hkey_il
+          rcases eval_global_inv hbl with ⟨lvs, ld, hlvs, hllook, _, hlbody⟩
+          rw [hp.l_rd_level_record] at hllook; injection hllook with hld; subst hld
+          rcases evalList_5_inv hlvs with ⟨g1, g2, g3, g4, g5, rfl, hg1, hg2, hg3, hg4, hg5⟩
+          cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg3 rfl
+          cases eval_var_eq hg4 rfl; cases eval_var_eq hg5 rfl
+          rcases eval_rd_level_record_den hp hst href hlbody with ⟨i, x, rfl, hfresh, hden, href'⟩
+          refine ⟨{ dst with levels := tableUpdate dst.levels i x }, DenotesLine.levelRec dst _ i x hfresh ?_, href'⟩
+          rcases hden with ⟨rfl, a, hda, hx⟩ | ⟨rfl, va, vb, a, b, harr, hda, hdb, hx⟩ |
+                           ⟨rfl, va, vb, a, b, harr, hda, hdb, hx⟩ | ⟨rfl, n, hdn, hx⟩
+          · exact Or.inl ⟨vpay, a, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩, hda, hx⟩
+          · exact Or.inr (Or.inl ⟨vpay, va, vb, a, b, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩, harr, hda, hdb, hx⟩)
+          · exact Or.inr (Or.inr (Or.inl ⟨vpay, va, vb, a, b, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩, harr, hda, hdb, hx⟩))
+          · exact Or.inr (Or.inr (Or.inr ⟨vpay, n, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩, hdn, hx⟩))
+        | conMiss _ _ _ _ _ _ _ _ hm2' =>
+          cases hm2' with
+          | conMiss _ _ _ _ _ _ _ _ hm2'' => exact absurd hm2'' matchClause_nil_false
+          | conHit _ _ _ _ _ _ fa2 _ hfe2 hfl2 hbe =>
+            rw [vargs_nil_of_len0 hfl2] at hfe2; subst hfe2
+            rcases eval_equal_inv hvc2 with ⟨e1, e2, b2, he1, he2, hbw2, _, hne_il⟩
+            cases eval_var_eq he1 rfl; have he2' := eval_exprStr "il" e2 he2; subst he2'
+            have hnot_il : key ≠ encodeStr "il" := by
+              cases b2 with | true => simp [boolVal] at hbw2 | false => exact hne_il rfl
+            have hkey_ie : key = encodeStr "ie" := by
+              rcases hkey with h | h | h
+              · exact absurd h hnot_in
+              · exact absurd h hnot_il
+              · exact h
+            subst hkey_ie
+            rcases eval_global_inv hbe with ⟨evs, ed, hevs, helook, _, hebody⟩
+            rw [hp.l_rd_expr_record] at helook; injection helook with hed; subst hed
+            rcases evalList_5_inv hevs with ⟨g1, g2, g3, g4, g5, rfl, hg1, hg2, hg3, hg4, hg5⟩
+            cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg3 rfl
+            cases eval_var_eq hg4 rfl; cases eval_var_eq hg5 rfl
+            rcases eval_rd_expr_record_den hp hst href hebody with ⟨i, kstr, x, rfl, rfl, hfresh, hden, href'⟩
+            exact ⟨{ dst with exprs := tableUpdate dst.exprs i x },
+              DenotesLine.exprRec dst _ i x hfresh ⟨kstr, vpay, ⟨kvs, rfl, hlen2, hidx_mem, hoth_mem⟩, hden⟩, href'⟩
+
+private theorem eval_rd_add_item_den {p : Prog} (hp : ReadProg p)
+    {st item st' : Val} {dst : DeclReadState}
+    (href : StateRefines hp st dst)
+    (h : Eval p [("st", st), ("item", item)] fn_rd_add_item.body (Result.val st')) :
+    StateRefines hp st' { dst with items := dst.items ++ [item] } := by
+  rcases href with ⟨ns, ls, es, items, rfl, hns, hls, hes, hit⟩
+  rcases eval_matchE_inv h with ⟨vst, hvst, hm⟩; cases eval_var_eq hvst rfl
+  have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hm
+  rcases eval_con_inv hb with ⟨svs, hsvs, hseq⟩
+  rcases evalList_4_inv hsvs with ⟨s1, s2, s3, s4, rfl, hs1, hs2, hs3, hs4⟩
+  cases eval_var_eq hs1 rfl; cases eval_var_eq hs2 rfl; cases eval_var_eq hs3 rfl
+  rcases eval_con_inv hs4 with ⟨cvs, hcvs, hceq⟩
+  rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+  cases eval_var_eq hc1 rfl; cases eval_var_eq hc2 rfl
+  injection hceq with hs4_eq; subst hs4_eq; injection hseq with hst'_eq
+  exact ⟨ns, ls, es, item :: items, hst'_eq, hns, hls, hes, by simp [List.reverse_cons, hit]⟩
+
+private theorem eval_rd_record_den {p : Prog} (hp : ReadProg p)
+    {lineNo v st st' : Val} {dst : DeclReadState}
+    (hjk : JsonKeysOk v) (hst : StateOk hp st) (href : StateRefines hp st dst)
+    (h : Eval p [("n", lineNo), ("v", v), ("st", st)] fn_rd_record.body (Result.val st')) :
+    ∃ dst', DenotesLine dst dst' v ∧ StateRefines hp st' dst' := by
+  rcases eval_matchE_inv h with ⟨vv, hvv, hm⟩; cases eval_var_eq hvv rfl
+  cases hm with
+  | conMiss _ _ _ _ _ _ _ _ hm_def =>
+    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hm_def))
+  | conHit _ _ _ _ _ _ oargs _ hoeq holen hbo =>
+    rcases vargs_1_of_len1 holen with ⟨vf, rfl⟩; subst hoeq
+    have hkvs_ex : ∃ kvs : List (Val × Val), vf = encodeFields kvs := by
+      generalize hveq : Val.con "JObj" [vf] = vj at hjk
+      cases hjk with
+      | obj kvs _ _ => injection hveq with _ ha; injection ha with hvf; exact ⟨kvs, hvf⟩
+      | arr _ _ => injection hveq with htag; exact absurd htag (by decide)
+      | other _ hnotobj _ => exact absurd hveq.symm (hnotobj vf)
+    rcases hkvs_ex with ⟨kvs, rfl⟩
+    rcases eval_matchE_inv hbo with ⟨_, _, hm1⟩
+    cases hm1 with
+    | conHit _ _ _ _ _ _ _ _ _ _ hbie =>
+      rcases eval_global_inv hbie with ⟨ivs, id, hivs, hilook, _, hibody⟩
+      rw [hp.l_rd_index_record] at hilook; injection hilook with hid; subst hid
+      rcases evalList_4_inv hivs with ⟨g1, g2, g3, g4, rfl, hg1, hg2, hg3, hg4⟩
+      cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg4 rfl
+      have hg3' := eval_exprStr "ie" g3 hg3; subst hg3'
+      exact eval_rd_index_record_den hp (Or.inr (Or.inr rfl)) hst href hibody
+    | conMiss _ _ _ _ _ _ _ _ hm1' =>
+      cases hm1' with
+      | conMiss _ _ _ _ _ _ _ _ hm1'' => exact absurd hm1'' matchClause_nil_false
+      | conHit _ _ _ _ _ _ _ _ _ _ hb1f =>
+        rcases eval_matchE_inv hb1f with ⟨_, _, hm2⟩
+        cases hm2 with
+        | conHit _ _ _ _ _ _ _ _ _ _ hbin =>
+          rcases eval_global_inv hbin with ⟨ivs, id, hivs, hilook, _, hibody⟩
+          rw [hp.l_rd_index_record] at hilook; injection hilook with hid; subst hid
+          rcases evalList_4_inv hivs with ⟨g1, g2, g3, g4, rfl, hg1, hg2, hg3, hg4⟩
+          cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg4 rfl
+          have hg3' := eval_exprStr "in" g3 hg3; subst hg3'
+          exact eval_rd_index_record_den hp (Or.inl rfl) hst href hibody
+        | conMiss _ _ _ _ _ _ _ _ hm2' =>
+          cases hm2' with
+          | conMiss _ _ _ _ _ _ _ _ hm2'' => exact absurd hm2'' matchClause_nil_false
+          | conHit _ _ _ _ _ _ _ _ _ _ hb2f =>
+            rcases eval_matchE_inv hb2f with ⟨_, _, hm3⟩
+            cases hm3 with
+            | conHit _ _ _ _ _ _ _ _ _ _ hbil =>
+              rcases eval_global_inv hbil with ⟨ivs, id, hivs, hilook, _, hibody⟩
+              rw [hp.l_rd_index_record] at hilook; injection hilook with hid; subst hid
+              rcases evalList_4_inv hivs with ⟨g1, g2, g3, g4, rfl, hg1, hg2, hg3, hg4⟩
+              cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl; cases eval_var_eq hg4 rfl
+              have hg3' := eval_exprStr "il" g3 hg3; subst hg3'
+              exact eval_rd_index_record_den hp (Or.inr (Or.inl rfl)) hst href hibody
+            | conMiss _ _ _ _ _ _ _ _ hm3' =>
+              cases hm3' with
+              | conMiss _ _ _ _ _ _ _ _ hm3'' => exact absurd hm3'' matchClause_nil_false
+              | conHit _ _ _ _ _ _ _ _ _ _ hb3f =>
+                rcases eval_matchE_inv hb3f with ⟨vf', hvf', hmf⟩; cases eval_var_eq hvf' rfl
+                cases hmf with
+                | conMiss _ _ _ _ _ _ _ _ hmf2 =>
+                  cases hmf2 with
+                  | conHit _ _ _ _ _ _ _ _ _ _ hbnil => exact False.elim (eval_rd_bad_val_false hp.l_rd_bad hbnil)
+                  | conMiss _ _ _ _ _ _ _ _ hmf3 => exact absurd hmf3 matchClause_nil_false
+                | conHit _ _ _ _ _ _ cargs _ hceq hclen hbc =>
+                  rcases vargs_2_of_len2 hclen with ⟨vf1, vrest, rfl⟩
+                  rcases eval_matchE_inv hbc with ⟨vr, hvr, hmr⟩; cases eval_var_eq hvr rfl
+                  cases hmr with
+                  | conMiss _ _ _ _ _ _ _ _ hmr_def =>
+                    exact False.elim (eval_rd_bad_val_false hp.l_rd_bad (matchClause_default_inv hmr_def))
+                  | conHit _ _ _ _ _ _ nargs _ hneq hnlen hbn =>
+                    rw [vargs_nil_of_len0 hnlen] at hneq; subst hneq
+                    rcases eval_matchE_inv hbn with ⟨vf1', hvf1', hmf1⟩; cases eval_var_eq hvf1' rfl
+                    cases hmf1 with
+                    | conMiss _ _ _ _ _ _ _ _ hmf1' => exact absurd hmf1' matchClause_nil_false
+                    | conHit _ _ _ _ _ _ fargs _ hfeq hflen hbf1 =>
+                      rcases vargs_2_of_len2 hflen with ⟨vkind, vpay, rfl⟩; subst hfeq
+                      rcases eval_global_inv hbf1 with ⟨avs, ad, havs, halook, _, habody⟩
+                      rw [hp.l_rd_add_item] at halook; injection halook with had; subst had
+                      rcases evalList_2_inv havs with ⟨ast, ait, rfl, hast, hait⟩
+                      cases eval_var_eq hast rfl
+                      rcases eval_global_inv hait with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
+                      rw [hp.l_rd_decl] at hdlook; injection hdlook with hdd; subst hdd
+                      rcases evalList_4_inv hdvs with ⟨g1, g2, g3, g4, rfl, hg1, hg2, hg3, hg4⟩
+                      cases eval_var_eq hg1 rfl; cases eval_var_eq hg2 rfl
+                      cases eval_var_eq hg3 rfl; cases eval_var_eq hg4 rfl
+                      rcases eval_rd_decl_den hp hst href hdbody with ⟨kstr, rfl, hden⟩
+                      have href' := eval_rd_add_item_den hp href habody
+                      rw [hceq]
+                      exact ⟨{ dst with items := dst.items ++ [ait] },
+                        DenotesLine.declRec dst _ ait ⟨kstr, vpay, rfl, hden⟩, href'⟩
+
 /-! ### 11. Top-level `read-header`, `read-lines`, `read-items`, `read-export` -/
 
 private theorem eval_read_header_inv {p : Prog} (hp : ReadProg p)
     (v st0 : Val)
     (h : Eval p [("v", v)] fn_read_header.body (Result.val st0)) :
-    v ≠ Val.con "JBad" [] ∧ JsonKeysOk v ∧ ValidHeader p v ∧ StateOk hp st0 := by
+    v ≠ Val.con "JBad" [] ∧ JsonKeysOk v ∧ ValidHeader p v ∧ DenotesHeader v ∧
+      StateOk hp st0 ∧ StateRefines hp st0 initDeclState := by
   rcases eval_letE_inv h with ⟨vok, hvok, hbody⟩
   rcases eval_global_inv hvok with ⟨hvs, hd, hhvs, hhlook, _, hhbody⟩
   rw [hp.l_rd_header] at hhlook; injection hhlook with hhd; subst hhd
@@ -5293,6 +8778,7 @@ private theorem eval_read_header_inv {p : Prog} (hp : ReadProg p)
     hp.l_json_items_ok_p hp.l_field_keys hp.l_distinct_p hp.l_member_p hp.l_not j1 v vj hjbody with
     ⟨rfl, hnotbad, hjk⟩
   rcases eval_rd_header_val_inv hp vj vok hhbody with ⟨_, hvh⟩
+  have hdh := validHeader_denotes hp hjk hvh
   -- Initial state: RdState (tree-insert Leaf (rd-key 0) Anon) (tree-insert Leaf (rd-key 0) Zero) Leaf Nil
   rcases eval_con_inv hbody with ⟨svs, hsvs, hseq⟩
   rcases evalList_4_inv hsvs with ⟨ns0, ls0, es0, it0, rfl, hns0, hls0, hes0, hit0⟩
@@ -5324,8 +8810,10 @@ private theorem eval_read_header_inv {p : Prog} (hp : ReadProg p)
   rcases eval_con_inv hes0 with ⟨e1, he1, hre1⟩; rw [evalList_nil_inv he1] at hre1; injection hre1 with he1'; subst he1'
   rcases eval_con_inv hit0 with ⟨i1, hi1, hri1⟩; rw [evalList_nil_inv hi1] at hri1; injection hri1 with hi1'; subst hi1'
   injection hseq with hst0_eq
-  refine ⟨hnotbad, hjk, hvh, ns0, ls0, Val.con "Leaf" [], [], hst0_eq, ⟨hns_ok, ?_⟩, ⟨hls_ok, ?_⟩,
-    ⟨hp.leaf_ok, fun i x hx => by rw [hp.leaf_map] at hx; cases hx⟩, hns_0, hls_0, by simp⟩
+  refine ⟨hnotbad, hjk, hvh, hdh,
+    ⟨ns0, ls0, Val.con "Leaf" [], [], hst0_eq, ⟨hns_ok, ?_⟩, ⟨hls_ok, ?_⟩,
+      ⟨hp.leaf_ok, fun i x hx => by rw [hp.leaf_map] at hx; cases hx⟩, hns_0, hls_0, by simp⟩,
+    ⟨ns0, ls0, Val.con "Leaf" [], [], hst0_eq, ?_, ?_, fun i => hp.leaf_map i, rfl⟩⟩
   · intro i x hx
     by_cases hi0 : i = 0
     · subst hi0; rw [hns_0] at hx; injection hx with hx'; subst hx'; exact WFName.anon
@@ -5334,17 +8822,29 @@ private theorem eval_read_header_inv {p : Prog} (hp : ReadProg p)
     by_cases hi0 : i = 0
     · subst hi0; rw [hls_0] at hx; injection hx with hx'; subst hx'; exact WFLevel.zero
     · rw [hls_oth i hi0, hp.leaf_map] at hx; cases hx
+  · intro i
+    by_cases hi0 : i = 0
+    · subst hi0; simpa [initDeclState] using hns_0
+    · have hi0' : (i : Int) ≠ 0 := by omega
+      simp only [initDeclState, hi0, ite_false]; rw [hns_oth i hi0', hp.leaf_map]
+  · intro i
+    by_cases hi0 : i = 0
+    · subst hi0; simpa [initDeclState] using hls_0
+    · have hi0' : (i : Int) ≠ 0 := by omega
+      simp only [initDeclState, hi0, ite_false]; rw [hls_oth i hi0', hp.leaf_map]
 
 private theorem eval_read_lines_inv {p : Prog} (hp : ReadProg p) :
-    ∀ (lines : List Val) (n : Int) (st st' : Val), StateOk hp st →
+    ∀ (lines : List Val) (n : Int) (st st' : Val) (dst : DeclReadState),
+    StateOk hp st → StateRefines hp st dst →
     Eval p [("lines", encodeList lines), ("n", Val.int n), ("st", st)] fn_read_lines.body (Result.val st') →
-    (∀ v ∈ lines, v ≠ Val.con "JBad" [] ∧ JsonKeysOk v) ∧ StateOk hp st'
-  | [], _, st, st', hst, h => by
+    (∀ v ∈ lines, v ≠ Val.con "JBad" [] ∧ JsonKeysOk v) ∧ StateOk hp st' ∧
+      ∃ dst', DenotesLines dst lines dst' ∧ StateRefines hp st' dst'
+  | [], _, st, st', dst, hst, href, h => by
     rcases eval_matchE_inv h with ⟨vl, hvl, hm⟩; cases eval_var_eq hvl rfl
     have hb := matchClause_con_hit rfl hm
     cases eval_var_eq hb rfl
-    exact ⟨by simp, hst⟩
-  | v :: rest, n, st, st', hst, h => by
+    exact ⟨by simp, hst, dst, DenotesLines.nil dst, href⟩
+  | v :: rest, n, st, st', dst, hst, href, h => by
     rcases eval_matchE_inv h with ⟨vl, hvl, hm⟩; cases eval_var_eq hvl rfl
     have hb := matchClause_con_hit (vargs := [v, encodeList rest]) rfl (matchClause_con_miss (by decide) hm)
     rcases eval_global_inv hb with ⟨gvs, gd, hgvs, hglook, _, hgbody⟩
@@ -5368,17 +8868,24 @@ private theorem eval_read_lines_inv {p : Prog} (hp : ReadProg p) :
       hp.l_json_items_ok_p hp.l_field_keys hp.l_distinct_p hp.l_member_p hp.l_not
       (Val.int n) v rj hjbody with ⟨rfl, hnotbad, hjk⟩
     have hst1 := eval_rd_record_inv hp (Val.int n) rj st gst1 hst hrbody
-    rcases eval_read_lines_inv hp rest (n + 1) gst1 st' hst1 hgbody with ⟨hrest_ok, hst'⟩
-    refine ⟨fun x hx => ?_, hst'⟩
+    rcases eval_rd_record_den hp hjk hst href hrbody with ⟨dst1, hline1, href1⟩
+    rcases eval_read_lines_inv hp rest (n + 1) gst1 st' dst1 hst1 href1 hgbody with
+      ⟨hrest_ok, hst', dst', hlines', href'⟩
+    refine ⟨fun x hx => ?_, hst', dst', DenotesLines.cons dst dst1 dst' rj rest hline1 hlines', href'⟩
     rcases List.mem_cons.mp hx with rfl | hmem
     · exact ⟨hnotbad, hjk⟩
     · exact hrest_ok x hmem
 
 private theorem eval_read_items_inv {p : Prog} (hp : ReadProg p)
-    (st res : Val) (hst : StateOk hp st)
+    (st res : Val) (dst : DeclReadState) (hst : StateOk hp st) (href : StateRefines hp st dst)
     (h : Eval p [("st", st)] fn_read_items.body (Result.val res)) :
-    ∃ items : List Val, res = Val.con "Items" [encodeList items] ∧ ∀ it ∈ items, WFInputItem it := by
+    ∃ items : List Val, res = Val.con "Items" [encodeList items] ∧
+      (∀ it ∈ items, WFInputItem it) ∧ items = dst.items := by
   rcases hst with ⟨ns, ls, es, items, rfl, _, _, _, _, _, hitems⟩
+  rcases href with ⟨ns', ls', es', items', heq, _, _, _, hrev_dst⟩
+  injection heq with _ ha; injection ha with _ hr1; injection hr1 with _ hr2; injection hr2 with _ hr3
+  injection hr3 with hit_eq _
+  have hit_eq' := encodeList_injective hit_eq; subst hit_eq'
   rcases eval_matchE_inv h with ⟨vst, hvst, hm⟩; cases eval_var_eq hvst rfl
   have hb := matchClause_con_hit (vargs := [ns, ls, es, encodeList items]) rfl hm
   rcases eval_con_inv hb with ⟨ivs, hivs, hieq⟩
@@ -5388,7 +8895,7 @@ private theorem eval_read_items_inv {p : Prog} (hp : ReadProg p)
   rcases evalList_1_inv hrvs with ⟨git, rfl, hgit⟩; cases eval_var_eq hgit rfl
   have hrev_eq := eval_reverse_inv hp.l_reverse_onto items vrev hrbody; subst hrev_eq
   injection hieq with hres
-  exact ⟨items.reverse, hres, fun it hit => hitems it (List.mem_reverse.mp hit)⟩
+  exact ⟨items.reverse, hres, fun it hit => hitems it (List.mem_reverse.mp hit), hrev_dst⟩
 
 /-- **O-READ-1 (Top-level soundness of `read-export`, RD-1..RD-13, M-1..M-7).**
     1. If `read-export` returns `Result.val res` on a list of JSON lines, then:
@@ -5396,7 +8903,11 @@ private theorem eval_read_items_inv {p : Prog} (hp : ReadProg p)
        - line 1 satisfies RD-13 (`≠ JBad`, `JsonKeysOk`), RD-1 (`{"meta": ...}`),
          and RD-2 (`format.version = "3.m.p"` with `m ≥ 1`);
        - every subsequent line satisfies RD-13 (`≠ JBad`, `JsonKeysOk`);
-       - `res = (Items items)` where every item satisfies `WFInputItem` (ENC-1..ENC-4).
+       - `res = (Items items)` where every item satisfies `WFInputItem` (ENC-1..ENC-4);
+       - **`DenotesExport lines items`** holds: every name/level/expr index record and
+         every declaration line in `lines` is faithfully decoded in exact file order
+         according to the independent declarative specification M-1..M-7 (ruling out
+         dropped, reordered, or fabricated declarations).
     2. An empty file (`lines = []`) always aborts with `(Malformed)`. -/
 theorem O_READ_1_read_export_sound {p : Prog} (hp : ReadProg p) :
     (∀ (lines : List Val) (res : Val),
@@ -5406,7 +8917,8 @@ theorem O_READ_1_read_export_sound {p : Prog} (hp : ReadProg p) :
         first ≠ Val.con "JBad" [] ∧ JsonKeysOk first ∧ ValidHeader p first ∧
         (∀ v ∈ rest, v ≠ Val.con "JBad" [] ∧ JsonKeysOk v) ∧
         res = Val.con "Items" [encodeList items] ∧
-        (∀ it ∈ items, WFInputItem it)) ∧
+        (∀ it ∈ items, WFInputItem it) ∧
+        DenotesExport lines items) ∧
     (∀ r, Eval p [("lines", encodeList [])] fn_read_export.body r →
       ∃ pv, r = Result.abort (Val.con "Malformed" []) pv) := by
   refine ⟨?_, ?_⟩
@@ -5429,10 +8941,12 @@ theorem O_READ_1_read_export_sound {p : Prog} (hp : ReadProg p) :
       rcases eval_global_inv hst0 with ⟨hvs, hd, hhvs, hhlook, _, hhbody⟩
       rw [hp.l_read_header] at hhlook; injection hhlook with hhd; subst hhd
       rcases evalList_1_inv hhvs with ⟨hf, rfl, hhf⟩; cases eval_var_eq hhf rfl
-      rcases eval_read_header_inv hp first st0 hhbody with ⟨hnb, hjk, hvh, hst0_ok⟩
-      rcases eval_read_lines_inv hp rest 2 st0 st' hst0_ok hlbody with ⟨hrest_ok, hst'_ok⟩
-      rcases eval_read_items_inv hp st' res hst'_ok hibody with ⟨items, hres, hitems_wf⟩
-      exact ⟨first, rest, items, rfl, hnb, hjk, hvh, hrest_ok, hres, hitems_wf⟩
+      rcases eval_read_header_inv hp first st0 hhbody with ⟨hnb, hjk, hvh, hdh, hst0_ok, hst0_ref⟩
+      rcases eval_read_lines_inv hp rest 2 st0 st' initDeclState hst0_ok hst0_ref hlbody with
+        ⟨hrest_ok, hst'_ok, dst_final, hlines_den, hst'_ref⟩
+      rcases eval_read_items_inv hp st' res dst_final hst'_ok hst'_ref hibody with ⟨items, hres, hitems_wf, hitems_eq⟩
+      exact ⟨first, rest, items, rfl, hnb, hjk, hvh, hrest_ok, hres, hitems_wf,
+        ⟨first, rest, dst_final, rfl, hdh, hlines_den, hitems_eq⟩⟩
   · intro r h
     rcases eval_matchE_inv h with ⟨vl, hvl, hm⟩; cases eval_var_eq hvl rfl
     exact eval_rd_bad_abort hp.l_rd_bad (matchClause_con_hit rfl hm)

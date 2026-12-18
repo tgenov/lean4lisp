@@ -666,7 +666,7 @@ noncomputable def readProg_KCModel : O_READ_1.ReadProg prog where
           have hr := O_LIT_1_2.eval_nat_pow_ok litProg_KCModel k.toNat 10 r hbody
           simpa using hr
   rec_name_sound := by
-    intro env e n r hn he hcall
+    intro env e n r _ he hcall
     cases hcall with
     | global _ _ _ vs d _ hargs hlook _ hbody =>
       have hlook' : lookupProg prog "rec-name" = some fn_rec_name := rfl
@@ -684,10 +684,9 @@ noncomputable def readProg_KCModel : O_READ_1.ReadProg prog where
             | var _ _ _ hl =>
               simp [lookupEnv] at hl
               cases hrest with
-              | cons _ _ _ cs _ _ hnil2 =>
+              | cons _ _ _ cs _ hcs hnil2 =>
                 cases hnil2
-                rw [← hl]
-                exact O_READ_1.WFName.str n cs hn
+                rw [← hl, O_READ_1.eval_exprStr "rec" cs hcs]
 
 /-! ### 6. `DeclProg` on `Lean4Lisp.Kernel.prog` (`O-DECL-1`, using `O-ENV-1` + `O-LVL-1`) -/
 
@@ -1860,7 +1859,9 @@ private theorem check_expr_call_sound (TT : O_CORE.TypeTheory prog) (LT : Litera
     Assuming ONLY the mathematical type-theory judgment axioms (`TT : TypeTheory prog`,
     `LT : LiteralTheory TT`, SPEC §4–§6) and `O-INT-1` (faithfulness of the KC evaluator):
     1. **Reader soundness (`O-READ-1`)**: Every `read-export` result satisfies `WFInputItem`
-       (RD-1..13, ENC-1..4), and an empty input file always aborts `(Malformed)`.
+       (RD-1..13, ENC-1..4) AND the independent declarative denotational specification
+       `O_READ_1.DenotesExport lines items` (M-1..M-7, exact order and exact declaration count),
+       and an empty input file always aborts `(Malformed)`.
     2. **Core typechecker soundness (`O-RED-1`, `O-CONV-1`, `O-INF-1`)**: Every `whnf`,
        `defeq`, `ensure-sort`, `ensure-pi`, `infer`, and `check-expr` derivation in
        `Lean4Lisp.Kernel.prog` is sound with respect to `TT.DefEq` / `TT.HasType`.
@@ -1889,7 +1890,8 @@ theorem O_END_TO_END_kernel_sound
           O_READ_1.ValidHeader prog first ∧
           (∀ v ∈ rest, v ≠ Val.con "JBad" [] ∧ O_READ_1.JsonKeysOk v) ∧
           res = Val.con "Items" [O_READ_1.encodeList items] ∧
-          (∀ it ∈ items, O_READ_1.WFInputItem it)) ∧
+          (∀ it ∈ items, O_READ_1.WFInputItem it) ∧
+          O_READ_1.DenotesExport lines items) ∧
      (∀ r, Eval prog [("lines", O_READ_1.encodeList [])] fn_read_export.body r →
         ∃ pv, r = Result.abort (Val.con "Malformed" []) pv)) ∧
     -- (2) Core typechecker soundness (O-RED-1, O-CONV-1, O-INF-1)

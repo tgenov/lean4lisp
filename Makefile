@@ -120,6 +120,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_rd_object_sound \
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_index_tables_sound \
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_read_lines_fold \
+	  Lean4Lisp.Proofs.O_READ_1.DenotesExport_preserves_decl_count \
+	  Lean4Lisp.Proofs.O_READ_1.DenotesExport_decl_nonempty \
 	  Lean4Lisp.Proofs.O_READ_1.O_READ_1_read_export_sound > build/O_READ_1.ndjson
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LIT_1_2 -- \
 	  Lean4Lisp.Proofs.O_LIT_1_2.litProg_KCLitSlice \
