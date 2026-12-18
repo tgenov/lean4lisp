@@ -45,7 +45,7 @@ import KCCoreSlice
 
 namespace Lean4Lisp.Proofs.O_CORE
 
-open KC Lean4Lisp.Kernel
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.CoreSlice
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 

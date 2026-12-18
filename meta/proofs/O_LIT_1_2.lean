@@ -50,7 +50,7 @@ import KCLitSlice
 
 namespace Lean4Lisp.Proofs.O_LIT_1_2
 
-open KC Lean4Lisp.Kernel
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.LitSlice
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 
@@ -2451,7 +2451,7 @@ private theorem eval_bit_length_ok {p : Prog} (hp : LitProg p) (a : Nat) (r : Va
     exact ⟨L, hr, fun h0 => by omega, fun _ => ⟨hL1, hlo, hhi⟩⟩
 
 /-- Soundness of `nat-pow`: `nat-pow a b ⇓ a ^ b` for all `a b : Nat`. -/
-private theorem eval_nat_pow_ok {p : Prog} (hp : LitProg p) :
+theorem eval_nat_pow_ok {p : Prog} (hp : LitProg p) :
     ∀ (b a : Nat) (r : Val),
       Eval p [("a", Val.int ↑a), ("b", Val.int ↑b)] fn_nat_pow.body (Result.val r) →
       r = Val.int ↑(a ^ b) := by

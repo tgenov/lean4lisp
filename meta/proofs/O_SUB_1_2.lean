@@ -16,7 +16,7 @@ import O_SUB_3
 
 namespace Lean4Lisp.Proofs.O_SUB_1_2
 
-open KC Lean4Lisp.Kernel Lean4Lisp.Proofs.O_SUB_3
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.Slice Lean4Lisp.Proofs.O_SUB_3
 
 /-! ### 1. Program lookup lemmas -/
 

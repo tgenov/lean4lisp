@@ -22,7 +22,7 @@ import O_LVL_2
 
 namespace Lean4Lisp.Proofs.O_LVL_1
 
-open KC Lean4Lisp.Kernel Lean4Lisp.Proofs.O_LVL_2
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.Slice Lean4Lisp.Proofs.O_LVL_2
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 

@@ -30,7 +30,7 @@ import KCReadSlice
 
 namespace Lean4Lisp.Proofs.O_READ_1
 
-open KC Lean4Lisp.Kernel
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.ReadSlice
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 

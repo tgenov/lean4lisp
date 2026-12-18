@@ -60,6 +60,7 @@
    ;; Phase 3: Lean 4 deep-embedding exporter
    #:lean-ident
    #:kc-ast->lean
+   #:export-kc-base->lean
    #:export-model->lean
    ;; Phase 4: Untrusted KC AST optimizer
    #:opt-stats #:opt-stats-inlined-calls #:opt-stats-folded-nodes

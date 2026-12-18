@@ -176,17 +176,22 @@ structure FnDef where
   memo   : Bool := false
   deriving Repr
 
-abbrev Prog := List FnDef
+inductive Prog where
+  | leaf : Prog
+  | node (name : String) (fn : FnDef) (left right : Prog) : Prog
+  deriving Repr
 
 def lookupEnv (env : Env) (x : String) : Option Val :=
   match env with
   | [] => none
   | (k, v) :: rest => if k == x then some v else lookupEnv rest x
 
-def lookupProg (prog : Prog) (g : String) : Option FnDef :=
-  match prog with
-  | [] => none
-  | d :: rest => if d.name == g then some d else lookupProg rest g
+def lookupProg : Prog → String → Option FnDef
+  | Prog.leaf, _ => none
+  | Prog.node k d l r, g =>
+      if g == k then some d
+      else if g < k then lookupProg l g
+      else lookupProg r g
 
 def boolVal (b : Bool) : Val :=
   Val.con (if b then \"True\" else \"False\") []
@@ -404,14 +409,37 @@ end KC
 ;;; ------------------------------------------------------------------
 ;;; Full model -> Lean 4 exporter
 
-(defun export-model->lean (model &key files stream)
+(defun export-kc-base->lean (&key stream)
+  "Export the shared KC big-step semantics preamble to Lean 4.
+If STREAM is NIL, returns a string."
+  (if (null stream)
+      (with-output-to-string (out)
+        (export-kc-base->lean :stream out))
+      (progn
+        (write-string *lean-kc-preamble* stream)
+        (terpri stream))))
+
+(defun export-model->lean (model &key files stream import-base defs-only import-defs
+                                   (namespace "Lean4Lisp.Kernel")
+                                   (ob-namespace "Lean4Lisp.Obligations"))
   "Export MODEL (KC semantics + KC functions + matching obligations) to Lean 4.
 If FILES is non-nil (list of file basenames like '(\"name.kc\" \"level.kc\")),
 export only functions from those files and obligations whose functions are
-all included.  If STREAM is NIL, returns a string."
+all included.  If IMPORT-BASE is non-nil, emit `import KCBase` (or the string
+module name) instead of inlining `*lean-kc-preamble*`.  If DEFS-ONLY is non-nil,
+emit only the `def fn_*` definitions (no `prog` or obligations).  If IMPORT-DEFS
+is non-nil, emit `import KCDefs` (or the string module name) and emit only `prog`
+and obligations referencing the shared `Lean4Lisp.Kernel.fn_*` definitions.
+NAMESPACE and OB-NAMESPACE control the emitted Lean 4 namespaces.
+If STREAM is NIL, returns a string."
   (if (null stream)
       (with-output-to-string (out)
-        (export-model->lean model :files files :stream out))
+        (export-model->lean model :files files :stream out
+                                  :import-base import-base
+                                  :defs-only defs-only
+                                  :import-defs import-defs
+                                  :namespace namespace
+                                  :ob-namespace ob-namespace))
       (let* ((fns (meta-model-functions model))
              (selected '())
              (selected-ht (make-hash-table :test 'equal)))
@@ -423,46 +451,71 @@ all included.  If STREAM is NIL, returns a string."
                  fns)
         (setf selected (sort selected #'string< :key #'fn-info-name))
 
-        ;; 1. KC semantics preamble
-        (write-string *lean-kc-preamble* stream)
-        (terpri stream)
+        ;; 1. KC semantics preamble or shared base/defs import
+        (cond (import-defs
+               (format stream "import ~A~%~%"
+                       (if (stringp import-defs) import-defs "KCDefs")))
+              (import-base
+               (format stream "import ~A~%~%"
+                       (if (stringp import-base) import-base "KCBase")))
+              (t
+               (write-string *lean-kc-preamble* stream)
+               (terpri stream)))
 
-        ;; 2. Exported KC function definitions
-        (format stream "namespace Lean4Lisp.Kernel~%~%open KC~%~%")
-        (dolist (info selected)
-          (let ((lid (lean-ident (fn-info-name info))))
-            (format stream "/-- ~A (~A) -/~%" (fn-info-name info) (fn-info-file info))
-            (format stream "def fn_~A : FnDef :=~%" lid)
-            (format stream "  { name := ~A~%" (lean-string-lit (fn-info-name info)))
-            (format stream "  , params := ~A~%" (lean-string-list (fn-info-params info)))
-            (format stream "  , memo := ~A~%" (if (fn-info-memo-p info) "true" "false"))
-            (format stream "  , body := ")
-            (kc-ast->lean (fn-info-body info) stream)
-            (format stream " }~%~%")))
+        ;; 2. Exported KC function definitions (unless IMPORT-DEFS)
+        (format stream "namespace ~A~%~%open KC~A~%~%"
+                namespace
+                (if (and import-defs (not (string= namespace "Lean4Lisp.Kernel")))
+                    " Lean4Lisp.Kernel"
+                    ""))
+        (unless import-defs
+          (dolist (info selected)
+            (let ((lid (lean-ident (fn-info-name info))))
+              (format stream "/-- ~A (~A) -/~%" (fn-info-name info) (fn-info-file info))
+              (format stream "def fn_~A : FnDef :=~%" lid)
+              (format stream "  { name := ~A~%" (lean-string-lit (fn-info-name info)))
+              (format stream "  , params := ~A~%" (lean-string-list (fn-info-params info)))
+              (format stream "  , memo := ~A~%" (if (fn-info-memo-p info) "true" "false"))
+              (format stream "  , body := ")
+              (kc-ast->lean (fn-info-body info) stream)
+              (format stream " }~%~%"))))
 
-        ;; 3. Bundled program list
-        (format stream "def prog : Prog := [~%")
-        (loop for (info . rest) on selected
-              do (format stream "  fn_~A~A~%"
-                         (lean-ident (fn-info-name info))
-                         (if rest "," "")))
-        (format stream "]~%~%end Lean4Lisp.Kernel~%~%")
+        ;; 3. Bundled balanced BST program (unless DEFS-ONLY)
+        (unless defs-only
+          (let ((vec (coerce selected 'vector)))
+            (labels ((emit-bst (lo hi)
+                       (if (>= lo hi)
+                           (write-string "Prog.leaf" stream)
+                           (let* ((mid (ash (+ lo hi) -1))
+                                  (info (aref vec mid)))
+                             (format stream "(Prog.node ~A fn_~A "
+                                     (lean-string-lit (fn-info-name info))
+                                     (lean-ident (fn-info-name info)))
+                             (emit-bst lo mid)
+                             (write-char #\Space stream)
+                             (emit-bst (1+ mid) hi)
+                             (write-char #\) stream)))))
+              (write-string "def prog : Prog := " stream)
+              (emit-bst 0 (length vec))
+              (format stream "~%~%"))))
+        (format stream "end ~A~%~%" namespace)
 
-        ;; 4. Exported obligation stubs from meta/theory/obligations.sexp
-        (format stream "namespace Lean4Lisp.Obligations~%~%open KC Lean4Lisp.Kernel~%~%")
-        (dolist (ob (meta-model-obligations model))
-          (when (every (lambda (f) (gethash f selected-ht)) (obligation-functions ob))
-            (let ((oid (lean-ident (obligation-id ob))))
-              (format stream "/-- Obligation ~A [~A]: ~A~%"
-                      (obligation-id ob)
-                      (string-downcase (symbol-name (obligation-status ob)))
-                      (obligation-doc ob))
-              (when (obligation-proof ob)
-                (format stream "    Prose proof: ~A~%" (obligation-proof ob)))
-              (format stream "    Functions: ~{~A~^, ~}~%" (obligation-functions ob))
-              (when (obligation-depends ob)
-                (format stream "    Depends: ~{~A~^, ~}~%" (obligation-depends ob)))
-              (format stream "-/~%")
-              (format stream "structure ~A_Spec : Prop where~%" oid)
-              (format stream "  statement : True -- replace with formal postcondition~%~%"))))
-        (format stream "end Lean4Lisp.Obligations~%"))))
+        ;; 4. Exported obligation stubs from meta/theory/obligations.sexp (unless DEFS-ONLY)
+        (unless defs-only
+          (format stream "namespace ~A~%~%open KC ~A~%~%" ob-namespace namespace)
+          (dolist (ob (meta-model-obligations model))
+            (when (every (lambda (f) (gethash f selected-ht)) (obligation-functions ob))
+              (let ((oid (lean-ident (obligation-id ob))))
+                (format stream "/-- Obligation ~A [~A]: ~A~%"
+                        (obligation-id ob)
+                        (string-downcase (symbol-name (obligation-status ob)))
+                        (obligation-doc ob))
+                (when (obligation-proof ob)
+                  (format stream "    Prose proof: ~A~%" (obligation-proof ob)))
+                (format stream "    Functions: ~{~A~^, ~}~%" (obligation-functions ob))
+                (when (obligation-depends ob)
+                  (format stream "    Depends: ~{~A~^, ~}~%" (obligation-depends ob)))
+                (format stream "-/~%")
+                (format stream "structure ~A_Spec : Prop where~%" oid)
+                (format stream "  statement : True -- replace with formal postcondition~%~%"))))
+          (format stream "end ~A~%" ob-namespace)))))

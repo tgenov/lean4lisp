@@ -35,7 +35,7 @@ import KCIndSlice
 
 namespace Lean4Lisp.Proofs.O_IND
 
-open KC Lean4Lisp.Kernel
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.IndSlice
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 

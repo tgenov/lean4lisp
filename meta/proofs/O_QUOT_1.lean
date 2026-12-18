@@ -30,7 +30,7 @@ import O_ENV_1
 
 namespace Lean4Lisp.Proofs.O_QUOT_1
 
-open KC Lean4Lisp.Kernel Lean4Lisp.Proofs.O_LVL_1 Lean4Lisp.Proofs.O_ENV_1
+open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.Slice Lean4Lisp.Proofs.O_LVL_1 Lean4Lisp.Proofs.O_ENV_1
 
 /-! ### 1. Program lookup lemmas (by reflection on `Lean4Lisp.Kernel.prog`) -/
 
