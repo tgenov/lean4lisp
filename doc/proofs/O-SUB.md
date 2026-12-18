@@ -1,6 +1,6 @@
 # O-SUB-1, O-SUB-2, and O-SUB-3: soundness of locally nameless substitution
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligations O-SUB-1, O-SUB-2, and O-SUB-3 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_SUB_3.lean`, `meta/proofs/O_SUB_1_2.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligations O-SUB-1, O-SUB-2, and O-SUB-3 of `CORRECTNESS.md`.
 Code: `kernel/subst.kc` (`instantiate`, `instantiate-at`, `instantiate-at-node`, `open-body`, `abstract`, `abstract-at`) and `kernel/expr.kc` (`bvars-below?`, `fvar-bound`).
 Specification: `SPECIFICATION.md §2.4` and `kernel/encoding.md §3` (ENC-2, ENC-3).
 Assumptions used: A-HOST (`CORRECTNESS.md §5`) and O-INT-1 (`doc/design/calculus.md §4`, including §8 purity of `define-memo`).

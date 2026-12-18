@@ -1,6 +1,6 @@
 # O-DECL-1: soundness of declaration checking
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-DECL-1 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_DECL_1.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligation O-DECL-1 of `CORRECTNESS.md`.
 Code: `kernel/decl.kc` (all 12 functions: `check-declaration`, `check-fresh`, `check-uparams`, `name-list?`, `check-closed`, `check-hint`, `valid-hint?`, `check-kind`, `check-typed-value`, `check-value`, `make-constant`, `decl-height`, `max-height`, `decl-axioms`, `axioms-of-names`) and `kernel/name.kc` (`name?`, `codepoints?`, `distinct?`, `name-insert`, `name-union`).
 Specification: `SPECIFICATION.md §7.1–§7.5` (D-FRESH, D-UPARAMS, D-CLOSED, D-AXIOM, D-DEF, D-THM, D-OPAQUE) and `§9.5` (transitive axiom and extension tracking).
 Dependencies:

@@ -1,6 +1,6 @@
 # O-QUOT-1: soundness of quotient declarations and reduction
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-QUOT-1 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_QUOT_1.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligation O-QUOT-1 of `CORRECTNESS.md`.
 Code: `kernel/quot.kc` (`check-quot`, `quot-name`, `nm2`, `quot-uparams-ok?`, `quot-has-kind?`, `quot-prereqs-ok?`, `eq-shape-ok?`, `eq-type`, `eq-refl-type`, `rel-type`, `quot-app`, `quot-type`) and `kernel/reduce.kc` (`quot-step`, lines 338–356).
 Specification: `SPECIFICATION.md §7.6` (Q-INIT) and `§5.1` (R-QUOT).
 Dependencies: `O-ENV-1` (`doc/proofs/O-ENV.md`), `O-CORE` (`O-INF-1`, `O-RED-1`), `O-DECL-1` (`doc/proofs/O-DECL.md`).

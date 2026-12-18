@@ -1,6 +1,6 @@
 # O-IND-1 to O-IND-6: soundness of inductive declarations, recursor generation, and inductive rules
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligations O-IND-1, O-IND-2, O-IND-3, O-IND-4, O-IND-5, and O-IND-6 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_IND.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligations O-IND-1, O-IND-2, O-IND-3, O-IND-4, O-IND-5, and O-IND-6 of `CORRECTNESS.md`.
 Code: `kernel/inductive.kc`, `kernel/context.kc` (`push-locals`, `open-pis`, `close-pis`, `close-lams`, `close-binders`), `kernel/env.kc` (`projectable?`, `structure-like?`, `inductive-prop?`, `ctor-num-fields`), and the inductive branches of `kernel/reduce.kc`, `kernel/infer.kc`, and `kernel/defeq.kc`.
 Specification: `SPECIFICATION.md §4.9`, `§5.1`, `§6.1`, `§7.7`, and `kernel/encoding.md §5–§7` (ENC-8).
 Dependencies: `O-ENV-1` (`doc/proofs/O-ENV.md`), `O-LVL-1/2` (`doc/proofs/O-LVL.md`), `O-SUB-1/2/3` (`doc/proofs/O-SUB.md`), `O-CORE` (`O-STR-1`, `O-RED-1`, `O-CONV-1`, `O-INF-1`), `O-DECL-1` (`doc/proofs/O-DECL.md`), `O-QUOT-1` (`doc/proofs/O-QUOT.md`), and `O-LIT-1` (`doc/proofs/O-LIT.md`); nested blocks (`nest = (Some tr)`) delegate to `O-NEST-1`.

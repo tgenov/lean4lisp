@@ -1,6 +1,6 @@
 # O-LVL-1 and O-LVL-2: soundness and completeness of universe levels
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligations O-LVL-1 and O-LVL-2 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_LVL_1.lean`, `meta/proofs/O_LVL_2.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligations O-LVL-1 and O-LVL-2 of `CORRECTNESS.md`.
 Code: `kernel/level.kc` (`level-instantiate`, `zero-status`, `zero-relevant-params`, `imax-rhs-params`, `shift-offsets`, `nf-shift`, `insert-offset`, `merge-offsets`, `nf-max`, `normal-form`, `max-offset`, `covered?`, `nf<=`, `level-split`, `level<=`, `level-equiv`, plus helpers `not`, `int<=`, `int-max`, `length`, `member?`, `adjoin`, `lookup`) and `kernel/subst.kc` (`instantiate-levels`, `subst-levels`, `levels-instantiate`, `zip-pairs`).
 Specification: `SPECIFICATION.md §3.1–§3.3` (semantics, L-ZERO, L-ZR, Steps 1–3) and `§4.2`.
 Assumptions used: A-HOST (`CORRECTNESS.md §5`) and O-INT-1 (`doc/design/calculus.md §4`).

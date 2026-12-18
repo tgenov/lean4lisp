@@ -1,6 +1,6 @@
 # O-NEST-1: soundness of nested inductive translation and checks
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-NEST-1 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_NEST_1.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligation O-NEST-1 of `CORRECTNESS.md`.
 Code: `kernel/nested.kc` (all 33 functions) and `kernel/reduce.kc` (`iota-step`, `ctor-num-params`, lines 161–200).
 Specification: `SPECIFICATION.md §7.7` (I-NESTED) and `§7.7.1` (`[ASSUMPTION]`, `SOUNDNESS.md` R-META, R-NEST-1, R-NEST-2).
 Dependencies: `O-ENV-1`, `O-LVL-2`, `O-SUB-1/2`, `O-CORE` (`O-INF-1`, `O-CONV-1`), `O-IND-1..6`.

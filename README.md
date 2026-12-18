@@ -20,7 +20,7 @@ We measure success by:
 
 ## Status
 
-The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`, 4,507 trusted LOC) and the minimal kernel calculus KC (`kernel/*.kc`, 3,542 LOC):
+The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`, 4,736 trusted LOC) and the minimal kernel calculus KC (`kernel/*.kc`, 3,560 LOC):
 
 - sorts with universe polymorphism and a complete level decision procedure (ADR-037 zero-relevant `imax` splitting);
 - dependent functions, lambda, application, let, and locally nameless binding;
@@ -45,19 +45,19 @@ Unlike the official Lean 4 kernel and the Lean Kernel Arena (which assume inputs
 | **Init** (58,547 decls) | **ACCEPTED** (CL & certified KC) | CL: 57.2s, 1.78 GB RSS; `--certify` (Lisp ref): CERTIFIED; standalone C11 ref (`build/kc-interp`, streaming + mid-run GC): 58,547 ACCEPTED, **2.92 GB peak RSS** (down from 20.3 GB). |
 | **Std** (96,627 decls) | **ACCEPTED** (CL & certified KC) | CL: 128s, 3.3 GB RSS; `--certify` (Lisp ref): CERTIFIED. |
 | **Lean 4 Kernel Arena** (238 tests, 60s timeout) | **0 WRONG ACCEPT, 0 wrong reject** | 133 correct accept, 94 correct reject, 8 declined (`perf`), 0 error, 3 timeout (`perf`); 100% on `bugs`, `corner-cases`, `init-prelude`, `other`, `tutorial`. |
-| **Unit, property & differential suite** (`make test`) | **123,976 checks, 0 failures** | ~46s; includes CL/KC differential checks across unit, M3, natop, and export corpora. |
+| **Unit, property & differential suite** (`make test`) | **124,940 checks, 0 failures** | ~49s; includes CL/KC differential checks across unit, M3, natop, and export corpora. |
 | **Mutation testing** (`L4L_MUTANT_JOBS=8 make mutants`) | **510 killed, 0 surviving** | 11 documented equivalents, 0 stale (~36 min at 8 jobs). |
-| **Correctness proofs** ([CORRECTNESS.md](CORRECTNESS.md)) | **23 / 23 obligations discharged** | Written prose proofs in [doc/proofs/](doc/proofs/). |
+| **Correctness proofs** ([CORRECTNESS.md](CORRECTNESS.md)) | **22 / 22 KC obligations mechanized + self-verified** | Written prose proofs in [doc/proofs/](doc/proofs/) (23/23 incl. `O-INT-1`); all 22 KC obligations mechanized sorry-free in Lean 4 v4.36.0 ([meta/proofs/](meta/proofs/)), composed over the unified 516-function `KCModel` in [O_END_TO_END.lean](meta/proofs/O_END_TO_END.lean), and self-verified (7,038 decls) by CL, KC-Lisp, and `kc/ref/interp.c` (`make meta-proofs-lean`, `make meta-self-verify`). |
 
 ## KC: the kernel calculus
 
 The certified kernel is written in KC, a minimal pure first-order calculus specified in [doc/design/calculus.md](doc/design/calculus.md) (ARCHITECTURE.md ADR-015):
 
-- **Kernel (`kernel/*.kc`, 3,542 LOC):** complete Lean 4 kernel (including nested inductives, validated Nat/String literals, and the NDJSON export reader `kernel/export.kc`). Every function has a `CONTRACT` header; all 23 proof obligations in [CORRECTNESS.md](CORRECTNESS.md) are discharged in [doc/proofs/](doc/proofs/).
+- **Kernel (`kernel/*.kc`, 3,560 LOC):** complete Lean 4 kernel (including nested inductives, validated Nat/String literals, and the NDJSON export reader `kernel/export.kc`). Every function has a `CONTRACT` header; all 22 KC proof obligations in [CORRECTNESS.md](CORRECTNESS.md) are both proved in prose ([doc/proofs/](doc/proofs/)) and mechanized sorry-free in Lean 4 ([meta/proofs/](meta/proofs/)).
 - **Three independent reference interpreters** + **untrusted SBCL compiler** (`kc/compile.lisp`), verified byte-for-byte by `make kc-diff` (646 cases including 300 random programs, 0 failures; this defends against *runtime and compiler* bugs, not *specification* bugs, since all four paths execute `kernel/*.kc`):
-  - `kc/ref/interp.lisp` (433 LOC; certified path with CL driver: 4,492 LOC)
-  - `kc/ref/interp.py` (451 LOC; 3,993 LOC with `kernel/*.kc`)
-  - `kc/ref/interp.c` (~2,170 LOC, zero-dependency C11 with mid-run copying GC, axiom reporting, and `--no-axioms`; **~5,710 LOC total with `kernel/*.kc` and zero SBCL/CL dependency**).
+  - `kc/ref/interp.lisp` (433 LOC; certified path with CL driver: 4,715 LOC)
+  - `kc/ref/interp.py` (451 LOC; 4,011 LOC with `kernel/*.kc`)
+  - `kc/ref/interp.c` (2,336 LOC, zero-dependency C11 with mid-run copying GC, axiom reporting, and `--no-axioms`; **5,896 LOC total with `kernel/*.kc` and zero SBCL/CL dependency**).
 - **Certification:** `--certify` re-reads and re-checks the export on `kc/ref/interp.lisp`; `--certify-c` runs the standalone C11 interpreter (`build/kc-interp`) in a subprocess, removing SBCL from the certified trust chain.
 
 ```sh
@@ -117,8 +117,9 @@ L4L_SEED=12345 L4L_TEST=prop-defeq make test
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Design and decision records. |
 | [SOUNDNESS.md](SOUNDNESS.md) | Trusted computing base, invariants, risk register. |
 | [ROADMAP.md](ROADMAP.md) | Milestones and exit criteria. |
-| [CORRECTNESS.md](CORRECTNESS.md) | Proof obligations (23/23 discharged) and audit structure. |
+| [CORRECTNESS.md](CORRECTNESS.md) | Proof obligations (23/23 prose; 22/22 KC mechanized + self-verified) and audit structure. |
 | [doc/proofs/](doc/proofs/) | Written prose soundness proofs for `kernel/*.kc` and `kc/ref/`. |
+| [meta/proofs/](meta/proofs/) | Mechanized Lean 4 v4.36.0 soundness proofs directly over the exported KC AST (`O_END_TO_END.lean`). |
 | [doc/CHECKPOINT.md](doc/CHECKPOINT.md) | Chronological work-package log and benchmark history. |
 | [doc/TRACEABILITY.md](doc/TRACEABILITY.md) | Generated rule-to-code table. |
 | [doc/research/](doc/research/) | Research notes on the export format, the Arena and the kernel rules. |

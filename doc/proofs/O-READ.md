@@ -1,6 +1,6 @@
 # O-READ-1: soundness of the KC export reader
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-READ-1 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_READ_1.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligation O-READ-1 of `CORRECTNESS.md`.
 Code: `kernel/export.kc` (all 62 functions), using `tree-insert` and `tree-lookup` from `kernel/env.kc` (O-ENV-1), `distinct?`, `append`, `reverse`, `reverse-onto`, `position`, `position-from` from `kernel/name.kc`, `length`, `member?`, `adjoin` from `kernel/level.kc`, `take`, `drop` from `kernel/expr.kc`, `nth` from `kernel/context.kc`, `nat-pow` from `kernel/literal.kc`, and `rec-name`, `int-digits` from `kernel/inductive.kc`.
 Specification: `SPECIFICATION.md §8.7` (RD-1 … RD-13, M-1 … M-7) and `kernel/encoding.md §9`.
 Assumptions used: A-JSON (`CORRECTNESS.md §5`, `doc/design/calculus.md §10 C-14`), A-HOST, O-INT-1, and O-ENV-1 (`doc/proofs/O-ENV.md`).

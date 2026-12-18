@@ -1,6 +1,6 @@
 # O-STR-1, O-RED-1, O-CONV-1, and O-INF-1: soundness of reduction, conversion, inference, and context strengthening
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligations O-STR-1, O-RED-1, O-CONV-1, and O-INF-1 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_CORE.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligations O-STR-1, O-RED-1, O-CONV-1, and O-INF-1 of `CORRECTNESS.md`.
 Code: `kernel/context.kc`, `kernel/expr.kc` (`fvar-bound`, `app-head`, `app-args`, `apply-args`), `kernel/reduce.kc`, `kernel/defeq.kc`, `kernel/infer.kc`.
 Specification: `SPECIFICATION.md §4–§6` and `kernel/encoding.md §3–§7`.
 Assumptions and modular dependencies:

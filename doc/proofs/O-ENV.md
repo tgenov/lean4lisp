@@ -1,6 +1,6 @@
 # O-ENV-1: soundness of the name order and the AVL environment tree
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-ENV-1 of `CORRECTNESS.md`.
+Status: mechanised sorry-free in Lean 4 v4.36.0 (`meta/proofs/O_ENV_1.lean`, composed in `meta/proofs/O_END_TO_END.lean`, self-verified across CL, KC-Lisp, and `kc/ref/interp.c`); written proof 2026-12-13. Obligation O-ENV-1 of `CORRECTNESS.md`.
 Code: `kernel/name.kc` (`int-compare`, `codepoints-compare`, `name-rank`, `name-compare`) and `kernel/env.kc` (`empty-env`, `env-mode`, `env-with-mode`, `env-insert`, `env-lookup`, `tree-height`, `make-node`, `rotate-right`, `rotate-left`, `balance-factor`, `rebalance`, `tree-insert`, `tree-lookup`), plus `int-max` in `kernel/level.kc`.
 Invariants: ENC-1, ENC-5, ENC-7 (`kernel/encoding.md`), ENV-2 (`SOUNDNESS.md`).
 Assumptions used: A-HOST (`CORRECTNESS.md §5`, mathematical integers `<`, `=`, `+`, `-`) and O-INT-1 (KC semantics of `doc/design/calculus.md §4`).
