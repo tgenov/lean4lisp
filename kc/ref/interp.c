@@ -2010,54 +2010,6 @@ static double now_sec(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static void print_utf8_cp(uint32_t cp, FILE *out) {
-    if (cp < 0x80) {
-        fputc((int)cp, out);
-    } else if (cp < 0x800) {
-        fputc((int)(0xC0 | (cp >> 6)), out);
-        fputc((int)(0x80 | (cp & 0x3F)), out);
-    } else if (cp < 0x10000) {
-        fputc((int)(0xE0 | (cp >> 12)), out);
-        fputc((int)(0x80 | ((cp >> 6) & 0x3F)), out);
-        fputc((int)(0x80 | (cp & 0x3F)), out);
-    } else {
-        fputc((int)(0xF0 | (cp >> 18)), out);
-        fputc((int)(0x80 | ((cp >> 12) & 0x3F)), out);
-        fputc((int)(0x80 | ((cp >> 6) & 0x3F)), out);
-        fputc((int)(0x80 | (cp & 0x3F)), out);
-    }
-}
-
-static void print_kc_name(Val v, FILE *out) {
-    uint32_t S_ANON = intern("Anon"), S_STR = intern("Str"), S_NUM = intern("Num");
-    if (!val_is_con(v)) { fputc('?', out); return; }
-    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
-    if (c->hdr.tag == S_ANON) { fputs("[anonymous]", out); return; }
-    if (c->hdr.tag == S_STR && c->hdr.len == 2) {
-        Val p = c->fields[0], cs = c->fields[1];
-        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
-            print_kc_name(p, out);
-            fputc('.', out);
-        }
-        while (val_is_con(cs) && VAL_TO_OBJ(cs)->tag == S_CONS) {
-            ConObj *cell = (ConObj *)VAL_TO_OBJ(cs);
-            if (VAL_IS_SMALL(cell->fields[0])) print_utf8_cp((uint32_t)VAL_TO_SMALL(cell->fields[0]), out);
-            cs = cell->fields[1];
-        }
-        return;
-    }
-    if (c->hdr.tag == S_NUM && c->hdr.len == 2) {
-        Val p = c->fields[0], k = c->fields[1];
-        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
-            print_kc_name(p, out);
-            fputc('.', out);
-        }
-        print_int(k, out);
-        return;
-    }
-    fputc('?', out);
-}
-
 static void kc_name_buf(Val v, char **buf, size_t *len, size_t *cap) {
     uint32_t S_ANON = intern("Anon"), S_STR = intern("Str"), S_NUM = intern("Num");
     #define NB_PUT(ch) do { \
@@ -2077,6 +2029,19 @@ static void kc_name_buf(Val v, char **buf, size_t *len, size_t *cap) {
             kc_name_buf(p, buf, len, cap);
             NB_PUT('.');
         }
+        bool needs_quote = false;
+        Val scan = cs;
+        while (val_is_con(scan) && VAL_TO_OBJ(scan)->tag == S_CONS) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(scan);
+            if (VAL_IS_SMALL(cell->fields[0])) {
+                uint32_t cp = (uint32_t)VAL_TO_SMALL(cell->fields[0]);
+                if (cp == '.' || cp == ',' || cp == 0xAB || cp == 0xBB || cp <= 0x20) {
+                    needs_quote = true; break;
+                }
+            }
+            scan = cell->fields[1];
+        }
+        if (needs_quote) { NB_PUT(0xC2); NB_PUT(0xAB); } /* « */
         while (val_is_con(cs) && VAL_TO_OBJ(cs)->tag == S_CONS) {
             ConObj *cell = (ConObj *)VAL_TO_OBJ(cs);
             if (VAL_IS_SMALL(cell->fields[0])) {
@@ -2088,6 +2053,7 @@ static void kc_name_buf(Val v, char **buf, size_t *len, size_t *cap) {
             }
             cs = cell->fields[1];
         }
+        if (needs_quote) { NB_PUT(0xC2); NB_PUT(0xBB); } /* » */
         return;
     }
     if (c->hdr.tag == S_NUM && c->hdr.len == 2) {
@@ -2108,6 +2074,85 @@ static void kc_name_buf(Val v, char **buf, size_t *len, size_t *cap) {
 static char *kc_name_to_str(Val v) {
     char *buf = NULL; size_t len = 0, cap = 0;
     kc_name_buf(v, &buf, &len, &cap);
+    if (!buf) { buf = (char *)xmalloc(1); }
+    buf[len] = '\0';
+    return buf;
+}
+
+/* Injective, ASCII, TSV/comma-safe canonical key for structured KC Name values.
+ * Grammar (uniquely decodable):
+ *   (Anon)       -> "A"
+ *   (Str p cs)   -> "S" <key(p)> "(" <cp0> "_" <cp1> ... ")"
+ *   (Num p k)    -> "N" <key(p)> "[" <k> "]"
+ *   (Ext op)     -> "E" <key(op)>
+ * Used by FailSet (V-4/V-5/V-6) and --certify-export TSV interchange so
+ * distinct structured names (e.g. (Str (Anon) "A.B") vs (Str (Str (Anon) "A") "B"))
+ * never collide. */
+static void kc_name_key_buf(Val v, char **buf, size_t *len, size_t *cap) {
+    uint32_t S_ANON = intern("Anon"), S_STR = intern("Str"), S_NUM = intern("Num"), S_EXT = intern("Ext");
+    #define NK_PUT(ch) do { \
+        if (*len + 1 >= *cap) { *cap = *cap ? (*cap) * 2 : 64; *buf = (char *)xrealloc(*buf, *cap); } \
+        (*buf)[(*len)++] = (char)(ch); \
+    } while (0)
+    if (!val_is_con(v)) { NK_PUT('?'); return; }
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    if (c->hdr.tag == S_ANON && c->hdr.len == 0) { NK_PUT('A'); return; }
+    if (c->hdr.tag == S_STR && c->hdr.len == 2) {
+        NK_PUT('S');
+        kc_name_key_buf(c->fields[0], buf, len, cap);
+        NK_PUT('(');
+        Val cs = c->fields[1];
+        bool first = true;
+        while (val_is_con(cs) && VAL_TO_OBJ(cs)->tag == S_CONS) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(cs);
+            if (!first) NK_PUT('_');
+            first = false;
+            char tmp[32];
+            int n = VAL_IS_SMALL(cell->fields[0])
+                ? snprintf(tmp, sizeof(tmp), "%" PRId64, VAL_TO_SMALL(cell->fields[0]))
+                : snprintf(tmp, sizeof(tmp), "?");
+            for (int i = 0; i < n; i++) NK_PUT(tmp[i]);
+            cs = cell->fields[1];
+        }
+        NK_PUT(')');
+        return;
+    }
+    if (c->hdr.tag == S_NUM && c->hdr.len == 2) {
+        NK_PUT('N');
+        kc_name_key_buf(c->fields[0], buf, len, cap);
+        NK_PUT('[');
+        Val k = c->fields[1];
+        if (VAL_IS_SMALL(k)) {
+            char tmp[32];
+            int n = snprintf(tmp, sizeof(tmp), "%" PRId64, VAL_TO_SMALL(k));
+            for (int i = 0; i < n; i++) NK_PUT(tmp[i]);
+        } else if (!VAL_IS_SMALL(k) && VAL_TO_OBJ(k)->kind == OBJ_BIGINT) {
+            BigInt *b = (BigInt *)VAL_TO_OBJ(k);
+            if (b->hdr.tag) NK_PUT('-');
+            NK_PUT('0'); NK_PUT('x');
+            for (uint32_t i = b->hdr.len; i > 0; i--) {
+                char tmp[16];
+                int n = snprintf(tmp, sizeof(tmp), "%08" PRIx32, b->limbs[i - 1]);
+                for (int j = 0; j < n; j++) NK_PUT(tmp[j]);
+            }
+        } else {
+            NK_PUT('?');
+        }
+        NK_PUT(']');
+        return;
+    }
+    if (c->hdr.tag == S_EXT && c->hdr.len == 1) {
+        NK_PUT('E');
+        kc_name_key_buf(c->fields[0], buf, len, cap);
+        return;
+    }
+    NK_PUT('?');
+    #undef NK_PUT
+}
+
+static char *kc_name_key(Val v) {
+    char *buf = NULL; size_t len = 0, cap = 0;
+    kc_name_key_buf(v, &buf, &len, &cap);
     if (!buf) { buf = (char *)xmalloc(1); }
     buf[len] = '\0';
     return buf;
@@ -2214,7 +2259,7 @@ static void failset_free(FailSet *fs) {
 static void failset_mark_list(FailSet *fs, Val names, uint8_t kind) {
     while (val_is_con(names) && VAL_TO_OBJ(names)->tag == S_CONS) {
         ConObj *c = (ConObj *)VAL_TO_OBJ(names);
-        char *s = kc_name_to_str(c->fields[0]);
+        char *s = kc_name_key(c->fields[0]);
         failset_put(fs, s, kind);
         free(s);
         names = c->fields[1];
@@ -2225,7 +2270,7 @@ static bool failset_any_in_list(const FailSet *fs, Val names) {
     if (fs->len == 0) return false;
     while (val_is_con(names) && VAL_TO_OBJ(names)->tag == S_CONS) {
         ConObj *c = (ConObj *)VAL_TO_OBJ(names);
-        char *s = kc_name_to_str(c->fields[0]);
+        char *s = kc_name_key(c->fields[0]);
         uint8_t k = failset_get(fs, s);
         free(s);
         if (k != 0) return true;
@@ -2268,7 +2313,7 @@ static uint8_t decl_failed_dep(const FailSet *fs, Val decl, uint32_t s_const) {
         vis[p] = cur; vlen++;
         ConObj *c = (ConObj *)VAL_TO_OBJ(cur);
         if (c->hdr.tag == s_const && c->hdr.len == 2) {
-            char *nm = kc_name_to_str(c->fields[0]);
+            char *nm = kc_name_key(c->fields[0]);
             uint8_t k = failset_get(fs, nm);
             free(nm);
             if (k > worst) { worst = k; if (worst == 2) break; }
@@ -2401,9 +2446,11 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             n_unk++;
             if (emit_tsv) {
                 fputs("VERDICT\t", stdout);
-                if (val_is_con(pnames) && VAL_TO_OBJ(pnames)->tag == S_CONS)
-                    print_kc_name(((ConObj *)VAL_TO_OBJ(pnames))->fields[0], stdout);
-                else fputc('?', stdout);
+                if (val_is_con(pnames) && VAL_TO_OBJ(pnames)->tag == S_CONS) {
+                    char *k = kc_name_key(((ConObj *)VAL_TO_OBJ(pnames))->fields[0]);
+                    fputs(k, stdout);
+                    free(k);
+                } else fputc('?', stdout);
                 fputs("\tUNKNOWN\tUNSUPPORTED\t\n", stdout);
             }
         } else if (it->hdr.tag == S_CHECK) {
@@ -2448,8 +2495,12 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                                 ConObj *ac = (ConObj *)VAL_TO_OBJ(ax);
                                 char *aname = kc_name_to_str(ac->fields[0]);
                                 axiom_set_add(&seen_axioms, &n_axioms, &cap_axioms, aname);
-                                if (emit_tsv) axiom_set_add(&decl_ax, &n_dax, &cap_dax, aname);
                                 free(aname);
+                                if (emit_tsv) {
+                                    char *akey = kc_name_key(ac->fields[0]);
+                                    axiom_set_add(&decl_ax, &n_dax, &cap_dax, akey);
+                                    free(akey);
+                                }
                                 if (no_axioms) policy_fail = true;
                                 ax = ac->fields[1];
                             }
@@ -2474,9 +2525,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 }
             }
             if (emit_tsv) {
-                fputs("VERDICT\t", stdout);
-                print_kc_name(vname, stdout);
-                printf("\t%s\t%s\t", st_str, cat_str);
+                char *vkey = kc_name_key(vname);
+                printf("VERDICT\t%s\t%s\t%s\t", vkey, st_str, cat_str);
+                free(vkey);
                 if (n_dax > 0) {
                     qsort(decl_ax, n_dax, sizeof(char *), cmp_cstr);
                     for (size_t i = 0; i < n_dax; i++) {

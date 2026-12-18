@@ -1,6 +1,14 @@
 # Correctness argument: the KC kernel implements Lean's type theory
 
-Status: structure defined 2026-12-01; the KC kernel (M1+M2, M3, M2-LIT literals and I-NESTED nested inductive types), the KC export reader `kernel/export.kc` (ARCHITECTURE.md ADR-024) and their contracts exist since 2026-12-01. **All 23 obligations are discharged as written prose proofs (`doc/proofs/O-*.md`, 2026-12-13), and all 22 KC kernel obligations are mechanised sorry-free in Lean 4 v4.36.0 directly over the auto-exported KC AST (`meta/proofs/*.lean`), composed into `O_END_TO_END_kernel_sound` over the unified 516-function `KCModel` (`meta/proofs/O_END_TO_END.lean`), and self-verified by Lean4Lisp across CL, KC-Lisp, and `kc/ref/interp.c` (`make meta-proofs-lean`, `make meta-self-verify`).** This document is the third of three specifications:
+Status: structure defined 2026-12-01; the KC kernel (M1+M2, M3, M2-LIT literals and I-NESTED nested inductive types), the KC export reader `kernel/export.kc` (ARCHITECTURE.md ADR-024) and their contracts exist since 2026-12-01. **All 23 obligations are discharged as written prose proofs (`doc/proofs/O-*.md`, 2026-12-13). All 22 KC kernel obligations also have sorry-free Lean 4 v4.36.0 mechanisations directly over the auto-exported KC AST (`meta/proofs/*.lean`), composed in `meta/proofs/O_END_TO_END.lean` and self-verified by Lean4Lisp across CL, KC-Lisp, and `kc/ref/interp.c` (`make meta-proofs-lean`, `make meta-self-verify`).**
+
+> **Scope of the Lean 4 mechanisation (important):**
+> - **Unconditional mechanised proofs:** `O-ENV-1` (AVL invariants, total `name-compare`), `O-LVL-1` & `O-LVL-2` (level decision procedure & substitution), `O-SUB-1/2/3` (locally nameless substitution & `bvars-below?`), `O-QUOT-1` (Q-INIT provenance & canonical types), and `O-LIT-2` (`natop-compute` across all 14 `Nat` ops).
+> - **Mechanised conditional refinement (not yet instantiated against an independent declarative Lean type theory):** `O-CORE` (`O-STR-1`, `O-RED-1`, `O-CONV-1`, `O-INF-1`), `O-DECL-1`, `O-IND-1..6`, `O-NEST-1`, and `O_END_TO_END_kernel_sound` are parameterised by abstract `TypeTheory` / `LiteralTheory` hypotheses (including `nat_step_defeq`), and `CheckBlockOk` still retains some operational `Eval` conjuncts for inductive sub-checks.
+> - **Reader scope (`O-READ-1`):** `O_READ_1_read_export_sound` mechanises header/version/JSON-key/index-table invariants and output item well-formedness (`WFInputItem`), not yet an independent denotational correspondence `denoteExport lines = items` ruling out dropped records.
+> - **Interpreter (`O-INT-1`):** written prose proof (`doc/proofs/O-INT.md`), not mechanised.
+
+This document is the third of three specifications:
 
 | # | Specification | Document |
 |---|---|---|
@@ -69,7 +77,7 @@ Each line is one proof obligation. Status values:
 - **sketched**: a written argument that is not mechanised;
 - **tested**: property tests only;
 - **proved**: a complete written proof;
-- **mechanised**: sorry-free Lean 4 v4.36.0 proof directly over the auto-exported KC AST (`meta/proofs/`), composed in `O_END_TO_END.lean` and self-verified by Lean4Lisp (`make meta-self-verify`).
+- **mechanised**: sorry-free Lean 4 v4.36.0 proof directly over the auto-exported KC AST (`meta/proofs/`), composed in `O_END_TO_END.lean` and self-verified by Lean4Lisp (`make meta-self-verify`); see the Scope note above for unconditional vs conditional-refinement status.
 
 The contract column names the KC functions whose CONTRACT headers state the obligation; the proof of the obligation is the proof of those contracts. `tcb-kc-every-function-has-contract` (test/test-tcb.lisp) checks that every KC kernel function has a contract with `pre`, `post`, `rule` and `uses` lines, and that every rule tag exists in the documents.
 

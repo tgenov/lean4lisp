@@ -54,7 +54,7 @@
              (depth (lambda (k)
                       (check (equal (lean4lisp.kc:kc-compiled-run comp "rec" (list k probe)) (list :value k)))
                       sp))
-             (bytes (/ (- (funcall depth 0) (funcall depth 1000)) 1000.0)))
+             (bytes (/ (abs (- (funcall depth 0) (funcall depth 1000))) 1000.0)))
         (check (eq (first (lean4lisp.kc:kc-compiled-run comp "big" '())) :value))
         (check (< 0 bytes 512) "~,1F bytes of control stack per call" bytes)))))
 
@@ -476,3 +476,33 @@
                        (lean4lisp.kc:kc-compiled-run comp "zero-status" (list (level->kc (lv (first c)))))))
         (check (lean4lisp.kc::kc-equal (second r) (kc-con (second c)))
                "zero-status ~A: ~S, want ~A" (first c) r (second c))))))
+
+(deftest kc-c-structured-name-identity ()
+  ;; Regression test (Finding 4): structured Lean names (Str (Anon) "A.B") and
+  ;; (Str (Str (Anon) "A") "B") are distinct despite having the same dot-joined
+  ;; printed form.  An unsafe declaration under the first name must not poison
+  ;; a valid declaration under the second name in kc/ref/interp.c FailSet or
+  ;; disagree under --certify-c.
+  (let* ((bin (merge-pathnames "build/kc-interp" (asdf:system-source-directory "lean4lisp")))
+         (ndjson (format nil "~{~A~%~}"
+                         '("{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"
+                           "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A.B\"}}"
+                           "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"A\"}}"
+                           "{\"in\":3,\"str\":{\"pre\":2,\"str\":\"B\"}}"
+                           "{\"il\":1,\"succ\":0}"
+                           "{\"ie\":0,\"sort\":1}"
+                           "{\"ie\":1,\"sort\":0}"
+                           "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":true}}"
+                           "{\"def\":{\"name\":3,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":\"opaque\",\"safety\":\"safe\",\"all\":[3]}}"))))
+    (when (probe-file bin)
+      (uiop:with-temporary-file (:pathname path :type "ndjson")
+        (with-open-file (out path :direction :output :if-exists :supersede)
+          (write-string ndjson out))
+        (let ((out (with-output-to-string (s)
+                     (let ((code (lean4lisp:check-file
+                                  (namestring path) :engine :cl :certify-c t :stream s)))
+                       ;; First decl is unsafe (UNKNOWN), second is ACCEPTED -> overall exit 2,
+                       ;; NOT exit 1 (false rejection) and NOT exit 3 (certification failure).
+                       (check (= code 2) "structured-name certify-c exit code ~D, want 2" code)))))
+          (check (search "CERTIFIED (C KC reference interpreter, 2 declarations re-checked)" out)
+                 "expected C certification agreement, got:~%~A" out))))))

@@ -115,6 +115,26 @@ locale of the process is."
         collect (subseq line start pos)
         while pos do (setf start (1+ pos))))
 
+(defun %name-to-key (n)
+  "Injective ASCII key for structured Lean names, matching kc_name_key() in kc/ref/interp.c."
+  (let ((comp (name-component n)))
+    (cond
+      ((null comp) "A")
+      ((stringp comp)
+       (with-output-to-string (out)
+         (write-char #\S out)
+         (write-string (%name-to-key (name-prefix n)) out)
+         (write-char #\( out)
+         (loop for i below (length comp)
+               do (when (> i 0) (write-char #\_ out))
+                  (format out "~D" (char-code (char comp i))))
+         (write-char #\) out)))
+      ((integerp comp)
+       (if (and (<= (- (expt 2 62)) comp) (< comp (expt 2 62)))
+           (format nil "N~A[~D]" (%name-to-key (name-prefix n)) comp)
+           (format nil "N~A[~:[~;-~]0x~(~X~)]" (%name-to-key (name-prefix n)) (< comp 0) (abs comp))))
+      (t "?"))))
+
 (defun %certify-with-c (octets verdicts fuel policy nat-extension)
   "Re-read OCTETS and re-check every declaration in the standalone C11 KC
 reference interpreter (kc/ref/interp.c).  Compares name, status, category,
@@ -184,11 +204,11 @@ axioms, and extensions.  Return (VALUES report count)."
                       (loop for v in verdicts
                             for cv in c-verdicts
                             for idx from 1
-                            do (let* ((ename (if (verdict-name v) (name-to-string (verdict-name v)) "?"))
+                            do (let* ((ename (if (verdict-name v) (%name-to-key (verdict-name v)) "?"))
                                       (estatus (string-upcase (symbol-name (verdict-status v))))
                                       (ecat (string-upcase (symbol-name (verdict-category v))))
                                       (eax (format nil "~{~A~^,~}"
-                                                   (cl:sort (mapcar #'name-to-string (verdict-axioms v)) #'string<)))
+                                                   (cl:sort (mapcar #'%name-to-key (verdict-axioms v)) #'string<)))
                                       (eexts (verdict-extensions v))
                                       (cname (first cv))
                                       (cstatus (second cv))
