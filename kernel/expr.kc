@@ -66,23 +66,31 @@
 ; ------------------------------------------------------------------
 ; Closedness (D-CLOSED)
 
+;; CONTRACT  bvar-range
+;;   pre:  e an expression
+;;   post: 0 if e has no loose bound variable, else 1 + the greatest
+;;         loose bound variable index occurring in e.
+;;   rule: D-CLOSED
+;;   uses: int-max
+(define-memo (bvar-range e)
+  (match e
+    ((BVar i) (if (< i 0) 0 (+ i 1)))
+    ((App f a) (int-max (bvar-range f) (bvar-range a)))
+    ((Lam d b) (int-max (bvar-range d) (int-max 0 (- (bvar-range b) 1))))
+    ((Pi d b) (int-max (bvar-range d) (int-max 0 (- (bvar-range b) 1))))
+    ((Let t v b) (int-max (bvar-range t)
+                          (int-max (bvar-range v) (int-max 0 (- (bvar-range b) 1)))))
+    ((Proj s i x) (bvar-range x))
+    (_ 0)))
+
 ;; CONTRACT  bvars-below?
 ;;   pre:  e an expression, off ≥ 0
 ;;   post: (True) iff every loose bound variable of e, seen under off
 ;;         binders, has index < off.  So (bvars-below? e 0) iff e has no
 ;;         loose bound variable.
 ;;   rule: D-CLOSED
-;;   uses: none
-(define-memo (bvars-below? e off)
-  (match e
-    ((BVar i) (< i off))
-    ((App f a) (and (bvars-below? f off) (bvars-below? a off)))
-    ((Lam d b) (and (bvars-below? d off) (bvars-below? b (+ off 1))))
-    ((Pi d b) (and (bvars-below? d off) (bvars-below? b (+ off 1))))
-    ((Let t v b) (and (bvars-below? t off)
-                      (and (bvars-below? v off) (bvars-below? b (+ off 1)))))
-    ((Proj s i x) (bvars-below? x off))
-    (_ (True))))
+;;   uses: bvar-range, not
+(define (bvars-below? e off) (not (< off (bvar-range e))))
 
 ;; CONTRACT  has-fvar?
 ;;   pre:  e an expression

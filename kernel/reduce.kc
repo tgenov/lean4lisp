@@ -30,13 +30,18 @@
 ;;         R-PROJ, R-IOTA, R-QUOT at the head of the application spine of e;
 ;;         (None) if no such step applies.  e' satisfies ENC-2 and ENC-3.
 ;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR, R-PROJ, R-IOTA, R-QUOT (O-RED-1)
-;;   uses: app-head, app-args, apply-args, instantiate, scope-local,
-;;         proj-step, const-step
+;;   uses: app-head, app-args, apply-args, beta-step, bvars-below?,
+;;         instantiate, scope-local, proj-step, const-step
 (define (head-step s e)
   (let* ((f (app-head e)) (args (app-args e)))
     (match f
       ((Lam d b) (match args                                          ; R-BETA
-                   ((Cons a rest) (Some (apply-args (instantiate b a) rest)))
+                   ((Cons a rest)
+                    (match rest
+                      ((Nil) (Some (instantiate b a)))
+                      (_ (if (bvars-below? a 0)
+                             (Some (beta-step b rest (Cons a (Nil))))
+                             (Some (apply-args (instantiate b a) rest))))))
                    ((Nil) (None))))
       ((Let t v b) (Some (apply-args (instantiate b v) args)))         ; R-ZETA
       ((FVar k) (match (scope-local s k)
@@ -49,6 +54,24 @@
                       ((Nil) (None))
                       (_ (const-step s e c ls args))))                 ; R-IOTA, R-QUOT
       (_ (None)))))
+
+;; CONTRACT  beta-step
+;;   pre:  acc is a non-empty list of closed arguments (innermost-first)
+;;         already peeled from outer Lam binders; body is the current Lam body;
+;;         args are the remaining application arguments.
+;;   post: (apply-args body[acc ++ peeled] remaining-args), reducing all
+;;         consecutive Lam/App beta redexes in a single substitution pass.
+;;   rule: R-BETA (iterated)
+;;   uses: apply-args, bvars-below?, instantiate-many
+(define (beta-step body args acc)
+  (match body
+    ((Lam d b) (match args
+                 ((Cons a rest)
+                  (if (bvars-below? a 0)
+                      (beta-step b rest (Cons a acc))
+                      (apply-args (instantiate-many body acc) args)))
+                 ((Nil) (instantiate-many body acc))))
+    (_ (apply-args (instantiate-many body acc) args))))
 
 ;; CONTRACT  whnf-core
 ;;   pre:  as head-step

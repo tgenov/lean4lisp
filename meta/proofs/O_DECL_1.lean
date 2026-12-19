@@ -580,6 +580,7 @@ structure DeclProg (p : Prog) : Prop where
   l_name_insert       : lookupProg p "name-insert" = some fn_name_insert
   l_name_union        : lookupProg p "name-union" = some fn_name_union
   l_int_max           : lookupProg p "int-max" = some fn_int_max
+  l_bvar_range        : lookupProg p "bvar-range" = some fn_bvar_range
   l_bvars_below_p     : lookupProg p "bvars-below?" = some fn_bvars_below_p
   l_has_fvar_p        : lookupProg p "has-fvar?" = some fn_has_fvar_p
   l_constants_of      : lookupProg p "constants-of" = some fn_constants_of
@@ -645,6 +646,7 @@ theorem declProg_KCSlice : DeclProg prog where
   l_name_insert       := lookup_name_insert
   l_name_union        := lookup_name_union
   l_int_max           := O_ENV_1.lookup_int_max
+  l_bvar_range        := O_SUB_3.lookup_bvar_range
   l_bvars_below_p     := lookup_bvars_below_p
   l_has_fvar_p        := lookup_has_fvar_p
   l_constants_of      := lookup_constants_of
@@ -1154,94 +1156,133 @@ theorem eval_check_uparams_inv {p : Prog} (hp : DeclProg p) {us r : Val}
 
 /-! ### 8. D-CLOSED (`bvars-below?`, `has-fvar?`, `check-closed`) -/
 
-private theorem eval_bvars_below_true_sound {p : Prog} (hp : DeclProg p) :
-    ∀ (e : MExpr) (off : Int),
-      Eval p [("e", encodeExpr e), ("off", Val.int off)] fn_bvars_below_p.body
-        (Result.val (Val.con "True" [])) →
-      e.bvarsBelow off = true
-  | .bvar i, off, h => by
-      unfold fn_bvars_below_p at h; dsimp only at h
+private theorem eval_bvar_range_sound {p : Prog} (hp : DeclProg p) :
+    ∀ (e : MExpr) (r : Val),
+      Eval p [("e", encodeExpr e)] fn_bvar_range.body (Result.val r) →
+      r = Val.int e.bvarRange
+  | .bvar i, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
       rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
       cases eval_var_eq hve rfl
       have hb := matchClause_con_hit rfl hme
-      rcases eval_prim_inv hb with ⟨vs, hvs, hpr⟩
+      rcases eval_matchE_inv hb with ⟨vc, hvc, hmc⟩
+      rcases eval_prim_inv hvc with ⟨vs, hvs, hpr⟩
       rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
-      cases eval_var_eq h1 rfl; cases eval_var_eq h2 rfl
-      simp only [evalPrim] at hpr
-      by_cases hlt : i < off
-      · simp [MExpr.bvarsBelow, hlt]
-      · simp [hlt, boolVal] at hpr
-  | .fvar _, _, _ => rfl
-  | .sort _, _, _ => rfl
-  | .const _ _, _, _ => rfl
-  | .natLit _, _, _ => rfl
-  | .strLit _, _, _ => rfl
-  | .app f a, off, h => by
-      unfold fn_bvars_below_p at h; dsimp only at h
+      cases eval_var_eq h1 rfl
+      have := eval_int_inv h2; injection this with hv2; subst hv2
+      simp only [evalPrim] at hpr; injection hpr with hvc'; subst hvc'
+      by_cases hlt : i < 0
+      · simp only [hlt, boolVal] at hmc
+        have h0 := matchClause_con_hit rfl hmc
+        have := eval_int_inv h0; injection this with hr; subst hr
+        simp [MExpr.bvarRange, hlt]
+      · simp only [hlt, boolVal] at hmc
+        have hmc2 := matchClause_con_miss (by decide) hmc
+        have h1' := matchClause_con_hit rfl hmc2
+        rcases eval_prim_inv h1' with ⟨pvs, hpvs, hpp⟩
+        rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+        cases eval_var_eq hp1 rfl
+        have := eval_int_inv hp2; injection this with hp2'; subst hp2'
+        simp only [evalPrim] at hpp; injection hpp with hr; subst hr
+        simp [MExpr.bvarRange, hlt]
+  | .fvar _, r, h | .sort _, r, h | .const _ _, r, h | .natLit _, r, h | .strLit _, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
+      rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
+      cases eval_var_eq hve rfl
+      have hm2 := matchClause_con_miss (by decide) hme
+      have hm3 := matchClause_con_miss (by decide) hm2
+      have hm4 := matchClause_con_miss (by decide) hm3
+      have hm5 := matchClause_con_miss (by decide) hm4
+      have hm6 := matchClause_con_miss (by decide) hm5
+      have hm7 := matchClause_con_miss (by decide) hm6
+      have hb := matchClause_default_inv hm7
+      have := eval_int_inv hb; injection this
+  | .app f a, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
       rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
       cases eval_var_eq hve rfl
       have hm2 := matchClause_con_miss (by decide) hme
       have hb := matchClause_con_hit rfl hm2
-      rcases eval_and_true_inv hb with ⟨hf, ha⟩
+      rcases eval_global_inv hb with ⟨mvs, md, hmvs, hmlook, _, hmbody⟩
+      rw [hp.l_int_max] at hmlook; injection hmlook with hmd; subst hmd
+      rcases evalList_2_inv hmvs with ⟨vf, va, rfl, hf, ha⟩
       rcases eval_global_inv hf with ⟨fvs, fd, hfvs, hflook, _, hfbody⟩
-      rw [hp.l_bvars_below_p] at hflook; injection hflook with hfd; subst hfd
-      rcases evalList_2_inv hfvs with ⟨f1, f2, rfl, hf1, hf2⟩
-      cases eval_var_eq hf1 rfl; cases eval_var_eq hf2 rfl
+      rw [hp.l_bvar_range] at hflook; injection hflook with hfd; subst hfd
+      rcases evalList_1_inv hfvs with ⟨f1, rfl, hf1⟩
+      cases eval_var_eq hf1 rfl
+      have hvf := eval_bvar_range_sound hp f vf hfbody; subst hvf
       rcases eval_global_inv ha with ⟨avs, ad, havs, halook, _, habody⟩
-      rw [hp.l_bvars_below_p] at halook; injection halook with had; subst had
-      rcases evalList_2_inv havs with ⟨a1, a2, rfl, ha1, ha2⟩
-      cases eval_var_eq ha1 rfl; cases eval_var_eq ha2 rfl
-      simp [MExpr.bvarsBelow, eval_bvars_below_true_sound hp f off hfbody,
-            eval_bvars_below_true_sound hp a off habody]
-  | .lam d b, off, h => by
-      unfold fn_bvars_below_p at h; dsimp only at h
+      rw [hp.l_bvar_range] at halook; injection halook with had; subst had
+      rcases evalList_1_inv havs with ⟨a1, rfl, ha1⟩
+      cases eval_var_eq ha1 rfl
+      have hva := eval_bvar_range_sound hp a va habody; subst hva
+      have hmax := eval_int_max_inv hmbody
+      rw [hmax]; simp only [MExpr.bvarRange]; congr 1; omega
+  | .lam d b, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
       rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
       cases eval_var_eq hve rfl
       have hm2 := matchClause_con_miss (by decide) hme
       have hm3 := matchClause_con_miss (by decide) hm2
       have hb := matchClause_con_hit rfl hm3
-      rcases eval_and_true_inv hb with ⟨hd, hbd⟩
+      rcases eval_global_inv hb with ⟨mvs, md, hmvs, hmlook, _, hmbody⟩
+      rw [hp.l_int_max] at hmlook; injection hmlook with hmd; subst hmd
+      rcases evalList_2_inv hmvs with ⟨vd, vb0, rfl, hd, hb0⟩
       rcases eval_global_inv hd with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
-      rw [hp.l_bvars_below_p] at hdlook; injection hdlook with hdd; subst hdd
-      rcases evalList_2_inv hdvs with ⟨d1, d2, rfl, hd1, hd2⟩
-      cases eval_var_eq hd1 rfl; cases eval_var_eq hd2 rfl
-      rcases eval_global_inv hbd with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
-      rw [hp.l_bvars_below_p] at hblook; injection hblook with hbd'; subst hbd'
-      rcases evalList_2_inv hbvs with ⟨b1, b2, rfl, hb1, hb2⟩
-      cases eval_var_eq hb1 rfl
-      rcases eval_prim_inv hb2 with ⟨pvs, hpvs, hpp⟩
-      rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
-      cases eval_var_eq hp1 rfl
-      have := eval_int_inv hp2; injection this with hp2'; subst hp2'
-      simp only [evalPrim] at hpp; injection hpp with hb2'; subst hb2'
-      simp [MExpr.bvarsBelow, eval_bvars_below_true_sound hp d off hdbody,
-            eval_bvars_below_true_sound hp b (off + 1) hbbody]
-  | .pi d b, off, h => by
-      unfold fn_bvars_below_p at h; dsimp only at h
+      rw [hp.l_bvar_range] at hdlook; injection hdlook with hdd; subst hdd
+      rcases evalList_1_inv hdvs with ⟨d1, rfl, hd1⟩
+      cases eval_var_eq hd1 rfl
+      have hvd := eval_bvar_range_sound hp d vd hdbody; subst hvd
+      rcases eval_global_inv hb0 with ⟨m2vs, m2d, hm2vs, hm2look, _, hm2body⟩
+      rw [hp.l_int_max] at hm2look; injection hm2look with hm2d; subst hm2d
+      rcases evalList_2_inv hm2vs with ⟨v0, vb1, rfl, h0, hb1⟩
+      have := eval_int_inv h0; injection this with hv0; subst hv0
+      rcases eval_prim_inv hb1 with ⟨pvs, hpvs, hpp⟩
+      rcases evalList_2_inv hpvs with ⟨vb, v1, rfl, hgb, h1⟩
+      have := eval_int_inv h1; injection this with hv1; subst hv1
+      rcases eval_global_inv hgb with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
+      rw [hp.l_bvar_range] at hblook; injection hblook with hbd; subst hbd
+      rcases evalList_1_inv hbvs with ⟨b1, rfl, hb1'⟩
+      cases eval_var_eq hb1' rfl
+      have hvb := eval_bvar_range_sound hp b vb hbbody; subst hvb
+      simp only [evalPrim] at hpp; injection hpp with hvb1; subst hvb1
+      have hm2 := eval_int_max_inv hm2body; subst hm2
+      have hm1 := eval_int_max_inv hmbody
+      rw [hm1]; simp only [MExpr.bvarRange]; congr 1; omega
+  | .pi d b, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
       rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
       cases eval_var_eq hve rfl
       have hm2 := matchClause_con_miss (by decide) hme
       have hm3 := matchClause_con_miss (by decide) hm2
       have hm4 := matchClause_con_miss (by decide) hm3
       have hb := matchClause_con_hit rfl hm4
-      rcases eval_and_true_inv hb with ⟨hd, hbd⟩
+      rcases eval_global_inv hb with ⟨mvs, md, hmvs, hmlook, _, hmbody⟩
+      rw [hp.l_int_max] at hmlook; injection hmlook with hmd; subst hmd
+      rcases evalList_2_inv hmvs with ⟨vd, vb0, rfl, hd, hb0⟩
       rcases eval_global_inv hd with ⟨dvs, dd, hdvs, hdlook, _, hdbody⟩
-      rw [hp.l_bvars_below_p] at hdlook; injection hdlook with hdd; subst hdd
-      rcases evalList_2_inv hdvs with ⟨d1, d2, rfl, hd1, hd2⟩
-      cases eval_var_eq hd1 rfl; cases eval_var_eq hd2 rfl
-      rcases eval_global_inv hbd with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
-      rw [hp.l_bvars_below_p] at hblook; injection hblook with hbd'; subst hbd'
-      rcases evalList_2_inv hbvs with ⟨b1, b2, rfl, hb1, hb2⟩
-      cases eval_var_eq hb1 rfl
-      rcases eval_prim_inv hb2 with ⟨pvs, hpvs, hpp⟩
-      rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
-      cases eval_var_eq hp1 rfl
-      have := eval_int_inv hp2; injection this with hp2'; subst hp2'
-      simp only [evalPrim] at hpp; injection hpp with hb2'; subst hb2'
-      simp [MExpr.bvarsBelow, eval_bvars_below_true_sound hp d off hdbody,
-            eval_bvars_below_true_sound hp b (off + 1) hbbody]
-  | .letE t x b, off, h => by
-      unfold fn_bvars_below_p at h; dsimp only at h
+      rw [hp.l_bvar_range] at hdlook; injection hdlook with hdd; subst hdd
+      rcases evalList_1_inv hdvs with ⟨d1, rfl, hd1⟩
+      cases eval_var_eq hd1 rfl
+      have hvd := eval_bvar_range_sound hp d vd hdbody; subst hvd
+      rcases eval_global_inv hb0 with ⟨m2vs, m2d, hm2vs, hm2look, _, hm2body⟩
+      rw [hp.l_int_max] at hm2look; injection hm2look with hm2d; subst hm2d
+      rcases evalList_2_inv hm2vs with ⟨v0, vb1, rfl, h0, hb1⟩
+      have := eval_int_inv h0; injection this with hv0; subst hv0
+      rcases eval_prim_inv hb1 with ⟨pvs, hpvs, hpp⟩
+      rcases evalList_2_inv hpvs with ⟨vb, v1, rfl, hgb, h1⟩
+      have := eval_int_inv h1; injection this with hv1; subst hv1
+      rcases eval_global_inv hgb with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
+      rw [hp.l_bvar_range] at hblook; injection hblook with hbd; subst hbd
+      rcases evalList_1_inv hbvs with ⟨b1, rfl, hb1'⟩
+      cases eval_var_eq hb1' rfl
+      have hvb := eval_bvar_range_sound hp b vb hbbody; subst hvb
+      simp only [evalPrim] at hpp; injection hpp with hvb1; subst hvb1
+      have hm2 := eval_int_max_inv hm2body; subst hm2
+      have hm1 := eval_int_max_inv hmbody
+      rw [hm1]; simp only [MExpr.bvarRange]; congr 1; omega
+  | .letE t x b, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
       rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
       cases eval_var_eq hve rfl
       have hm2 := matchClause_con_miss (by decide) hme
@@ -1249,30 +1290,41 @@ private theorem eval_bvars_below_true_sound {p : Prog} (hp : DeclProg p) :
       have hm4 := matchClause_con_miss (by decide) hm3
       have hm5 := matchClause_con_miss (by decide) hm4
       have hb := matchClause_con_hit rfl hm5
-      rcases eval_and_true_inv hb with ⟨ht, hxb⟩
-      rcases eval_and_true_inv hxb with ⟨hx, hbd⟩
+      rcases eval_global_inv hb with ⟨mvs, md, hmvs, hmlook, _, hmbody⟩
+      rw [hp.l_int_max] at hmlook; injection hmlook with hmd; subst hmd
+      rcases evalList_2_inv hmvs with ⟨vt, vxb, rfl, ht, hxb⟩
       rcases eval_global_inv ht with ⟨tvs, td, htvs, htlook, _, htbody⟩
-      rw [hp.l_bvars_below_p] at htlook; injection htlook with htd; subst htd
-      rcases evalList_2_inv htvs with ⟨t1, t2, rfl, ht1, ht2⟩
-      cases eval_var_eq ht1 rfl; cases eval_var_eq ht2 rfl
+      rw [hp.l_bvar_range] at htlook; injection htlook with htd; subst htd
+      rcases evalList_1_inv htvs with ⟨t1, rfl, ht1⟩
+      cases eval_var_eq ht1 rfl
+      have hvt := eval_bvar_range_sound hp t vt htbody; subst hvt
+      rcases eval_global_inv hxb with ⟨m2vs, m2d, hm2vs, hm2look, _, hm2body⟩
+      rw [hp.l_int_max] at hm2look; injection hm2look with hm2d; subst hm2d
+      rcases evalList_2_inv hm2vs with ⟨vx, vb0, rfl, hx, hb0⟩
       rcases eval_global_inv hx with ⟨xvs, xd, hxvs, hxlook, _, hxbody⟩
-      rw [hp.l_bvars_below_p] at hxlook; injection hxlook with hxd; subst hxd
-      rcases evalList_2_inv hxvs with ⟨x1, x2, rfl, hx1, hx2⟩
-      cases eval_var_eq hx1 rfl; cases eval_var_eq hx2 rfl
-      rcases eval_global_inv hbd with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
-      rw [hp.l_bvars_below_p] at hblook; injection hblook with hbd'; subst hbd'
-      rcases evalList_2_inv hbvs with ⟨b1, b2, rfl, hb1, hb2⟩
-      cases eval_var_eq hb1 rfl
-      rcases eval_prim_inv hb2 with ⟨pvs, hpvs, hpp⟩
-      rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
-      cases eval_var_eq hp1 rfl
-      have := eval_int_inv hp2; injection this with hp2'; subst hp2'
-      simp only [evalPrim] at hpp; injection hpp with hb2'; subst hb2'
-      simp [MExpr.bvarsBelow, eval_bvars_below_true_sound hp t off htbody,
-            eval_bvars_below_true_sound hp x off hxbody,
-            eval_bvars_below_true_sound hp b (off + 1) hbbody]
-  | .proj _ _ x, off, h => by
-      unfold fn_bvars_below_p at h; dsimp only at h
+      rw [hp.l_bvar_range] at hxlook; injection hxlook with hxd; subst hxd
+      rcases evalList_1_inv hxvs with ⟨x1, rfl, hx1⟩
+      cases eval_var_eq hx1 rfl
+      have hvx := eval_bvar_range_sound hp x vx hxbody; subst hvx
+      rcases eval_global_inv hb0 with ⟨m3vs, m3d, hm3vs, hm3look, _, hm3body⟩
+      rw [hp.l_int_max] at hm3look; injection hm3look with hm3d; subst hm3d
+      rcases evalList_2_inv hm3vs with ⟨v0, vb1, rfl, h0, hb1⟩
+      have := eval_int_inv h0; injection this with hv0; subst hv0
+      rcases eval_prim_inv hb1 with ⟨pvs, hpvs, hpp⟩
+      rcases evalList_2_inv hpvs with ⟨vb, v1, rfl, hgb, h1⟩
+      have := eval_int_inv h1; injection this with hv1; subst hv1
+      rcases eval_global_inv hgb with ⟨bvs, bd, hbvs, hblook, _, hbbody⟩
+      rw [hp.l_bvar_range] at hblook; injection hblook with hbd; subst hbd
+      rcases evalList_1_inv hbvs with ⟨b1, rfl, hb1'⟩
+      cases eval_var_eq hb1' rfl
+      have hvb := eval_bvar_range_sound hp b vb hbbody; subst hvb
+      simp only [evalPrim] at hpp; injection hpp with hvb1; subst hvb1
+      have hm3 := eval_int_max_inv hm3body; subst hm3
+      have hm2 := eval_int_max_inv hm2body; subst hm2
+      have hm1 := eval_int_max_inv hmbody
+      rw [hm1]; simp only [MExpr.bvarRange]; congr 1; omega
+  | .proj _ _ x, r, h => by
+      unfold fn_bvar_range at h; dsimp only at h
       rcases eval_matchE_inv h with ⟨ve, hve, hme⟩
       cases eval_var_eq hve rfl
       have hm2 := matchClause_con_miss (by decide) hme
@@ -1282,10 +1334,35 @@ private theorem eval_bvars_below_true_sound {p : Prog} (hp : DeclProg p) :
       have hm6 := matchClause_con_miss (by decide) hm5
       have hb := matchClause_con_hit rfl hm6
       rcases eval_global_inv hb with ⟨xvs, xd, hxvs, hxlook, _, hxbody⟩
-      rw [hp.l_bvars_below_p] at hxlook; injection hxlook with hxd; subst hxd
-      rcases evalList_2_inv hxvs with ⟨x1, x2, rfl, hx1, hx2⟩
-      cases eval_var_eq hx1 rfl; cases eval_var_eq hx2 rfl
-      exact eval_bvars_below_true_sound hp x off hxbody
+      rw [hp.l_bvar_range] at hxlook; injection hxlook with hxd; subst hxd
+      rcases evalList_1_inv hxvs with ⟨x1, rfl, hx1⟩
+      cases eval_var_eq hx1 rfl
+      exact eval_bvar_range_sound hp x r hxbody
+
+private theorem eval_bvars_below_true_sound {p : Prog} (hp : DeclProg p)
+    (e : MExpr) (off : Int) (hoff : 0 ≤ off)
+    (h : Eval p [("e", encodeExpr e), ("off", Val.int off)] fn_bvars_below_p.body
+      (Result.val (Val.con "True" []))) :
+    e.bvarsBelow off = true := by
+  unfold fn_bvars_below_p at h; dsimp only at h
+  rcases eval_global_inv h with ⟨nvs, nd, hnvs, hnlook, _, hnbody⟩
+  rw [hp.l_not] at hnlook; injection hnlook with hnd; subst hnd
+  rcases evalList_1_inv hnvs with ⟨vc, rfl, hvc⟩
+  rcases eval_not_inv hnbody with ⟨_, hbad⟩ | ⟨rfl, _⟩
+  · simp at hbad
+  · rcases eval_prim_inv hvc with ⟨pvs, hpvs, hpp⟩
+    rcases evalList_2_inv hpvs with ⟨v1, v2, rfl, h1, h2⟩
+    cases eval_var_eq h1 rfl
+    rcases eval_global_inv h2 with ⟨rvs, rd, hrvs, hrlook, _, hrbody⟩
+    rw [hp.l_bvar_range] at hrlook; injection hrlook with hrd; subst hrd
+    rcases evalList_1_inv hrvs with ⟨r1, rfl, hr1⟩
+    cases eval_var_eq hr1 rfl
+    have hv2 := eval_bvar_range_sound hp e v2 hrbody; subst hv2
+    rw [MExpr.bvarRange_spec e off hoff]
+    simp only [evalPrim] at hpp
+    by_cases hlt : off < e.bvarRange
+    · simp [hlt, boolVal] at hpp
+    · simp [hlt]
 
 private theorem eval_has_fvar_false_sound {p : Prog} (hp : DeclProg p) :
     ∀ (e : MExpr),
@@ -1414,7 +1491,7 @@ theorem eval_check_closed_inv {p : Prog} (hp : DeclProg p) {e : MExpr} {r : Val}
   rw [hp.l_has_fvar_p] at hflook; injection hflook with hfd; subst hfd
   rcases evalList_1_inv hfvs with ⟨f1, rfl, hf1⟩
   cases eval_var_eq hf1 rfl
-  exact ⟨eval_bvars_below_true_sound hp e 0 hbbody,
+  exact ⟨eval_bvars_below_true_sound hp e 0 (by omega) hbbody,
          eval_has_fvar_false_sound hp e hfbody⟩
 
 /-! ### 9. Reducibility hint (`valid-hint?`, `check-hint`) -/

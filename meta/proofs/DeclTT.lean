@@ -346,6 +346,55 @@ inductive DeclInstantiateAt (v : Val) : Val → Int → Val → Prop where
 def DeclInstantiate (body v res : Val) : Prop :=
   DeclInstantiateAt v body 0 res
 
+/-- `DeclInstantiateManyAt revArgs e off res`: simultaneous capture-avoiding
+    substitution of closed values `revArgs` (innermost-first, length `n`) for
+    `(BVar off)` .. `(BVar (off + n - 1))` in `e`, lowering `(BVar i)` (`i ≥ off + n`) by `n`. -/
+inductive DeclInstantiateManyAt (revArgs : List Val) : Val → Int → Val → Prop where
+  | nil (e : Val) (off : Int) :
+      revArgs = [] →
+      DeclInstantiateManyAt revArgs e off e
+  | bvarsBelow (e : Val) (off : Int) :
+      DeclBvarsBelow e off true →
+      DeclInstantiateManyAt revArgs e off e
+  | bvarHit (i off : Int) (v : Val) :
+      off ≤ i → i < off + (revArgs.length : Int) →
+      revArgs[(i - off).toNat]? = some v →
+      DeclInstantiateManyAt revArgs (Val.con "BVar" [Val.int i]) off v
+  | bvarGt (i off : Int) :
+      off + (revArgs.length : Int) ≤ i →
+      DeclInstantiateManyAt revArgs (Val.con "BVar" [Val.int i]) off
+        (Val.con "BVar" [Val.int (i - (revArgs.length : Int))])
+  | bvarLt (i off : Int) :
+      i < off →
+      DeclInstantiateManyAt revArgs (Val.con "BVar" [Val.int i]) off (Val.con "BVar" [Val.int i])
+  | app (f a f' a' : Val) (off : Int) :
+      DeclInstantiateManyAt revArgs f off f' → DeclInstantiateManyAt revArgs a off a' →
+      DeclInstantiateManyAt revArgs (Val.con "App" [f, a]) off (Val.con "App" [f', a'])
+  | lam (d b d' b' : Val) (off : Int) :
+      DeclInstantiateManyAt revArgs d off d' → DeclInstantiateManyAt revArgs b (off + 1) b' →
+      DeclInstantiateManyAt revArgs (Val.con "Lam" [d, b]) off (Val.con "Lam" [d', b'])
+  | pi (d b d' b' : Val) (off : Int) :
+      DeclInstantiateManyAt revArgs d off d' → DeclInstantiateManyAt revArgs b (off + 1) b' →
+      DeclInstantiateManyAt revArgs (Val.con "Pi" [d, b]) off (Val.con "Pi" [d', b'])
+  | letE (t x b t' x' b' : Val) (off : Int) :
+      DeclInstantiateManyAt revArgs t off t' → DeclInstantiateManyAt revArgs x off x' →
+      DeclInstantiateManyAt revArgs b (off + 1) b' →
+      DeclInstantiateManyAt revArgs (Val.con "Let" [t, x, b]) off (Val.con "Let" [t', x', b'])
+  | proj (sn i x x' : Val) (off : Int) :
+      DeclInstantiateManyAt revArgs x off x' →
+      DeclInstantiateManyAt revArgs (Val.con "Proj" [sn, i, x]) off (Val.con "Proj" [sn, i, x'])
+  | other (e : Val) (off : Int) :
+      (∀ i, e ≠ Val.con "BVar" [i]) →
+      (∀ f a, e ≠ Val.con "App" [f, a]) →
+      (∀ d b, e ≠ Val.con "Lam" [d, b]) →
+      (∀ d b, e ≠ Val.con "Pi" [d, b]) →
+      (∀ t x b, e ≠ Val.con "Let" [t, x, b]) →
+      (∀ sn i x, e ≠ Val.con "Proj" [sn, i, x]) →
+      DeclInstantiateManyAt revArgs e off e
+
+def DeclInstantiateMany (body : Val) (revArgs : List Val) (res : Val) : Prop :=
+  DeclInstantiateManyAt revArgs body 0 res
+
 def DeclOpenBody (body : Val) (k : Int) (res : Val) : Prop :=
   DeclInstantiate body (Val.con "FVar" [Val.int k]) res
 
@@ -936,6 +985,11 @@ mutual
     | r_beta {E Δ : Val} {Γ : CtxData} {d b a res : Val} :
         DeclInstantiate b a res →
         DeclReduces E Δ Γ (Val.con "App" [Val.con "Lam" [d, b], a]) res
+    | r_beta_many {E Δ : Val} {Γ : CtxData} {ds : List Val} {body : Val} {as : List Val} {res : Val} :
+        ds.length = as.length →
+        (∀ a ∈ as, DeclBvarsBelow a 0 true) →
+        DeclInstantiateMany body as.reverse res →
+        DeclReduces E Δ Γ (applyArgs (ds.foldr (fun d b => Val.con "Lam" [d, b]) body) as) res
     | r_zeta {E Δ : Val} {Γ : CtxData} {t v b res : Val} :
         DeclInstantiate b v res →
         DeclReduces E Δ Γ (Val.con "Let" [t, v, b]) res

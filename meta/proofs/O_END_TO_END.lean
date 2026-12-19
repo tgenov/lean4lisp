@@ -173,14 +173,17 @@ theorem eval_restrict {S : String → Prop} {p₁ p₂ : Prog}
 inductive BaseFn : String → Prop where
   | abstract : BaseFn "abstract"
   | abstract_at : BaseFn "abstract-at"
+  | abstract_at_node : BaseFn "abstract-at-node"
   | adjoin : BaseFn "adjoin"
   | balance_factor : BaseFn "balance-factor"
+  | bvar_range : BaseFn "bvar-range"
   | bvars_below_p : BaseFn "bvars-below?"
   | codepoints_compare : BaseFn "codepoints-compare"
   | covered_p : BaseFn "covered?"
   | empty_env : BaseFn "empty-env"
   | env_insert : BaseFn "env-insert"
   | env_lookup : BaseFn "env-lookup"
+  | has_fvar_p : BaseFn "has-fvar?"
   | imax_rhs_params : BaseFn "imax-rhs-params"
   | insert_offset : BaseFn "insert-offset"
   | instantiate : BaseFn "instantiate"
@@ -234,10 +237,10 @@ local macro "prove_closed" : tactic =>
     | apply ClauseListClosedIn.nil
     | apply ClauseListClosedIn.con
     | apply ClauseListClosedIn.default
-    | exact BaseFn.abstract | exact BaseFn.abstract_at | exact BaseFn.adjoin
-    | exact BaseFn.balance_factor | exact BaseFn.bvars_below_p
+    | exact BaseFn.abstract | exact BaseFn.abstract_at | exact BaseFn.abstract_at_node | exact BaseFn.adjoin
+    | exact BaseFn.balance_factor | exact BaseFn.bvar_range | exact BaseFn.bvars_below_p
     | exact BaseFn.codepoints_compare | exact BaseFn.covered_p
-    | exact BaseFn.empty_env | exact BaseFn.env_insert | exact BaseFn.env_lookup
+    | exact BaseFn.empty_env | exact BaseFn.env_insert | exact BaseFn.env_lookup | exact BaseFn.has_fvar_p
     | exact BaseFn.imax_rhs_params | exact BaseFn.insert_offset
     | exact BaseFn.instantiate | exact BaseFn.instantiate_at | exact BaseFn.instantiate_at_node
     | exact BaseFn.int_compare | exact BaseFn.int_max | exact BaseFn.int_lt_eq
@@ -701,6 +704,7 @@ theorem declProg_KCModel : O_DECL_1.DeclProg prog where
   l_name_insert       := rfl
   l_name_union        := rfl
   l_int_max           := rfl
+  l_bvar_range        := rfl
   l_bvars_below_p     := rfl
   l_has_fvar_p        := rfl
   l_constants_of      := rfl
@@ -821,6 +825,7 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
   l_has_fvar_p          := rfl
   l_literal_p           := rfl
   l_instantiate         := rfl
+  l_instantiate_many    := rfl
   l_open_body           := rfl
   l_abstract            := rfl
   l_instantiate_levels  := rfl
@@ -838,6 +843,7 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
   l_ctor_num_fields     := rfl
   l_inductive_prop_p    := rfl
   l_head_step           := rfl
+  l_beta_step           := rfl
   l_whnf_core           := rfl
   l_whnf_core_in        := rfl
   l_reduce_core         := rfl

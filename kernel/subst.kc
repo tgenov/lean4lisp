@@ -22,6 +22,51 @@
 ;;   uses: instantiate-at
 (define (instantiate body v) (instantiate-at body v 0))
 
+;; CONTRACT  instantiate-many
+;;   pre:  body has loose bound variables only at indices 0..(|vals|-1);
+;;         every element of vals has no loose bound variable (ENC-2), in
+;;         innermost-first order (index 0 gets (nth vals 0)).
+;;   post: body[vals] simultaneous substitution of all |vals| arguments
+;;         in a single pass.
+;;   rule: SPEC §2.4 (iterated R-BETA, O-SUB-1)
+;;   uses: instantiate-at, instantiate-many-at, length
+(define (instantiate-many body vals)
+  (match vals
+    ((Nil) body)
+    ((Cons v rest)
+     (match rest
+       ((Nil) (instantiate-at body v 0))
+       (_ (instantiate-many-at body vals (length vals) 0))))))
+
+;; CONTRACT  instantiate-many-at
+;;   pre:  off ≥ 0 binders have been entered; n = |vals|; every element of
+;;         vals has no loose bound variable
+;;   post: e with loose indices off..off+n-1 replaced by vals[0..n-1] and
+;;         every loose index ≥ off+n lowered by n.
+;;   rule: SPEC §2.4 (O-SUB-1, O-SUB-3)
+;;   uses: bvars-below?, instantiate-many-at-node
+(define-memo (instantiate-many-at e vals n off)
+  (if (bvars-below? e off) e (instantiate-many-at-node e vals n off)))
+
+;; CONTRACT  instantiate-many-at-node
+;;   pre:  as instantiate-many-at
+;;   post: as instantiate-many-at, by one step of structural recursion on e
+;;   rule: SPEC §2.4 (O-SUB-1)
+;;   uses: instantiate-many-at, nth
+(define (instantiate-many-at-node e vals n off)
+  (match e
+    ((BVar i) (if (< i off)
+                  e
+                  (let j (- i off)
+                    (if (< j n) (nth vals j) (BVar (- i n))))))
+    ((App f a) (App (instantiate-many-at f vals n off) (instantiate-many-at a vals n off)))
+    ((Lam d b) (Lam (instantiate-many-at d vals n off) (instantiate-many-at b vals n (+ off 1))))
+    ((Pi d b) (Pi (instantiate-many-at d vals n off) (instantiate-many-at b vals n (+ off 1))))
+    ((Let t x b) (Let (instantiate-many-at t vals n off) (instantiate-many-at x vals n off)
+                      (instantiate-many-at b vals n (+ off 1))))
+    ((Proj s i x) (Proj s i (instantiate-many-at x vals n off)))
+    (_ e)))
+
 ;; CONTRACT  instantiate-at
 ;;   pre:  off ≥ 0 binders have been entered; v has no loose bound variable
 ;;   post: e with the loose index off (relative to the top of e, seen under
@@ -77,8 +122,16 @@
 ;;   post: e with every (FVar k) replaced by (BVar off), seen under off
 ;;         binders
 ;;   rule: SPEC §2.4
-;;   uses: none
+;;   uses: abstract-at-node, has-fvar?
 (define-memo (abstract-at e k off)
+  (if (has-fvar? e) (abstract-at-node e k off) e))
+
+;; CONTRACT  abstract-at-node
+;;   pre:  as abstract-at
+;;   post: as abstract-at, by one step of structural recursion on e
+;;   rule: SPEC §2.4
+;;   uses: abstract-at
+(define (abstract-at-node e k off)
   (match e
     ((FVar j) (if (= j k) (BVar off) e))
     ((App f a) (App (abstract-at f k off) (abstract-at a k off)))

@@ -19,6 +19,18 @@ open KC Lean4Lisp.Kernel Lean4Lisp.Kernel.Slice
 
 /-! ### 1. Program lookup lemmas (by reflection on the exported `prog`) -/
 
+theorem lookup_bvar_range :
+    lookupProg prog "bvar-range" = some fn_bvar_range := by
+  rfl
+
+theorem lookup_int_max :
+    lookupProg prog "int-max" = some fn_int_max := by
+  rfl
+
+theorem lookup_not :
+    lookupProg prog "not" = some fn_not := by
+  rfl
+
 theorem lookup_bvars_below :
     lookupProg prog "bvars-below?" = some fn_bvars_below_p := by
   rfl
@@ -213,6 +225,176 @@ private theorem mk_eval_instantiate_at {env : Env} {ex eoff : Expr} {x v off : V
 
 /-! ### 4. Main theorem: `O-SUB-3` structural identity for `instantiate-at-node` -/
 
+private theorem eval_not_true_inv {v : Val}
+    (h : Eval prog [("b", v)] fn_not.body (Result.val (Val.con "True" []))) :
+    v = Val.con "False" [] := by
+  unfold fn_not at h; dsimp only at h
+  cases h with
+  | matchE _ _ _ sv _ hsv hcl =>
+    have hv := eval_var_eq hsv rfl; subst hv
+    cases hcl with
+    | conHit _ _ _ _ _ _ _ _ hveq _ hb =>
+      cases hveq
+      generalize hr : Result.val (Val.con "True" []) = res at hb
+      cases hb; simp at hr
+    | conMiss _ _ _ _ _ _ _ _ hcl2 =>
+      cases hcl2 with
+      | conHit _ _ _ _ _ _ _ _ hveq hlen _ =>
+        cases hveq
+        have hnil := List.eq_nil_of_length_eq_zero hlen.symm
+        simp [hnil]
+      | conMiss _ _ _ _ _ _ _ _ hcl3 => cases hcl3
+
+private theorem eval_bvars_below_true_iff {e : Val} {off : Int} :
+    Eval prog [("e", e), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) ↔
+    ∃ r : Int, Eval prog [("e", e)] fn_bvar_range.body (Result.val (Val.int r)) ∧ r ≤ off := by
+  constructor
+  · intro hb
+    unfold fn_bvars_below_p at hb; dsimp only at hb
+    cases hb with
+    | global _ _ _ vs d _ hargs hl _ hbody =>
+      rw [lookup_not] at hl; injection hl with hd; subst hd
+      cases hargs with
+      | cons _ _ _ v1 _ h1 hnil =>
+        cases hnil
+        have hv1 := eval_not_true_inv hbody; subst hv1
+        cases h1 with
+        | prim _ _ _ pvs _ hplist hprim =>
+          cases hplist with
+          | cons _ _ _ a1 _ ha1 hr1 =>
+            cases hr1 with
+            | cons _ _ _ a2 _ ha2 hnil2 =>
+              cases hnil2
+              have ha1' := eval_var_eq ha1 rfl; subst ha1'
+              cases ha2 with
+              | global _ _ _ rvs rd _ hrargs hrl _ hrbody =>
+                rw [lookup_bvar_range] at hrl; injection hrl with hrd; subst hrd
+                cases hrargs with
+                | cons _ _ _ re _ hre hnil3 =>
+                  cases hnil3
+                  have hre' := eval_var_eq hre rfl; subst hre'
+                  cases a2 with
+                  | int r =>
+                    simp [evalPrim, boolVal] at hprim
+                    exact ⟨r, hrbody, by omega⟩
+                  | con _ _ => simp [evalPrim, typeError] at hprim
+                  | closure _ _ _ => simp [evalPrim, typeError] at hprim
+  · rintro ⟨r, hr, hle⟩
+    unfold fn_bvars_below_p; dsimp only
+    apply Eval.global (vs := [Val.con "False" []]) (d := fn_not)
+    · apply EvalList.cons
+      · apply Eval.prim (vs := [Val.int off, Val.int r])
+        · apply EvalList.cons
+          · exact Eval.var _ _ _ rfl
+          · apply EvalList.cons
+            · apply Eval.global (vs := [e]) (d := fn_bvar_range)
+              · apply EvalList.cons
+                · exact Eval.var _ _ _ rfl
+                · exact EvalList.nil _
+              · exact lookup_bvar_range
+              · rfl
+              · exact hr
+            · exact EvalList.nil _
+        · have hlt : ¬(off < r) := by omega
+          simp [evalPrim, boolVal, hlt]
+      · exact EvalList.nil _
+    · exact lookup_not
+    · rfl
+    · unfold fn_not; dsimp only
+      apply Eval.matchE (v := Val.con "False" [])
+      · exact Eval.var _ _ _ rfl
+      · apply MatchClause.conMiss
+        · intro _ h; injection h with htag; simp at htag
+        · apply MatchClause.conHit (vargs := [])
+          · rfl
+          · rfl
+          · exact Eval.con _ _ _ _ (EvalList.nil _)
+
+private theorem eval_int_max_inv {x y : Val} {r : Int}
+    (h : Eval prog [("a", x), ("b", y)] fn_int_max.body (Result.val (Val.int r))) :
+    ∃ ix iy : Int, x = Val.int ix ∧ y = Val.int iy ∧ r = max ix iy := by
+  unfold fn_int_max at h; dsimp only at h
+  cases h with
+  | matchE _ _ _ sv _ hsv hcl =>
+    cases hsv with
+    | prim _ _ _ pvs _ hplist hprim =>
+      cases hplist with
+      | cons _ _ _ a1 _ ha1 hr1 =>
+        cases hr1 with
+        | cons _ _ _ a2 _ ha2 hnil =>
+          cases hnil
+          have ha1' := eval_var_eq ha1 rfl; subst ha1'
+          have ha2' := eval_var_eq ha2 rfl; subst ha2'
+          cases a1 with
+          | int ix =>
+            cases a2 with
+            | int iy =>
+              simp [evalPrim, boolVal] at hprim
+              subst hprim
+              cases hcl with
+              | conHit _ _ _ _ _ _ _ _ hveq _ hb =>
+                have hlt : ix < iy := by
+                  by_cases h : ix < iy
+                  · exact h
+                  · simp [h] at hveq
+                have hr := eval_var_eq hb rfl; injection hr with hr'
+                exact ⟨ix, iy, rfl, rfl, by omega⟩
+              | conMiss _ _ _ _ _ _ _ hmiss hcl2 =>
+                cases hcl2 with
+                | conHit _ _ _ _ _ _ _ _ hveq _ hb =>
+                  have hge : ¬(ix < iy) := by
+                    intro hlt; simp [hlt] at hveq
+                  have hr := eval_var_eq hb rfl; injection hr with hr'
+                  exact ⟨ix, iy, rfl, rfl, by omega⟩
+                | conMiss _ _ _ _ _ _ _ _ hcl3 => cases hcl3
+            | con _ _ => simp [evalPrim, typeError] at hprim
+            | closure _ _ _ => simp [evalPrim, typeError] at hprim
+          | con _ _ => simp [evalPrim, typeError] at hprim
+          | closure _ _ _ => simp [evalPrim, typeError] at hprim
+
+private theorem eval_bvar_range_call_inv {env : Env} {ex : Expr} {x v : Val}
+    (h : Eval prog env (Expr.global "bvar-range" [ex]) (Result.val v))
+    (hx : ∀ w, Eval prog env ex (Result.val w) → w = x) :
+    Eval prog [("e", x)] fn_bvar_range.body (Result.val v) := by
+  cases h with
+  | global _ _ _ vs d _ hargs hl _ hbody =>
+    rw [lookup_bvar_range] at hl; injection hl with hd; subst hd
+    cases hargs with
+    | cons _ _ _ v1 _ h1 hnil =>
+      cases hnil; have h1' := hx v1 h1; subst h1'; exact hbody
+
+private theorem eval_int_max_call_inv {env : Env} {ea eb : Expr} {r : Int}
+    (h : Eval prog env (Expr.global "int-max" [ea, eb]) (Result.val (Val.int r))) :
+    ∃ ix iy : Int,
+      Eval prog env ea (Result.val (Val.int ix)) ∧
+      Eval prog env eb (Result.val (Val.int iy)) ∧
+      r = max ix iy := by
+  cases h with
+  | global _ _ _ vs d _ hargs hl _ hbody =>
+    rw [lookup_int_max] at hl; injection hl with hd; subst hd
+    cases hargs with
+    | cons _ _ _ v1 _ h1 hr1 =>
+      cases hr1 with
+      | cons _ _ _ v2 _ h2 hnil =>
+        cases hnil
+        rcases eval_int_max_inv hbody with ⟨ix, iy, rfl, rfl, hr⟩
+        exact ⟨ix, iy, h1, h2, hr⟩
+
+private theorem eval_sub_one_inv {env : Env} {ea : Expr} {r : Int}
+    (h : Eval prog env (Expr.prim "-" [ea, Expr.int 1]) (Result.val (Val.int r))) :
+    ∃ ix : Int, Eval prog env ea (Result.val (Val.int ix)) ∧ r = ix - 1 := by
+  cases h with
+  | prim _ _ _ vs _ hargs hprim =>
+    cases hargs with
+    | cons _ _ _ v1 _ h1 hr1 =>
+      cases hr1 with
+      | cons _ _ _ v2 _ h2 hnil =>
+        cases hnil; cases h2
+        cases v1 with
+        | int ix => simp [evalPrim] at hprim; exact ⟨ix, h1, hprim.symm⟩
+        | con _ _ => simp [evalPrim, typeError] at hprim
+        | closure _ _ _ => simp [evalPrim, typeError] at hprim
+
 /-- O-SUB-3 (full semantic identity, `doc/proofs/O-SUB.md`):
     For every well-formed `Expr` value `e`, every value `v`, and every integer `off`,
     if `bvars-below? e off ⇓ True` then `instantiate-at-node e v off ⇓ e`. -/
@@ -221,33 +403,50 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
             (Result.val (Val.con "True" []))) :
     Eval prog [("e", e), ("v", v), ("off", Val.int off)] fn_instantiate_at_node.body
       (Result.val e) := by
+  rcases eval_bvars_below_true_iff.mp hb with ⟨r, hr, hle⟩
   cases he with
   | bvar i =>
-    -- Invert `bvars-below? (BVar i) off ⇓ True` to obtain `i < off`.
     have hi : i < off := by
-      unfold fn_bvars_below_p at hb
-      dsimp only at hb
-      cases hb with
+      unfold fn_bvar_range at hr; dsimp only at hr
+      cases hr with
       | matchE _ _ _ sv _ hsv hcl =>
-        have hv := eval_var_eq hsv rfl
-        subst hv
+        have hv := eval_var_eq hsv rfl; subst hv
         cases hcl with
-        | conHit _ _ _ _ _ _ vargs _ hveq _ hbody =>
+        | conHit _ _ _ _ _ _ _ _ hveq _ hbody =>
           cases hveq
           cases hbody with
-          | prim _ _ _ vs _ hlist hprim =>
-            cases hlist with
-            | cons _ _ _ v1 _ h1 hrest =>
-              cases hrest with
-              | cons _ _ _ v2 _ h2 hnil =>
-                cases hnil
-                have h1' := eval_var_eq h1 rfl
-                have h2' := eval_var_eq h2 rfl
-                subst h1'; subst h2'
-                simp [evalPrim, boolVal] at hprim
-                exact hprim
-        | conMiss _ _ _ _ _ _ _ hmiss _ =>
-          exact absurd rfl (hmiss [Val.int i] rfl)
+          | matchE _ _ _ sv2 _ hsv2 hcl2 =>
+            cases hsv2 with
+            | prim _ _ _ pvs _ hplist hprim =>
+              cases hplist with
+              | cons _ _ _ a1 _ ha1 hr1 =>
+                cases hr1 with
+                | cons _ _ _ a2 _ ha2 hnil =>
+                  cases hnil; cases ha2
+                  have ha1' := eval_var_eq ha1 rfl; subst ha1'
+                  simp [evalPrim, boolVal] at hprim; subst hprim
+                  cases hcl2 with
+                  | conHit _ _ _ _ _ _ _ _ hveq2 _ hb2 =>
+                    have hlt : i < 0 := by
+                      by_cases h : i < 0
+                      · exact h
+                      · simp [h] at hveq2
+                    cases hb2; omega
+                  | conMiss _ _ _ _ _ _ _ _ hcl3 =>
+                    cases hcl3 with
+                    | conHit _ _ _ _ _ _ _ _ hveq2 _ hb2 =>
+                      have hge : ¬(i < 0) := by intro hlt; simp [hlt] at hveq2
+                      cases hb2 with
+                      | prim _ _ _ pvs2 _ hplist2 hprim2 =>
+                        cases hplist2 with
+                        | cons _ _ _ b1 _ hb1 hr2 =>
+                          cases hr2 with
+                          | cons _ _ _ b2 _ hb2' hnil2 =>
+                            cases hnil2; cases hb2'
+                            have hb1' := eval_var_eq hb1 rfl; subst hb1'
+                            simp [evalPrim] at hprim2; omega
+                    | conMiss _ _ _ _ _ _ _ _ hcl4 => cases hcl4
+        | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [Val.int i] rfl)
     have hneq : (i == off) = false := by
       simp [beq_eq_false_iff_ne]
       omega
@@ -289,24 +488,22 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
                   · rfl
                   · exact Eval.var _ _ _ rfl
   | app f a _ _ =>
-    -- Invert `bvars-below? (App f a) off ⇓ True` into sub-obligations for `f` and `a`.
     have ⟨hf, ha⟩ :
         Eval prog [("e", f), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) ∧
         Eval prog [("e", a), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) := by
-      unfold fn_bvars_below_p at hb
-      dsimp only at hb
-      cases hb with
+      unfold fn_bvar_range at hr; dsimp only at hr
+      cases hr with
       | matchE _ _ _ sv _ hsv hcl =>
         have hv := eval_var_eq hsv rfl; subst hv
         cases hcl with
         | conHit _ _ _ _ _ _ _ _ hveq _ _ => simp at hveq
         | conMiss _ _ _ _ _ _ _ _ hcl2 =>
           cases hcl2 with
-          | conHit _ _ _ _ _ _ vargs _ hveq _ hbody =>
+          | conHit _ _ _ _ _ _ _ _ hveq _ hbody =>
             cases hveq
-            have ⟨h1, h2⟩ := invert_and_true hbody
-            exact ⟨invert_bvars_call h1 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl),
-                   invert_bvars_call h2 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl)⟩
+            rcases eval_int_max_call_inv hbody with ⟨rf, ra, hrf, hra, rfl⟩
+            exact ⟨eval_bvars_below_true_iff.mpr ⟨rf, eval_bvar_range_call_inv hrf (fun _ h => eval_var_eq h rfl), by omega⟩,
+                   eval_bvars_below_true_iff.mpr ⟨ra, eval_bvar_range_call_inv hra (fun _ h => eval_var_eq h rfl), by omega⟩⟩
           | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [f, a] rfl)
     unfold fn_instantiate_at_node
     dsimp only
@@ -327,9 +524,8 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
     have ⟨hd, hb'⟩ :
         Eval prog [("e", d), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) ∧
         Eval prog [("e", b), ("off", Val.int (off + 1))] fn_bvars_below_p.body (Result.val (Val.con "True" [])) := by
-      unfold fn_bvars_below_p at hb
-      dsimp only at hb
-      cases hb with
+      unfold fn_bvar_range at hr; dsimp only at hr
+      cases hr with
       | matchE _ _ _ sv _ hsv hcl =>
         have hv := eval_var_eq hsv rfl; subst hv
         cases hcl with
@@ -339,11 +535,14 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
           | conHit _ _ _ _ _ _ _ _ hveq _ _ => simp at hveq
           | conMiss _ _ _ _ _ _ _ _ hcl3 =>
             cases hcl3 with
-            | conHit _ _ _ _ _ _ vargs _ hveq _ hbody =>
+            | conHit _ _ _ _ _ _ _ _ hveq _ hbody =>
               cases hveq
-              have ⟨h1, h2⟩ := invert_and_true hbody
-              exact ⟨invert_bvars_call h1 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl),
-                     invert_bvars_call h2 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_off_plus_one rfl h)⟩
+              rcases eval_int_max_call_inv hbody with ⟨rd, rb0, hrd, hrb0, rfl⟩
+              rcases eval_int_max_call_inv hrb0 with ⟨r0, rbm, hr0, hrbm, rfl⟩
+              cases hr0
+              rcases eval_sub_one_inv hrbm with ⟨rb, hrb, rfl⟩
+              exact ⟨eval_bvars_below_true_iff.mpr ⟨rd, eval_bvar_range_call_inv hrd (fun _ h => eval_var_eq h rfl), by omega⟩,
+                     eval_bvars_below_true_iff.mpr ⟨rb, eval_bvar_range_call_inv hrb (fun _ h => eval_var_eq h rfl), by omega⟩⟩
             | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [d, b] rfl)
     unfold fn_instantiate_at_node
     dsimp only
@@ -364,9 +563,8 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
     have ⟨hd, hb'⟩ :
         Eval prog [("e", d), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) ∧
         Eval prog [("e", b), ("off", Val.int (off + 1))] fn_bvars_below_p.body (Result.val (Val.con "True" [])) := by
-      unfold fn_bvars_below_p at hb
-      dsimp only at hb
-      cases hb with
+      unfold fn_bvar_range at hr; dsimp only at hr
+      cases hr with
       | matchE _ _ _ sv _ hsv hcl =>
         have hv := eval_var_eq hsv rfl; subst hv
         cases hcl with
@@ -379,11 +577,14 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
             | conHit _ _ _ _ _ _ _ _ hveq _ _ => simp at hveq
             | conMiss _ _ _ _ _ _ _ _ hcl4 =>
               cases hcl4 with
-              | conHit _ _ _ _ _ _ vargs _ hveq _ hbody =>
+              | conHit _ _ _ _ _ _ _ _ hveq _ hbody =>
                 cases hveq
-                have ⟨h1, h2⟩ := invert_and_true hbody
-                exact ⟨invert_bvars_call h1 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl),
-                       invert_bvars_call h2 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_off_plus_one rfl h)⟩
+                rcases eval_int_max_call_inv hbody with ⟨rd, rb0, hrd, hrb0, rfl⟩
+                rcases eval_int_max_call_inv hrb0 with ⟨r0, rbm, hr0, hrbm, rfl⟩
+                cases hr0
+                rcases eval_sub_one_inv hrbm with ⟨rb, hrb, rfl⟩
+                exact ⟨eval_bvars_below_true_iff.mpr ⟨rd, eval_bvar_range_call_inv hrd (fun _ h => eval_var_eq h rfl), by omega⟩,
+                       eval_bvars_below_true_iff.mpr ⟨rb, eval_bvar_range_call_inv hrb (fun _ h => eval_var_eq h rfl), by omega⟩⟩
               | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [d, b] rfl)
     unfold fn_instantiate_at_node
     dsimp only
@@ -406,9 +607,8 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
         Eval prog [("e", t), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) ∧
         Eval prog [("e", x), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) ∧
         Eval prog [("e", b), ("off", Val.int (off + 1))] fn_bvars_below_p.body (Result.val (Val.con "True" [])) := by
-      unfold fn_bvars_below_p at hb
-      dsimp only at hb
-      cases hb with
+      unfold fn_bvar_range at hr; dsimp only at hr
+      cases hr with
       | matchE _ _ _ sv _ hsv hcl =>
         have hv := eval_var_eq hsv rfl; subst hv
         cases hcl with
@@ -424,13 +624,16 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
               | conHit _ _ _ _ _ _ _ _ hveq _ _ => simp at hveq
               | conMiss _ _ _ _ _ _ _ _ hcl5 =>
                 cases hcl5 with
-                | conHit _ _ _ _ _ _ vargs _ hveq _ hbody =>
+                | conHit _ _ _ _ _ _ _ _ hveq _ hbody =>
                   cases hveq
-                  have ⟨h1, h23⟩ := invert_and_true hbody
-                  have ⟨h2, h3⟩ := invert_and_true h23
-                  exact ⟨invert_bvars_call h1 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl),
-                         invert_bvars_call h2 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl),
-                         invert_bvars_call h3 (fun _ h => eval_var_eq h rfl) (fun _ h => eval_off_plus_one rfl h)⟩
+                  rcases eval_int_max_call_inv hbody with ⟨rt, rxb, hrt, hrxb, rfl⟩
+                  rcases eval_int_max_call_inv hrxb with ⟨rx, rb0, hrx, hrb0, rfl⟩
+                  rcases eval_int_max_call_inv hrb0 with ⟨r0, rbm, hr0, hrbm, rfl⟩
+                  cases hr0
+                  rcases eval_sub_one_inv hrbm with ⟨rb, hrb, rfl⟩
+                  exact ⟨eval_bvars_below_true_iff.mpr ⟨rt, eval_bvar_range_call_inv hrt (fun _ h => eval_var_eq h rfl), by omega⟩,
+                         eval_bvars_below_true_iff.mpr ⟨rx, eval_bvar_range_call_inv hrx (fun _ h => eval_var_eq h rfl), by omega⟩,
+                         eval_bvars_below_true_iff.mpr ⟨rb, eval_bvar_range_call_inv hrb (fun _ h => eval_var_eq h rfl), by omega⟩⟩
                 | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [t, x, b] rfl)
     unfold fn_instantiate_at_node
     dsimp only
@@ -454,9 +657,8 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
   | proj s i x _ =>
     have hx :
         Eval prog [("e", x), ("off", Val.int off)] fn_bvars_below_p.body (Result.val (Val.con "True" [])) := by
-      unfold fn_bvars_below_p at hb
-      dsimp only at hb
-      cases hb with
+      unfold fn_bvar_range at hr; dsimp only at hr
+      cases hr with
       | matchE _ _ _ sv _ hsv hcl =>
         have hv := eval_var_eq hsv rfl; subst hv
         cases hcl with
@@ -475,9 +677,9 @@ theorem O_SUB_3_node_identity (e : Val) (he : IsExpr e) (v : Val) (off : Int)
                 | conHit _ _ _ _ _ _ _ _ hveq _ _ => simp at hveq
                 | conMiss _ _ _ _ _ _ _ _ hcl6 =>
                   cases hcl6 with
-                  | conHit _ _ _ _ _ _ vargs _ hveq _ hbody =>
+                  | conHit _ _ _ _ _ _ _ _ hveq _ hbody =>
                     cases hveq
-                    exact invert_bvars_call hbody (fun _ h => eval_var_eq h rfl) (fun _ h => eval_var_eq h rfl)
+                    exact eval_bvars_below_true_iff.mpr ⟨r, eval_bvar_range_call_inv hbody (fun _ h => eval_var_eq h rfl), hle⟩
                   | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [s, i, x] rfl)
     unfold fn_instantiate_at_node
     dsimp only
