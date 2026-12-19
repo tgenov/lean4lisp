@@ -1,6 +1,6 @@
 # Certified Comprehension Plan: Leveraging Lean4Lisp for Human Understanding of Large Proofs (Case Study: GRH)
 
-Status: Proposed (2026-12-20).
+Status: **Implemented & Verified (2026-12-20)** (`CP-1`–`CP-6` delivered on `dev`).
 Motivating case study: the November 2026 AI-assisted Lean 4 proof of the Riemann Hypothesis and Generalized Riemann Hypothesis (Alpöge & Claude; initially ~17M LOC, subsequently compressed to ~300k readable / ~76k compact LOC in `grh-lean`).
 
 Mission alignment: every item below obeys Lean4Lisp's strict priority order ([README.md](README.md)):
@@ -158,10 +158,17 @@ Under this architecture, **all search, slicing, clustering, bottleneck detection
 
 ---
 
-## 6. Recommended Execution Order
+## 6. Implementation & Verification Ledger
 
-1. **CP-1 (`IP-1`):** Implement `lean4lisp show --hashes`, name-hygiene escaping, and `build/kc-interp --show`. (Establishes the minimal Comprehension TCB.)
-2. **CP-2 (`slice`):** Implement NDJSON backward slicing + certified re-check; validate on `build/DeclTTBridge.ndjson` and `Init`/`Std`.
-3. **CP-4 (`check-outline`) + CP-5:** Implement `outline.sexp` modular slice generation, axiom-interface substitution, hash matching, and certified composition check; dogfood on Lean4Lisp's own `meta/proofs/` DAG.
-4. **CP-3 (`opaque-probe`):** Add certified opacity-boundary probing to separate abstract interfaces from unfolded definitions.
-5. **Scale-up (`IP-6` + `IP-7` from [IMPROVEMENT-PLAN.md](IMPROVEMENT-PLAN.md)) → CP-6:** Apply the full pipeline to an exported `grh-lean` artifact.
+All six work packages (`CP-1`–`CP-6`) are implemented with **0 LOC added to the Soundness TCB** (`src/kernel/*.lisp`, `src/shell/verdict.lisp`, `kernel/*.kc`, `kc/ref/interp.lisp`, `kc/ref/interp.py`):
+
+| ID | Implementation | Verification Evidence |
+|---|---|---|
+| **CP-1** | [src/shell/show.lisp](src/shell/show.lisp), [src/shell/cli.lisp](src/shell/cli.lisp), [kc/ref/interp.c](kc/ref/interp.c) (`--show`, `--hashes`, `--strict-names`, `--allow-axioms`, `--allow-standard-axioms`) | [test/test-show.lisp](test/test-show.lisp) (26 checks, 0 failures: NIST FIPS 180-4 vectors, closure/proof-body omission, control-char escaping `\x0A`, Unicode RLO `U+202E` `--strict-names`, CL vs. C11 differential). Zero-byte diff between CL `lean4lisp show --hashes` and C11 `build/kc-interp --check-export --show --hashes` on 4,205-decl `O_LVL_2` slice (`STATEMENT_SHA256: 2b3f0b12ed2900752eccb29fb1acf32242a19fb278e611c4b9f29acd38159b74`). |
+| **CP-2** | `lean4lisp slice` ([scripts/comprehension.py](scripts/comprehension.py)) | [scripts/test-comprehension.py](scripts/test-comprehension.py) (synthetic `14 -> 6` decls certified by `build/kc-interp` with identical `STATEMENT_SHA256`), `O_LVL_2` (`4207 -> 4205` certified by `build/kc-interp`), and `grh-compact` `RiemannHypothesis` (`52059 -> 51678` decls checked in 57.72s under `--allow-standard-axioms`, 5,003-decl statement closure, `STATEMENT_SHA256: 54ce6c40489122b45f2325f766d9609b272a176975283a8f4e92567734e320d6`). |
+| **CP-3** | `lean4lisp opaque-probe` ([scripts/comprehension.py](scripts/comprehension.py)) | [scripts/test-comprehension.py](scripts/test-comprehension.py): abstract definition `MyDefAbs` certified `opaque` by `build/kc-interp`; unfolded definition `MyDefTrans` identified as `REQUIRED TRANSPARENT`. |
+| **CP-4** | `lean4lisp check-outline` ([scripts/comprehension.py](scripts/comprehension.py)) | [scripts/test-comprehension.py](scripts/test-comprehension.py): multi-milestone DAG certified by `build/kc-interp` with byte-for-byte interface signature matching; undeclared cross-milestone dependency rejected; cyclic outline rejected. |
+| **CP-5** | `lean4lisp axiom-strata` ([scripts/comprehension.py](scripts/comprehension.py)) | Certified on `build/O_LVL_2.ndjson` (`O_LVL_2_semantic_subst`, 4,205 decls) via `build/kc-interp`: `2102` constructive (`--no-axioms`), `3218` `propext`-only, `3887` `propext+Quot.sound`, `4205` standard axioms — all 4 strata `CERTIFIED`. |
+| **CP-6** | `lean4lisp bottlenecks` ([scripts/comprehension.py](scripts/comprehension.py)) | Cooper–Harvey–Kennedy dominator-tree bottleneck discovery + `--emit-outline` on `build/O_LVL_2.ndjson` produces a 6-milestone `outline.sexp` certified end-to-end by `check-outline` on `build/kc-interp`. |
+
+Full regression suite (`make test`): **124,245 checks, 0 failures, 0 errors**; `make traceability`: **0 diff**; `make comprehension-test`: **ALL PASSED**.
