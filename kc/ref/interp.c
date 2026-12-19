@@ -72,23 +72,29 @@ static ArenaChunk *g_varena = NULL;
 static size_t g_vbytes = 0;
 static size_t g_gc_threshold = GC_THRESHOLD;
 
-static void *arena_alloc(ArenaChunk **head, size_t n, size_t *counter) {
-    n = (n + 7U) & ~7U;
-    if (!*head || (*head)->used + n > (*head)->cap) {
-        size_t cap = n > (1U << 20) ? n : (1U << 20);
-        ArenaChunk *c = (ArenaChunk *)xmalloc(sizeof(ArenaChunk) + cap);
-        c->next = *head;
-        c->cap = cap;
-        c->used = 0;
-        *head = c;
-    }
-    void *p = (*head)->data + (*head)->used;
-    (*head)->used += n;
+static void *arena_alloc_slow(ArenaChunk **head, size_t n, size_t *counter) {
+    size_t cap = n > (1U << 20) ? n : (1U << 20);
+    ArenaChunk *c = (ArenaChunk *)xmalloc(sizeof(ArenaChunk) + cap);
+    c->next = *head;
+    c->cap = cap;
+    c->used = n;
+    *head = c;
     if (counter) *counter += n;
-    return p;
+    return c->data;
 }
-static void *aalloc(size_t n) { return arena_alloc(&g_arena, n, NULL); }
-static void *valloc(size_t n) { return arena_alloc(&g_varena, n, &g_vbytes); }
+static inline void *arena_alloc(ArenaChunk **head, size_t n, size_t *counter) {
+    n = (n + 7U) & ~7U;
+    ArenaChunk *h = *head;
+    if (h && h->used + n <= h->cap) {
+        void *p = h->data + h->used;
+        h->used += n;
+        if (counter) *counter += n;
+        return p;
+    }
+    return arena_alloc_slow(head, n, counter);
+}
+static inline void *aalloc(size_t n) { return arena_alloc(&g_arena, n, NULL); }
+static inline void *valloc(size_t n) { return arena_alloc(&g_varena, n, &g_vbytes); }
 static void arena_free(ArenaChunk *c) {
     while (c) { ArenaChunk *nx = c->next; free(c); c = nx; }
 }
@@ -108,6 +114,7 @@ typedef struct {
     char *name;
     size_t len;
     uint64_t hash;
+    uint64_t con0;
 } SymEntry;
 
 static SymEntry *g_syms = NULL;
@@ -159,6 +166,7 @@ static uint32_t intern_n(const char *s, size_t len) {
     g_syms[id].name = copy;
     g_syms[id].len = len;
     g_syms[id].hash = h;
+    g_syms[id].con0 = 0;
     g_sym_ht[slot] = id;
     return id;
 }
@@ -216,10 +224,10 @@ typedef struct {
 
 typedef struct Expr Expr;
 typedef struct Env {
-    uint32_t sym;
-    Val val;
     struct Env *next;
     struct Env *fwd;
+    uint32_t len;
+    Val vals[];
 } Env;
 
 typedef struct {
@@ -593,12 +601,40 @@ static ConObj **g_hc_tab = NULL;
 static uint32_t g_hc_cap = 0, g_hc_count = 0;
 
 static void hc_init(void) {
-    g_hc_cap = 1U << 23; /* 8M slots for <= 2M entries (<= 25% load factor) */
+    g_hc_cap = 1U << 18;
     g_hc_tab = (ConObj **)xcalloc(g_hc_cap, sizeof(ConObj *));
     g_hc_count = 0;
 }
 
+static void hc_grow(void) {
+    uint32_t old_cap = g_hc_cap;
+    ConObj **old_tab = g_hc_tab;
+    uint32_t new_cap = old_cap << 1;
+    ConObj **new_tab = (ConObj **)xcalloc(new_cap, sizeof(ConObj *));
+    uint32_t mask = new_cap - 1;
+    for (uint32_t i = 0; i < old_cap; i++) {
+        ConObj *c = old_tab[i];
+        if (c) {
+            uint32_t slot = (uint32_t)c->hdr.info & mask;
+            while (new_tab[slot] != NULL) slot = (slot + 1) & mask;
+            new_tab[slot] = c;
+        }
+    }
+    free(old_tab);
+    g_hc_tab = new_tab;
+    g_hc_cap = new_cap;
+}
+
+static Val mk_perm_con(uint32_t sym);
+
 static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
+    if (n == 0) {
+        Val v = g_syms[sym].con0;
+        if (v) return v;
+        v = mk_perm_con(sym);
+        g_syms[sym].con0 = v;
+        return v;
+    }
     uint64_t h = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash);
     uint64_t cbit = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -610,6 +646,8 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
     if (g_hc_count >= HC_LIMIT) {
         memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
         g_hc_count = 0;
+    } else if (g_hc_count * 4 >= g_hc_cap && g_hc_cap < (1U << 23)) {
+        hc_grow();
     }
     uint32_t mask = g_hc_cap - 1;
     uint32_t slot = (uint32_t)info & mask;
@@ -638,17 +676,21 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
 
 static Val g_val_false, g_val_true, g_val_nil, g_val_typeerr, g_val_matchfail, g_val_oof;
 static Val mk_perm_con(uint32_t sym) {
+    if (g_syms[sym].con0) return g_syms[sym].con0;
     ConObj *c = (ConObj *)aalloc(sizeof(ConObj));
     c->hdr.kind = OBJ_CON;
     c->hdr.tag = sym;
     c->hdr.len = 0;
     c->hdr.pad = 1; /* permanent: never moved by gc_collect */
     c->hdr.info = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash) & ~INFO_CLOSURE_BIT;
-    return VAL_OBJ(c);
+    Val v = VAL_OBJ(c);
+    g_syms[sym].con0 = v;
+    return v;
 }
 
 static void hc_insert_existing(ConObj *c) {
     if (g_hc_count >= HC_LIMIT) return;
+    if (g_hc_count * 4 >= g_hc_cap && g_hc_cap < (1U << 23)) hc_grow();
     uint32_t mask = g_hc_cap - 1;
     uint32_t slot = (uint32_t)c->hdr.info & mask;
     while (g_hc_tab[slot] != NULL) {
@@ -727,11 +769,12 @@ static Env *gc_copy_env(Env *e, GcState *gs) {
     if (e->fwd) return e->fwd;
     Env *head = NULL, *prev = NULL;
     while (e && !e->fwd) {
-        Env *ne = (Env *)arena_alloc(&gs->new_arena, sizeof(Env), &gs->new_bytes);
-        ne->sym = e->sym;
-        ne->val = e->val;
+        size_t sz = sizeof(Env) + (size_t)e->len * sizeof(Val);
+        Env *ne = (Env *)arena_alloc(&gs->new_arena, sz, &gs->new_bytes);
         ne->next = NULL;
         ne->fwd = NULL;
+        ne->len = e->len;
+        memcpy(ne->vals, e->vals, (size_t)e->len * sizeof(Val));
         e->fwd = ne;
         if (gs->env_len == gs->env_cap) {
             gs->env_cap = gs->env_cap ? gs->env_cap * 2 : 1024;
@@ -762,7 +805,8 @@ static void gc_drain(GcState *gs) {
         }
         while (ei < gs->env_len) {
             Env *ne = gs->env_wk[ei++];
-            ne->val = gc_copy_one(ne->val, gs);
+            for (uint32_t f = 0; f < ne->len; f++)
+                ne->vals[f] = gc_copy_one(ne->vals[f], gs);
         }
     }
 }
@@ -803,8 +847,9 @@ typedef struct { Val a, b; } ValPair;
 static bool kc_equal(Val a, Val b) {
     if (a == b) return true;
     if (val_info(a) != val_info(b)) return false;
+    ValPair sbuf[64];
     size_t cap = 64, top = 0;
-    ValPair *stk = (ValPair *)xmalloc(cap * sizeof(ValPair));
+    ValPair *stk = sbuf;
     stk[top++] = (ValPair){ a, b };
     bool res = true;
     while (top > 0) {
@@ -820,21 +865,30 @@ static bool kc_equal(Val a, Val b) {
         } else if (ox->kind == OBJ_CON) {
             ConObj *cx = (ConObj *)ox, *cy = (ConObj *)oy;
             if (top + ox->len > cap) {
-                while (top + ox->len > cap) cap *= 2;
-                stk = (ValPair *)xrealloc(stk, cap * sizeof(ValPair));
+                size_t ncap = cap;
+                while (top + ox->len > ncap) ncap *= 2;
+                if (stk == sbuf) {
+                    stk = (ValPair *)xmalloc(ncap * sizeof(ValPair));
+                    memcpy(stk, sbuf, top * sizeof(ValPair));
+                } else {
+                    stk = (ValPair *)xrealloc(stk, ncap * sizeof(ValPair));
+                }
+                cap = ncap;
             }
             for (uint32_t i = 0; i < ox->len; i++) stk[top++] = (ValPair){ cx->fields[i], cy->fields[i] };
         } else {
             res = false; break;
         }
     }
-    free(stk);
+    if (stk != sbuf) free(stk);
     return res;
 }
 
-/* S-2 Memo table: open addressing, cleared at run start and at MEMO_LIMIT (2M). */
+/* S-2 Memo table: open addressing with generation counter (O(1) clear) and
+ * dynamic growth up to 4M slots / MEMO_LIMIT (2M). */
 typedef struct {
     uint64_t hash;
+    uint32_t gen;
     uint32_t gsym;
     uint32_t arity;
     Val *args;
@@ -842,16 +896,40 @@ typedef struct {
 } MemoEntry;
 
 static MemoEntry *g_memo = NULL;
-static uint32_t g_memo_cap = 0, g_memo_count = 0;
+static uint32_t g_memo_cap = 0, g_memo_count = 0, g_memo_gen = 1;
 
 static void memo_clear(void) {
     if (!g_memo) {
-        g_memo_cap = 1U << 22; /* 4M slots for 2M entries (<= 50% load) */
+        g_memo_cap = 1U << 14;
         g_memo = (MemoEntry *)xcalloc(g_memo_cap, sizeof(MemoEntry));
+        g_memo_gen = 1;
     } else if (g_memo_count > 0) {
-        memset(g_memo, 0, g_memo_cap * sizeof(MemoEntry));
+        g_memo_gen++;
+        if (g_memo_gen == 0) {
+            memset(g_memo, 0, g_memo_cap * sizeof(MemoEntry));
+            g_memo_gen = 1;
+        }
     }
     g_memo_count = 0;
+}
+
+static void memo_grow(void) {
+    uint32_t old_cap = g_memo_cap;
+    MemoEntry *old_tab = g_memo;
+    uint32_t new_cap = old_cap << 1;
+    MemoEntry *new_tab = (MemoEntry *)xcalloc(new_cap, sizeof(MemoEntry));
+    uint32_t mask = new_cap - 1;
+    uint32_t gen = g_memo_gen;
+    for (uint32_t i = 0; i < old_cap; i++) {
+        if (old_tab[i].gen == gen) {
+            uint32_t slot = (uint32_t)old_tab[i].hash & mask;
+            while (new_tab[slot].gen == gen) slot = (slot + 1) & mask;
+            new_tab[slot] = old_tab[i];
+        }
+    }
+    free(old_tab);
+    g_memo = new_tab;
+    g_memo_cap = new_cap;
 }
 
 static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_out, Val *res_out) {
@@ -864,7 +942,8 @@ static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_ou
     *h_out = h;
     uint32_t mask = g_memo_cap - 1;
     uint32_t slot = (uint32_t)h & mask;
-    while (g_memo[slot].hash != 0) {
+    uint32_t gen = g_memo_gen;
+    while (g_memo[slot].gen == gen) {
         MemoEntry *e = &g_memo[slot];
         if (e->hash == h && e->gsym == gsym && e->arity == n) {
             bool eq = true;
@@ -880,12 +959,14 @@ static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_ou
 
 static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, Val res) {
     if (g_memo_count >= MEMO_LIMIT) memo_clear();
+    else if (g_memo_count * 2 >= g_memo_cap && g_memo_cap < (1U << 22)) memo_grow();
     uint32_t mask = g_memo_cap - 1;
     uint32_t slot = (uint32_t)h & mask;
-    while (g_memo[slot].hash != 0) slot = (slot + 1) & mask;
+    uint32_t gen = g_memo_gen;
+    while (g_memo[slot].gen == gen) slot = (slot + 1) & mask;
     Val *copy = (Val *)valloc((size_t)n * sizeof(Val));
     if (n) memcpy(copy, vals, (size_t)n * sizeof(Val));
-    g_memo[slot] = (MemoEntry){ h, gsym, n, copy, res };
+    g_memo[slot] = (MemoEntry){ h, gen, gsym, n, copy, res };
     g_memo_count++;
 }
 
@@ -1102,10 +1183,13 @@ struct Expr {
     Val ival;
     uint32_t sym;
     uint32_t n;
+    uint32_t depth;
+    uint32_t slot;
     uint32_t *params;
     Expr **args;
     Expr *e1, *e2;
     Clause *clauses;
+    ProgEntry *def;
 };
 
 static Expr *mk_expr(int kind) {
@@ -1134,12 +1218,25 @@ static uint32_t *check_params(Sexpr *s, uint32_t *out_n) {
     return ps;
 }
 
-static bool in_scope(uint32_t sym, const uint32_t *scope, size_t nscope) {
-    for (size_t i = 0; i < nscope; i++) if (scope[i] == sym) return true;
+typedef struct Scope {
+    const uint32_t *syms;
+    uint32_t n;
+    const struct Scope *next;
+} Scope;
+
+static bool scope_find(uint32_t sym, const Scope *sc, uint32_t *depth_out, uint32_t *slot_out) {
+    uint32_t d = 0;
+    while (sc) {
+        for (uint32_t i = sc->n; i-- > 0;) {
+            if (sc->syms[i] == sym) { *depth_out = d; *slot_out = i; return true; }
+        }
+        sc = sc->next;
+        d++;
+    }
     return false;
 }
 
-static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope);
+static Expr *check_expr(Sexpr *s, const Scope *sc);
 
 static Expr *check_list_of_exprs(Expr **es, size_t n) {
     Expr *acc = mk_expr(EX_CON);
@@ -1171,7 +1268,7 @@ static Expr *mk_bool_expr(uint32_t sym) {
     return c;
 }
 
-static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
+static Expr *check_expr(Sexpr *s, const Scope *sc) {
     if (s->kind == SX_INT) {
         Expr *e = mk_expr(EX_INT);
         e->ival = s->ival;
@@ -1194,9 +1291,12 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
         return acc;
     }
     if (s->kind == SX_SYM) {
-        if (!in_scope(s->sym, scope, nscope)) fail("unbound variable %s", g_syms[s->sym].name);
+        uint32_t depth = 0, slot = 0;
+        if (!scope_find(s->sym, sc, &depth, &slot)) fail("unbound variable %s", g_syms[s->sym].name);
         Expr *e = mk_expr(EX_VAR);
         e->sym = s->sym;
+        e->depth = depth;
+        e->slot = slot;
         return e;
     }
     /* SX_LIST */
@@ -1211,7 +1311,7 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
         e->sym = h;
         e->n = (uint32_t)nargs;
         e->args = nargs ? (Expr **)aalloc(nargs * sizeof(Expr *)) : NULL;
-        for (size_t i = 0; i < nargs; i++) e->args[i] = check_expr(args[i], scope, nscope);
+        for (size_t i = 0; i < nargs; i++) e->args[i] = check_expr(args[i], sc);
         return e;
     }
     if (ent->kind != ENT_KEYWORD) fail("%s is not a constructor or function", g_syms[h].name);
@@ -1219,25 +1319,25 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
     /* Core keywords and derived forms (§2, C-6) */
     if (h == S_IF) {
         if (nargs != 3) fail("if needs 3 arguments");
-        return mk_if_expr(check_expr(args[0], scope, nscope),
-                          check_expr(args[1], scope, nscope),
-                          check_expr(args[2], scope, nscope));
+        return mk_if_expr(check_expr(args[0], sc),
+                          check_expr(args[1], sc),
+                          check_expr(args[2], sc));
     }
     if (h == S_AND) {
         if (nargs != 2) fail("and needs 2 arguments");
-        return mk_if_expr(check_expr(args[0], scope, nscope),
-                          check_expr(args[1], scope, nscope),
+        return mk_if_expr(check_expr(args[0], sc),
+                          check_expr(args[1], sc),
                           mk_bool_expr(S_FALSE));
     }
     if (h == S_OR) {
         if (nargs != 2) fail("or needs 2 arguments");
-        return mk_if_expr(check_expr(args[0], scope, nscope),
+        return mk_if_expr(check_expr(args[0], sc),
                           mk_bool_expr(S_TRUE),
-                          check_expr(args[1], scope, nscope));
+                          check_expr(args[1], sc));
     }
     if (h == S_LIST) {
         Expr **es = nargs ? (Expr **)xmalloc(nargs * sizeof(Expr *)) : NULL;
-        for (size_t i = 0; i < nargs; i++) es[i] = check_expr(args[i], scope, nscope);
+        for (size_t i = 0; i < nargs; i++) es[i] = check_expr(args[i], sc);
         Expr *r = check_list_of_exprs(es, nargs);
         free(es);
         return r;
@@ -1252,10 +1352,10 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
                 fail("cond must end with else");
             }
         }
-        Expr *acc = check_expr(args[nargs - 1]->items[1], scope, nscope);
+        Expr *acc = check_expr(args[nargs - 1]->items[1], sc);
         for (size_t i = nargs - 1; i-- > 0;) {
-            acc = mk_if_expr(check_expr(args[i]->items[0], scope, nscope),
-                             check_expr(args[i]->items[1], scope, nscope), acc);
+            acc = mk_if_expr(check_expr(args[i]->items[0], sc),
+                             check_expr(args[i]->items[1], sc), acc);
         }
         return acc;
     }
@@ -1263,20 +1363,21 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
         if (nargs != 2 || args[0]->kind != SX_LIST) fail("bad let*");
         Sexpr *bs = args[0];
         size_t nb = bs->len;
-        uint32_t *nsc = (uint32_t *)xmalloc((nscope + nb) * sizeof(uint32_t));
-        if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
         uint32_t *bvars = nb ? (uint32_t *)xmalloc(nb * sizeof(uint32_t)) : NULL;
         Expr **bvals = nb ? (Expr **)xmalloc(nb * sizeof(Expr *)) : NULL;
+        Scope *scs = nb ? (Scope *)xmalloc(nb * sizeof(Scope)) : NULL;
+        const Scope *cur = sc;
         for (size_t i = 0; i < nb; i++) {
             if (bs->items[i]->kind != SX_LIST || bs->items[i]->len != 2 || bs->items[i]->items[0]->kind != SX_SYM)
                 fail("bad let* binding");
             uint32_t vsym = bs->items[i]->items[0]->sym;
             if (prog_get(vsym)->kind != ENT_NONE) fail("%s cannot be a variable", g_syms[vsym].name);
             bvars[i] = vsym;
-            bvals[i] = check_expr(bs->items[i]->items[1], nsc, nscope + i);
-            nsc[nscope + i] = vsym;
+            bvals[i] = check_expr(bs->items[i]->items[1], cur);
+            scs[i] = (Scope){ &bvars[i], 1, cur };
+            cur = &scs[i];
         }
-        Expr *acc = check_expr(args[1], nsc, nscope + nb);
+        Expr *acc = check_expr(args[1], cur);
         for (size_t i = nb; i-- > 0;) {
             Expr *le = mk_expr(EX_LET);
             le->sym = bvars[i];
@@ -1284,20 +1385,17 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
             le->e2 = acc;
             acc = le;
         }
-        free(nsc); free(bvars); free(bvals);
+        free(scs); free(bvars); free(bvals);
         return acc;
     }
     if (h == S_LAMBDA) {
         if (nargs != 2) fail("lambda needs 2 arguments");
         uint32_t np = 0;
         uint32_t *ps = check_params(args[0], &np);
-        uint32_t *nsc = (uint32_t *)xmalloc((nscope + np) * sizeof(uint32_t));
-        if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
-        if (np) memcpy(nsc + nscope, ps, np * sizeof(uint32_t));
+        Scope lsc = { ps, np, sc };
         Expr *e = mk_expr(EX_LAM);
         e->n = np; e->params = ps;
-        e->e1 = check_expr(args[1], nsc, nscope + np);
-        free(nsc);
+        e->e1 = check_expr(args[1], np ? &lsc : sc);
         return e;
     }
     if (h == S_CALL) {
@@ -1305,7 +1403,7 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
         Expr *e = mk_expr(EX_CALL);
         e->n = (uint32_t)nargs;
         e->args = (Expr **)aalloc(nargs * sizeof(Expr *));
-        for (size_t i = 0; i < nargs; i++) e->args[i] = check_expr(args[i], scope, nscope);
+        for (size_t i = 0; i < nargs; i++) e->args[i] = check_expr(args[i], sc);
         return e;
     }
     if (h == S_LET) {
@@ -1314,12 +1412,9 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
         if (prog_get(vsym)->kind != ENT_NONE) fail("%s cannot be a variable", g_syms[vsym].name);
         Expr *e = mk_expr(EX_LET);
         e->sym = vsym;
-        e->e1 = check_expr(args[1], scope, nscope);
-        uint32_t *nsc = (uint32_t *)xmalloc((nscope + 1) * sizeof(uint32_t));
-        if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
-        nsc[nscope] = vsym;
-        e->e2 = check_expr(args[2], nsc, nscope + 1);
-        free(nsc);
+        e->e1 = check_expr(args[1], sc);
+        Scope lsc = { &vsym, 1, sc };
+        e->e2 = check_expr(args[2], &lsc);
         return e;
     }
     if (h == S_ABORT) {
@@ -1327,14 +1422,14 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
         Expr *e = mk_expr(EX_ABORT);
         e->n = 2;
         e->args = (Expr **)aalloc(2 * sizeof(Expr *));
-        e->args[0] = check_expr(args[0], scope, nscope);
-        e->args[1] = check_expr(args[1], scope, nscope);
+        e->args[0] = check_expr(args[0], sc);
+        e->args[1] = check_expr(args[1], sc);
         return e;
     }
     if (h == S_MATCH) {
         if (nargs < 1) fail("match needs an expression");
         Expr *e = mk_expr(EX_MATCH);
-        e->e1 = check_expr(args[0], scope, nscope);
+        e->e1 = check_expr(args[0], sc);
         e->n = (uint32_t)(nargs - 1);
         e->clauses = e->n ? (Clause *)aalloc(e->n * sizeof(Clause)) : NULL;
         for (uint32_t i = 0; i < e->n; i++) {
@@ -1342,7 +1437,7 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
             if (cl->kind != SX_LIST || cl->len != 2) fail("bad match clause");
             Sexpr *pat = cl->items[0];
             if (pat->kind == SX_SYM && pat->sym == S_UNDER) {
-                e->clauses[i] = (Clause){ true, 0, 0, NULL, check_expr(cl->items[1], scope, nscope) };
+                e->clauses[i] = (Clause){ true, 0, 0, NULL, check_expr(cl->items[1], sc) };
             } else if (pat->kind == SX_LIST && pat->len >= 1 && pat->items[0]->kind == SX_SYM) {
                 uint32_t csym = pat->items[0]->sym;
                 ProgEntry *ce = prog_get(csym);
@@ -1351,11 +1446,8 @@ static Expr *check_expr(Sexpr *s, const uint32_t *scope, size_t nscope) {
                 uint32_t nv = 0;
                 uint32_t *vs = check_params(&tmp, &nv);
                 if (nv != ce->arity) fail("bad pattern arity");
-                uint32_t *nsc = (uint32_t *)xmalloc((nscope + nv) * sizeof(uint32_t));
-                if (nscope) memcpy(nsc, scope, nscope * sizeof(uint32_t));
-                if (nv) memcpy(nsc + nscope, vs, nv * sizeof(uint32_t));
-                e->clauses[i] = (Clause){ false, csym, nv, vs, check_expr(cl->items[1], nsc, nscope + nv) };
-                free(nsc);
+                Scope csc = { vs, nv, sc };
+                e->clauses[i] = (Clause){ false, csym, nv, vs, check_expr(cl->items[1], nv ? &csc : sc) };
             } else {
                 fail("bad pattern");
             }
@@ -1461,7 +1553,8 @@ static void kc_load_program(char **files, int nfiles) {
             uint32_t np = 0;
             e->params = check_params(plist, &np);
             e->arity = np;
-            e->body = check_expr(e->raw_body, e->params, np);
+            Scope gsc = { e->params, np, NULL };
+            e->body = check_expr(e->raw_body, np ? &gsc : NULL);
         }
     }
 }
@@ -1483,7 +1576,7 @@ static Val *kc_parse_values(const uint8_t *bytes, size_t blen, size_t *out_n) {
     SxVec forms = read_source(bytes, blen);
     Val *vals = forms.len ? (Val *)xmalloc(forms.len * sizeof(Val)) : NULL;
     for (size_t i = 0; i < forms.len; i++) {
-        Expr *e = check_expr(forms.items[i], NULL, 0);
+        Expr *e = check_expr(forms.items[i], NULL);
         vals[i] = eval_const_expr(e);
     }
     *out_n = forms.len;
@@ -1496,23 +1589,39 @@ static Val *kc_parse_values(const uint8_t *bytes, size_t blen, size_t *out_n) {
  * ===================================================================== */
 typedef struct { bool is_abort; Val v1, v2; } Result;
 
-static Result apply_prim(uint32_t sym, uint32_t n, const Val *vals) {
+static inline Result apply_prim(uint32_t sym, uint32_t n, const Val *vals) {
     if (sym == S_INTP) return (Result){ false, kc_bool(val_is_int(vals[0])), 0 };
     if (sym == S_EQUAL) {
-        if (val_has_closure(vals[0]) || val_has_closure(vals[1]))
+        Val a = vals[0], b = vals[1];
+        if (val_has_closure(a) || val_has_closure(b))
             return (Result){ true, g_val_typeerr, kc_list(vals, 2) };
-        return (Result){ false, kc_bool(kc_equal(vals[0], vals[1])), 0 };
+        return (Result){ false, kc_bool(a == b || kc_equal(a, b)), 0 };
     }
-    if (!val_is_int(vals[0]) || !val_is_int(vals[1]))
+    Val a = vals[0], b = vals[1];
+    if (VAL_IS_SMALL(a) && VAL_IS_SMALL(b)) {
+        if (sym == S_EQ) return (Result){ false, kc_bool(a == b), 0 };
+        if (sym == S_LT) return (Result){ false, kc_bool(VAL_TO_SMALL(a) < VAL_TO_SMALL(b)), 0 };
+        if (sym == S_ADD) {
+            int64_t r = VAL_TO_SMALL(a) + VAL_TO_SMALL(b);
+            if (r >= SMALL_INT_MIN && r <= SMALL_INT_MAX) return (Result){ false, VAL_SMALL(r), 0 };
+            return (Result){ false, val_from_i64(r), 0 };
+        }
+        if (sym == S_SUB) {
+            int64_t r = VAL_TO_SMALL(a) - VAL_TO_SMALL(b);
+            if (r >= SMALL_INT_MIN && r <= SMALL_INT_MAX) return (Result){ false, VAL_SMALL(r), 0 };
+            return (Result){ false, val_from_i64(r), 0 };
+        }
+    }
+    if (!val_is_int(a) || !val_is_int(b))
         return (Result){ true, g_val_typeerr, kc_list(vals, n) };
-    if (sym == S_ADD) return (Result){ false, int_add_sub(vals[0], vals[1], 0), 0 };
-    if (sym == S_SUB) return (Result){ false, int_add_sub(vals[0], vals[1], 1), 0 };
-    if (sym == S_MUL) return (Result){ false, int_mul(vals[0], vals[1]), 0 };
-    if (sym == S_LT)  return (Result){ false, kc_bool(int_cmp(vals[0], vals[1]) < 0), 0 };
-    if (sym == S_EQ)  return (Result){ false, kc_bool(int_cmp(vals[0], vals[1]) == 0), 0 };
+    if (sym == S_ADD) return (Result){ false, int_add_sub(a, b, 0), 0 };
+    if (sym == S_SUB) return (Result){ false, int_add_sub(a, b, 1), 0 };
+    if (sym == S_MUL) return (Result){ false, int_mul(a, b), 0 };
+    if (sym == S_LT)  return (Result){ false, kc_bool(int_cmp(a, b) < 0), 0 };
+    if (sym == S_EQ)  return (Result){ false, kc_bool(int_cmp(a, b) == 0), 0 };
     if (sym == S_DIV || sym == S_MOD) {
-        if (vals[1] == VAL_SMALL(0)) return (Result){ true, g_val_typeerr, kc_list(vals, 2) };
-        return (Result){ false, int_divmod(vals[0], vals[1], sym == S_MOD), 0 };
+        if (b == VAL_SMALL(0)) return (Result){ true, g_val_typeerr, kc_list(vals, 2) };
+        return (Result){ false, int_divmod(a, b, sym == S_MOD), 0 };
     }
     return (Result){ true, g_val_typeerr, kc_list(vals, n) };
 }
@@ -1528,29 +1637,31 @@ typedef struct {
     Expr *node;
     Env *env;
     uint32_t idx;
-    Val *vals;
+    size_t vbase;
     uint32_t gsym;
     uint64_t mhash;
 } Frame;
 
-static inline Env *env_push(Env *next, uint32_t sym, Val val) {
-    Env *e = (Env *)valloc(sizeof(Env));
-    e->sym = sym; e->val = val; e->next = next; e->fwd = NULL;
+static inline Env *env_push(Env *next, Val val) {
+    Env *e = (Env *)valloc(sizeof(Env) + sizeof(Val));
+    e->next = next; e->fwd = NULL; e->len = 1; e->vals[0] = val;
     return e;
 }
 
-static inline Env *env_bind(Env *base, uint32_t n, const uint32_t *syms, const Val *vals) {
-    Env *e = base;
-    for (uint32_t i = 0; i < n; i++) e = env_push(e, syms[i], vals[i]);
+static inline Env *env_bind(Env *base, uint32_t n, const Val *vals) {
+    if (n == 0) return base;
+    Env *e = (Env *)valloc(sizeof(Env) + (size_t)n * sizeof(Val));
+    e->next = base; e->fwd = NULL; e->len = n;
+    for (uint32_t i = 0; i < n; i++) e->vals[i] = vals[i];
     return e;
 }
 
-static inline Val env_lookup(Env *e, uint32_t sym) {
-    while (e) { if (e->sym == sym) return e->val; e = e->next; }
-    return VAL_SMALL(0); /* unreachable after static check */
+static inline Val env_lookup(Env *e, uint32_t depth, uint32_t slot) {
+    while (depth--) e = e->next;
+    return e->vals[slot];
 }
 
-static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp) {
+static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp, Val *vstk) {
     GcState gs = { 0 };
     hc_reseed_builtins();
     for (size_t i = 0; i < g_next_roots; i++) *g_ext_roots[i] = gc_copy_one(*g_ext_roots[i], &gs);
@@ -1559,16 +1670,17 @@ static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp) {
         Frame *fr = &stk[i];
         if (fr->kind == FR_ARGS) {
             fr->env = gc_copy_env(fr->env, &gs);
-            for (uint32_t j = 0; j < fr->idx; j++) fr->vals[j] = gc_copy_one(fr->vals[j], &gs);
+            for (uint32_t j = 0; j < fr->idx; j++) vstk[fr->vbase + j] = gc_copy_one(vstk[fr->vbase + j], &gs);
         } else if (fr->kind == FR_LET || fr->kind == FR_MATCH) {
             fr->env = gc_copy_env(fr->env, &gs);
         } else if (fr->kind == FR_MEMO) {
-            for (uint32_t j = 0; j < fr->idx; j++) fr->vals[j] = gc_copy_one(fr->vals[j], &gs);
+            for (uint32_t j = 0; j < fr->idx; j++) vstk[fr->vbase + j] = gc_copy_one(vstk[fr->vbase + j], &gs);
         }
     }
     if (g_memo && g_memo_count > 0) {
+        uint32_t gen = g_memo_gen;
         for (uint32_t i = 0; i < g_memo_cap; i++) {
-            if (g_memo[i].hash != 0) {
+            if (g_memo[i].gen == gen) {
                 uint32_t ar = g_memo[i].arity;
                 Val *na = ar ? (Val *)arena_alloc(&gs.new_arena, (size_t)ar * sizeof(Val), &gs.new_bytes) : NULL;
                 for (uint32_t j = 0; j < ar; j++) na[j] = gc_copy_one(g_memo[i].args[j], &gs);
@@ -1581,25 +1693,44 @@ static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp) {
     gc_finish(&gs);
 }
 
+static Frame *g_stk = NULL;
+static size_t g_stk_cap = 0;
+static Val *g_vstk = NULL;
+static size_t g_vstk_cap = 0;
+
 static Result machine(Expr *ctl, Env *env, int64_t fuel) {
     int mode = MODE_EVAL;
     Val val = 0;
-    size_t cap = 256, sp = 0;
-    Frame *stk = (Frame *)xmalloc(cap * sizeof(Frame));
+    if (!g_stk) { g_stk_cap = 1024; g_stk = (Frame *)xmalloc(g_stk_cap * sizeof(Frame)); }
+    if (!g_vstk) { g_vstk_cap = 4096; g_vstk = (Val *)xmalloc(g_vstk_cap * sizeof(Val)); }
+    Frame *stk = g_stk;
+    size_t cap = g_stk_cap, sp = 0;
+    Val *vstk = g_vstk;
+    size_t vcap = g_vstk_cap, vsp = 0;
+    Expr *app_node = NULL;
+    size_t app_vbase = 0;
+    Val *app_vals = NULL;
+    uint32_t app_n = 0;
 
     #define PUSH_FRAME(f) do { \
-        if (sp == cap) { cap *= 2; stk = (Frame *)xrealloc(stk, cap * sizeof(Frame)); } \
+        if (sp == cap) { cap *= 2; g_stk = stk = (Frame *)xrealloc(stk, cap * sizeof(Frame)); g_stk_cap = cap; } \
         stk[sp++] = (f); \
+    } while (0)
+    #define ENSURE_VSTK(need) do { \
+        if (vsp + (need) > vcap) { \
+            while (vsp + (need) > vcap) vcap *= 2; \
+            g_vstk = vstk = (Val *)xrealloc(vstk, vcap * sizeof(Val)); g_vstk_cap = vcap; \
+        } \
     } while (0)
 
     for (;;) {
         if (mode == MODE_EVAL) {
-            if (g_vbytes > g_gc_threshold) gc_collect_midrun(&env, stk, sp);
+            if (g_vbytes > g_gc_threshold) gc_collect_midrun(&env, stk, sp, vstk);
             switch (ctl->kind) {
             case EX_INT:
                 val = ctl->ival; mode = MODE_RETURN; break;
             case EX_VAR:
-                val = env_lookup(env, ctl->sym); mode = MODE_RETURN; break;
+                val = env_lookup(env, ctl->depth, ctl->slot); mode = MODE_RETURN; break;
             case EX_LAM: {
                 ClosureObj *cl = (ClosureObj *)valloc(sizeof(ClosureObj));
                 cl->hdr.kind = OBJ_CLOSURE;
@@ -1615,126 +1746,161 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
                 break;
             }
             case EX_LET:
-                PUSH_FRAME(((Frame){ FR_LET, ctl, env, 0, NULL, 0, 0 }));
-                ctl = ctl->e1;
+                if (ctl->e1->kind == EX_VAR) {
+                    env = env_push(env, env_lookup(env, ctl->e1->depth, ctl->e1->slot));
+                    ctl = ctl->e2;
+                } else if (ctl->e1->kind == EX_INT) {
+                    env = env_push(env, ctl->e1->ival);
+                    ctl = ctl->e2;
+                } else {
+                    PUSH_FRAME(((Frame){ FR_LET, ctl, env, 0, 0, 0, 0 }));
+                    ctl = ctl->e1;
+                }
                 break;
             case EX_MATCH:
-                PUSH_FRAME(((Frame){ FR_MATCH, ctl, env, 0, NULL, 0, 0 }));
+                if (ctl->e1->kind == EX_VAR) {
+                    val = env_lookup(env, ctl->e1->depth, ctl->e1->slot);
+                    goto do_match_inline;
+                }
+                PUSH_FRAME(((Frame){ FR_MATCH, ctl, env, 0, 0, 0, 0 }));
                 ctl = ctl->e1;
                 break;
             default: {
-                Val *buf = ctl->n ? (Val *)xmalloc(ctl->n * sizeof(Val)) : NULL;
-                PUSH_FRAME(((Frame){ FR_ARGS, ctl, env, 0, buf, 0, 0 }));
-                mode = MODE_NEXT;
+                uint32_t n = ctl->n;
+                ENSURE_VSTK(n);
+                size_t vbase = vsp;
+                uint32_t idx = 0;
+                while (idx < n) {
+                    Expr *a = ctl->args[idx];
+                    if (a->kind == EX_VAR) vstk[vbase + idx++] = env_lookup(env, a->depth, a->slot);
+                    else if (a->kind == EX_INT) vstk[vbase + idx++] = a->ival;
+                    else break;
+                }
+                if (idx == n) {
+                    app_node = ctl;
+                    app_vbase = vbase;
+                    app_vals = vstk + vbase;
+                    app_n = n;
+                    goto do_apply;
+                }
+                vsp = vbase + n;
+                PUSH_FRAME(((Frame){ FR_ARGS, ctl, env, idx, vbase, 0, 0 }));
+                ctl = ctl->args[idx];
                 break;
             }
+            }
+            continue;
+        do_match_inline: {
+                Expr *node = ctl;
+                Clause *hit = NULL;
+                bool is_c = val_is_con(val);
+                uint32_t ctag = is_c ? VAL_TO_OBJ(val)->tag : 0;
+                for (uint32_t i = 0; i < node->n; i++) {
+                    if (node->clauses[i].is_default || (is_c && node->clauses[i].ctor == ctag)) {
+                        hit = &node->clauses[i];
+                        break;
+                    }
+                }
+                if (!hit) return (Result){ true, g_val_matchfail, val };
+                if (hit->is_default) {
+                    ctl = hit->body;
+                } else {
+                    ConObj *co = (ConObj *)VAL_TO_OBJ(val);
+                    env = env_bind(env, hit->nvars, co->fields);
+                    ctl = hit->body;
+                }
+                continue;
             }
         } else if (mode == MODE_NEXT) {
             Frame *fr = &stk[sp - 1];
             Expr *node = fr->node;
+            while (fr->idx < node->n) {
+                Expr *a = node->args[fr->idx];
+                if (a->kind == EX_VAR) vstk[fr->vbase + fr->idx++] = env_lookup(fr->env, a->depth, a->slot);
+                else if (a->kind == EX_INT) vstk[fr->vbase + fr->idx++] = a->ival;
+                else break;
+            }
             if (fr->idx < node->n) {
                 ctl = node->args[fr->idx];
                 env = fr->env;
                 mode = MODE_EVAL;
-            } else {
-                Val *vals = fr->vals;
-                uint32_t n = node->n;
-                sp--;
-                switch (node->kind) {
-                case EX_CON:
-                    val = mk_con(node->sym, n, vals);
-                    free(vals);
-                    mode = MODE_RETURN;
-                    break;
-                case EX_PRIM: {
-                    Result r = apply_prim(node->sym, n, vals);
-                    free(vals);
-                    if (r.is_abort) {
-                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
-                        free(stk);
-                        return r;
+                continue;
+            }
+            app_node = node;
+            app_vbase = fr->vbase;
+            app_vals = vstk + app_vbase;
+            app_n = node->n;
+            vsp = app_vbase;
+            sp--;
+        do_apply:
+            switch (app_node->kind) {
+            case EX_CON:
+                val = mk_con(app_node->sym, app_n, app_vals);
+                mode = MODE_RETURN;
+                break;
+            case EX_PRIM: {
+                Result r = apply_prim(app_node->sym, app_n, app_vals);
+                if (r.is_abort) return r;
+                val = r.v1; mode = MODE_RETURN;
+                break;
+            }
+            case EX_ABORT:
+                return (Result){ true, app_vals[0], app_vals[1] };
+            case EX_GLOBAL: {
+                ProgEntry *def = app_node->def;
+                if (!def) app_node->def = def = prog_get(app_node->sym);
+                if (fuel <= 0) return (Result){ true, g_val_oof, VAL_SMALL(0) };
+                fuel--;
+                uint64_t mh = 0;
+                if (def->memo) {
+                    if (memo_find(app_node->sym, app_n, app_vals, &mh, &val)) {
+                        mode = MODE_RETURN;
+                        break;
                     }
-                    val = r.v1; mode = MODE_RETURN;
-                    break;
-                }
-                case EX_ABORT: {
-                    Result r = { true, vals[0], vals[1] };
-                    free(vals);
-                    for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
-                    free(stk);
-                    return r;
-                }
-                case EX_GLOBAL: {
-                    ProgEntry *def = prog_get(node->sym);
-                    if (fuel <= 0) {
-                        free(vals);
-                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
-                        free(stk);
-                        return (Result){ true, g_val_oof, VAL_SMALL(0) };
+                    if (mh != 0) {
+                        vsp = app_vbase + app_n;
+                        PUSH_FRAME(((Frame){ FR_MEMO, NULL, NULL, app_n, app_vbase, app_node->sym, mh }));
+                        env = env_bind(NULL, app_n, app_vals);
+                        ctl = def->body;
+                        mode = MODE_EVAL;
+                        break;
                     }
-                    fuel--;
-                    uint64_t mh = 0;
-                    if (def->memo) {
-                        if (memo_find(node->sym, n, vals, &mh, &val)) {
-                            free(vals);
-                            mode = MODE_RETURN;
-                            break;
-                        }
-                        if (mh != 0) {
-                            PUSH_FRAME(((Frame){ FR_MEMO, NULL, NULL, n, vals, node->sym, mh }));
-                            env = env_bind(NULL, n, def->params, vals);
-                            ctl = def->body;
-                            mode = MODE_EVAL;
-                            break;
-                        }
-                    }
-                    env = env_bind(NULL, n, def->params, vals);
-                    free(vals);
-                    ctl = def->body;
-                    mode = MODE_EVAL;
-                    break;
                 }
-                case EX_CALL: {
-                    Val fv = vals[0];
-                    uint32_t nxs = n - 1;
-                    if (!val_is_closure(fv) || VAL_TO_OBJ(fv)->tag != nxs) {
-                        free(vals);
-                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
-                        free(stk);
-                        return (Result){ true, g_val_typeerr, fv };
-                    }
-                    if (fuel <= 0) {
-                        free(vals);
-                        for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
-                        free(stk);
-                        return (Result){ true, g_val_oof, VAL_SMALL(0) };
-                    }
-                    fuel--;
-                    ClosureObj *cl = (ClosureObj *)VAL_TO_OBJ(fv);
-                    env = env_bind(cl->env, nxs, cl->params, vals + 1);
-                    free(vals);
-                    ctl = cl->body;
-                    mode = MODE_EVAL;
-                    break;
-                }
-                }
+                env = env_bind(NULL, app_n, app_vals);
+                ctl = def->body;
+                mode = MODE_EVAL;
+                break;
+            }
+            case EX_CALL: {
+                Val fv = app_vals[0];
+                uint32_t nxs = app_n - 1;
+                if (!val_is_closure(fv) || VAL_TO_OBJ(fv)->tag != nxs)
+                    return (Result){ true, g_val_typeerr, fv };
+                if (fuel <= 0) return (Result){ true, g_val_oof, VAL_SMALL(0) };
+                fuel--;
+                ClosureObj *cl = (ClosureObj *)VAL_TO_OBJ(fv);
+                env = env_bind(cl->env, nxs, app_vals + 1);
+                ctl = cl->body;
+                mode = MODE_EVAL;
+                break;
+            }
             }
         } else { /* MODE_RETURN */
-            if (sp == 0) { free(stk); return (Result){ false, val, 0 }; }
+            if (sp == 0) return (Result){ false, val, 0 };
             Frame *fr = &stk[sp - 1];
             if (fr->kind == FR_ARGS) {
-                fr->vals[fr->idx++] = val;
+                vstk[fr->vbase + fr->idx++] = val;
                 mode = MODE_NEXT;
             } else if (fr->kind == FR_LET) {
                 Expr *node = fr->node;
                 Env *fenv = fr->env;
                 sp--;
-                env = env_push(fenv, node->sym, val);
+                env = env_push(fenv, val);
                 ctl = node->e2;
                 mode = MODE_EVAL;
             } else if (fr->kind == FR_MEMO) {
-                memo_store(fr->gsym, fr->idx, fr->vals, fr->mhash, val);
-                free(fr->vals);
+                memo_store(fr->gsym, fr->idx, vstk + fr->vbase, fr->mhash, val);
+                vsp = fr->vbase;
                 sp--;
             } else { /* FR_MATCH */
                 Expr *node = fr->node;
@@ -1749,22 +1915,19 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
                         break;
                     }
                 }
-                if (!hit) {
-                    for (size_t k = 0; k < sp; k++) if (stk[k].kind == FR_ARGS || stk[k].kind == FR_MEMO) free(stk[k].vals);
-                    free(stk);
-                    return (Result){ true, g_val_matchfail, val };
-                }
+                if (!hit) return (Result){ true, g_val_matchfail, val };
                 if (hit->is_default) {
                     env = fenv; ctl = hit->body; mode = MODE_EVAL;
                 } else {
                     ConObj *co = (ConObj *)VAL_TO_OBJ(val);
-                    env = env_bind(fenv, hit->nvars, hit->vars, co->fields);
+                    env = env_bind(fenv, hit->nvars, co->fields);
                     ctl = hit->body; mode = MODE_EVAL;
                 }
             }
         }
     }
     #undef PUSH_FRAME
+    #undef ENSURE_VSTK
 }
 
 static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
@@ -1773,7 +1936,7 @@ static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t
     if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call %s/%zu", fn_name, nargs);
     memo_clear();
     if (fuel <= 0) return (Result){ true, g_val_oof, VAL_SMALL(0) };
-    Env *env = env_bind(NULL, (uint32_t)nargs, def->params, args);
+    Env *env = env_bind(NULL, (uint32_t)nargs, args);
     return machine(def->body, env, fuel - 1);
 }
 

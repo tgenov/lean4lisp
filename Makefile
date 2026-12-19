@@ -252,7 +252,7 @@ kc-test:
 # Standalone C11 reference interpreter for KC (zero external dependencies).
 kc-c:
 	mkdir -p build
-	$(CC) -std=c11 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
+	$(CC) -std=c11 -O3 -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
 
 # Differential test: CL reference, Python reference, C reference, compiled path.
 kc-diff: kc-c
