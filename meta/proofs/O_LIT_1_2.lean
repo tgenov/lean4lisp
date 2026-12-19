@@ -1230,7 +1230,7 @@ private theorem eval_definition_p_true_inv {p : Prog} (hp : LitProg p) {c : Val}
 
 /-! ### 5. O-LIT-1: Shape checks (`nat-shape?`, `bool-shape?`, `str-shape?`) -/
 
-private theorem eval_typed_constant_true_inv {p : Prog} (hp : LitProg p)
+theorem eval_typed_constant_true_inv {p : Prog} (hp : LitProg p)
     {env name ty : Val} {defOnly : Bool}
     (h : Eval p [("env", env), ("name", name), ("ty", ty), ("def-only", boolVal defOnly)]
       fn_typed_constant_p.body (Result.val (Val.con "True" []))) :
@@ -3230,7 +3230,7 @@ private theorem eval_natop_bool_inv {p : Prog} {op : MNatOp} {r : Val}
     have hbd := matchClause_default_inv hm3
     rcases eval_con_inv hbd with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; injection hr
 
-private theorem eval_natop_type_inv {p : Prog} (hp : LitProg p) {op : MNatOp} {r : Val}
+theorem eval_natop_type_inv {p : Prog} (hp : LitProg p) {op : MNatOp} {r : Val}
     (h : Eval p [("op", encodeNatOp op)] fn_natop_type.body (Result.val r)) :
     r = natopTypeVal op := by
   unfold fn_natop_type at h; dsimp only at h

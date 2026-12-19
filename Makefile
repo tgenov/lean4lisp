@@ -49,6 +49,7 @@ LEAN_TOOLCHAIN ?= leanprover/lean4:v4.36.0
 meta-proofs-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp --kc-base build/KCBase.lean
 	elan run $(LEAN_TOOLCHAIN) lean -o build/KCBase.olean build/KCBase.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/DeclTT.olean meta/proofs/DeclTT.lean
 	$(SBCL) --script scripts/meta-export-lean.lisp --import-base --defs-only build/KCDefs.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCDefs.olean build/KCDefs.lean
 	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.Slice build/KCSlice.lean name.kc level.kc expr.kc subst.kc env.kc decl.kc quot.kc
@@ -78,6 +79,7 @@ meta-proofs-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs build/KCModel.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCModel.olean build/KCModel.lean
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_END_TO_END.olean meta/proofs/O_END_TO_END.lean
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/DeclTTBridge.olean meta/proofs/DeclTTBridge.lean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -190,6 +192,10 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_END_TO_END.nestProg_KCModel \
 	  Lean4Lisp.Proofs.O_END_TO_END.indProg_KCModel \
 	  Lean4Lisp.Proofs.O_END_TO_END.O_END_TO_END_kernel_sound > build/O_END_TO_END.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport DeclTTBridge -- \
+	  Lean4Lisp.Proofs.DeclTTBridge.declTypeTheory \
+	  Lean4Lisp.Proofs.DeclTTBridge.coreProg_concrete \
+	  Lean4Lisp.Proofs.DeclTTBridge.O_END_TO_END_concrete_kernel_sound > build/DeclTTBridge.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -214,6 +220,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_NEST_1.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_END_TO_END.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_END_TO_END.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/DeclTTBridge.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/DeclTTBridge.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp

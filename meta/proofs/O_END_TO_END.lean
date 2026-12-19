@@ -756,12 +756,19 @@ structure LiteralTheory (TT : O_CORE.TypeTheory prog) : Prop where
   str_lit_expand_defeq : ∀ {E Δ Γ cs e},
       Eval prog [("env", E), ("cs", cs)] fn_str_lit_expand.body (Result.val (Val.con "Some" [e])) →
       TT.DefEq E Δ Γ (Val.con "StrLit" [cs]) e
-  nat_step_defeq : ∀ {E Δ Γ e r},
-      Eval prog [("s", O_CORE.mkScope E Δ Γ), ("e", e)] fn_nat_step.body
+  nat_step_defeq : ∀ {m E Δ Γ e r},
+      (∀ {m' E' Δ' Γ' x y}, m' < m →
+        O_CORE.EvalN prog m' [("s", O_CORE.mkScope E' Δ' Γ'), ("e", x)] fn_whnf.body (Result.val y) →
+        TT.DefEq E' Δ' Γ' x y) →
+      O_CORE.EvalN prog m [("s", O_CORE.mkScope E Δ Γ), ("e", e)] fn_nat_step.body
         (Result.val (Val.con "Some" [r])) →
       TT.DefEq E Δ Γ e r
-  literal_defeq_sound : ∀ {E Δ Γ a b},
-      Eval prog [("s", O_CORE.mkScope E Δ Γ), ("a", a), ("b", b)] fn_literal_defeq.body
+  literal_defeq_sound : ∀ {m E Δ Γ a b},
+      (∀ {m' E' Δ' Γ' x y}, m' < m →
+        O_CORE.EvalN prog m' [("s", O_CORE.mkScope E' Δ' Γ'), ("a", x), ("b", y)] fn_defeq.body
+          (Result.val (Val.con "True" [])) →
+        TT.DefEq E' Δ' Γ' x y) →
+      O_CORE.EvalN prog m [("s", O_CORE.mkScope E Δ Γ), ("a", a), ("b", b)] fn_literal_defeq.body
         (Result.val (Val.con "True" [])) →
       TT.DefEq E Δ Γ a b
 
@@ -787,7 +794,7 @@ private theorem eval_nat_type_eq {nt : Val}
   injection heq
 
 theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
-    O_CORE.CoreProg prog TT where
+    O_CORE.CoreProg prog TT (fun _ => True) where
   l_not                 := rfl
   l_int_max             := rfl
   l_length              := rfl
@@ -892,13 +899,19 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
   l_proj_pi             := rfl
   l_proj_args           := rfl
   l_proj_fields         := rfl
+  wf_int                := fun _ => trivial
+  wf_con                := fun _ _ _ _ _ => trivial
+  wf_con_mem            := fun _ _ => trivial
+  wf_eval               := fun _ _ _ _ => trivial
+  wf_nat_lit_expand     := fun _ _ _ _ _ => trivial
+  wf_str_lit_expand     := fun _ _ _ _ _ => trivial
   natStepSound := by
-    intro E Δ Γ e r d hl _ h
+    intro m E Δ Γ e r d hl _ _ _ hwhnf h
     have h0 : lookupProg prog "nat-step" = some fn_nat_step := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact LT.nat_step_defeq h
+    exact LT.nat_step_defeq (fun hm hw => hwhnf hm trivial trivial hw) h
   natLitExpandSound := by
-    intro E Δ Γ n e d hl _ h
+    intro E Δ Γ n e d hl _ _ h
     have h0 : lookupProg prog "nat-lit-expand" = some fn_nat_lit_expand := rfl
     rw [h0] at hl; injection hl with hd; subst hd
     exact LT.nat_lit_expand_defeq h
@@ -908,10 +921,10 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
     rw [h0] at hl; injection hl with hd; subst hd
     exact LT.str_lit_expand_defeq h
   literalDefeqSound := by
-    intro E Δ Γ a b d hl _ h
+    intro m E Δ Γ a b d hl _ _ _ _ hdefeq h
     have h0 : lookupProg prog "literal-defeq" = some fn_literal_defeq := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact LT.literal_defeq_sound h
+    exact LT.literal_defeq_sound (fun hm hd => hdefeq hm trivial trivial trivial hd) h
   natShapeSound := by
     intro E Δ Γ n nt d1 d2 hl1 _ h1 hl2 _ h2
     have h01 : lookupProg prog "nat-shape?" = some fn_nat_shape_p := rfl
@@ -941,6 +954,22 @@ inductive EnvOkModel : Val → Prop where
 def EnvLookupModel (E n : Val) (res : Option Val) : Prop :=
   ∀ (t : O_ENV_1.MTree) (m : Val) (nm : O_ENV_1.MName),
     E = O_ENV_1.encodeEnv t m → n = O_ENV_1.encodeName nm → t.lookup nm = res
+
+/-- Shared typing judgment on raw scope contexts `ctx : Val` from `O_CORE.TypeTheory`
+    with value well-formedness guard `WFVal`. -/
+def HasTypeCtxWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) (E Δ ctx e T : Val) : Prop :=
+  ∀ Γ : O_CORE.CtxData,
+    ctx = Val.con "Ctx" [Val.int Γ.depth, O_CORE.encodeValList Γ.entries] →
+    WFVal (O_CORE.mkScope E Δ Γ) → WFVal e →
+    WFVal T ∧ TT.HasType E Δ Γ e T
+
+/-- Shared definitional equality on raw scope contexts `ctx : Val` from `O_CORE.TypeTheory`
+    with value well-formedness guard `WFVal`. -/
+def DefEqCtxWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) (E Δ ctx a b : Val) : Prop :=
+  ∀ Γ : O_CORE.CtxData,
+    ctx = Val.con "Ctx" [Val.int Γ.depth, O_CORE.encodeValList Γ.entries] →
+    WFVal (O_CORE.mkScope E Δ Γ) → WFVal a → WFVal b →
+    TT.DefEq E Δ Γ a b
 
 /-- Shared typing judgment on raw scope contexts `ctx : Val` from `O_CORE.TypeTheory`. -/
 def HasTypeCtx (TT : O_CORE.TypeTheory prog) (E Δ ctx e T : Val) : Prop :=
@@ -1187,9 +1216,9 @@ private theorem eval_int_digits_spec (k : Int) (ds : Val)
 
 -- Base `IndSem` for non-nested sub-functions of `inductive.kc` (used to discharge `NestSem`)
 
-def indSemStage (TT : O_CORE.TypeTheory prog) : O_IND.IndSem prog where
-  HasType := HasTypeCtx TT
-  DefEq   := DefEqCtx TT
+def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.IndSem prog where
+  HasType := HasTypeCtxWF TT WFVal
+  DefEq   := DefEqCtxWF TT WFVal
   LevelEquiv := fun a b =>
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V = bl.eval V
   LevelLeq := fun a b =>
@@ -1217,8 +1246,9 @@ private theorem eval_seq_eq {a b r : Val}
   cases h with
   | var _ _ _ hl => simp [lookupEnv] at hl; exact hl.symm
 
-theorem indProg_stage (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
-    O_IND.IndProg prog (indSemStage TT) where
+theorem indProg_stage_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
+    (hcore : O_CORE.CoreProg prog TT WFVal) :
+    O_IND.IndProg prog (indSemStageWF TT WFVal) where
   l_not := rfl
   l_length := rfl
   l_list_p := rfl
@@ -1339,25 +1369,28 @@ theorem indProg_stage (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
     rw [h0] at hl; injection hl with hd; subst hd
     exact eval_seq_eq h
   whnfSound := by
-    intro E Δ ctx e w d hl _ h Γ hctx; subst hctx
+    intro E Δ ctx e w d hl _ h Γ hctx hws hwe _; subst hctx
     have h0 : lookupProg prog "whnf" = some fn_whnf := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact O_CORE.O_RED_1_whnf_sound (coreProg_KCModel TT LT) h
+    exact O_CORE.O_RED_1_whnf_sound_wf hcore hws hwe h
   defeqSound := by
-    intro E Δ ctx a b d hl _ h Γ hctx; subst hctx
+    intro E Δ ctx a b d hl _ h Γ hctx hws hwa hwb; subst hctx
     have h0 : lookupProg prog "defeq" = some fn_defeq := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact O_CORE.O_CONV_1_defeq_sound (coreProg_KCModel TT LT) h
+    exact O_CORE.O_CONV_1_defeq_sound_wf hcore hws hwa hwb h
   inferSound := by
-    intro E Δ ctx e T d hl _ h Γ hctx; subst hctx
+    intro E Δ ctx e T d hl _ h Γ hctx hws hwe; subst hctx
     have h0 : lookupProg prog "infer" = some fn_infer := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact O_CORE.O_INF_1_infer_sound (coreProg_KCModel TT LT) h
+    rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
+    refine ⟨hcore.wf_eval hcore.l_infer (by simp) (fun v hv => by
+        cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hwe | tail _ h0 => cases h0) hn,
+      O_CORE.O_INF_1_infer_sound_wf hcore hws hwe h⟩
   ensureSortSound := by
-    intro E Δ ctx ty u d hl _ h Γ hctx; subst hctx
+    intro E Δ ctx ty u d hl _ h Γ hctx hws hwty _; subst hctx
     have h0 : lookupProg prog "ensure-sort" = some fn_ensure_sort := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact O_CORE.O_CONV_1_ensure_sort_sound (coreProg_KCModel TT LT) h
+    exact O_CORE.O_CONV_1_ensure_sort_sound_wf hcore hws hwty h
   checkUparamsSound := by
     intro us r d hl _ h
     have h0 : lookupProg prog "check-uparams" = some fn_check_uparams := rfl
@@ -1380,10 +1413,11 @@ theorem indProg_stage (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
 
 /-- Semantic interface for `O-NEST-1` on `Lean4Lisp.Kernel.prog`, fully discharged
     by `O-ENV-1`, `O-CORE`, and `O-IND` (`indProg_stage`). -/
-def nestSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_NEST_1.NestSem prog where
+def nestSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
+    (hcore : O_CORE.CoreProg prog TT WFVal) : O_NEST_1.NestSem prog where
   EnvOk := EnvOkModel
   EnvLookup := EnvLookupModel
-  HasType := HasTypeCtx TT
+  HasType := HasTypeCtxWF TT WFVal
   CtorParamsOk := fun E us ty p_n pctx =>
     ∃ ctx body, Eval prog
       (List.zip fn_ctor_params.params
@@ -1413,16 +1447,17 @@ def nestSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_NEST_
   ScopeCtx := fun sp ctx => Eval prog [("s", sp)] fn_scope_ctx.body (Result.val ctx)
   envLookupNone := envLookup_of_none
   envLookupSome := envLookup_of_some
-  stageTypesEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage TT LT)).1 hok h
-  stageCtorsEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage TT LT)).2.1 hok h
-  stageRecsEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage TT LT)).2.2 hok h
+  stageTypesEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).1 hok h
+  stageCtorsEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).2.1 hok h
+  stageRecsEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).2.2 hok h
   intDigitsInj := by
     intro k1 k2 d h1 h2
     rw [h1] at h2
     exact intDigitsSpec_inj (encodeIntList_inj h2)
 
-theorem nestProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
-    O_NEST_1.NestProg prog (nestSemModel TT LT) where
+theorem nestProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
+    (hcore : O_CORE.CoreProg prog TT WFVal) :
+    O_NEST_1.NestProg prog (nestSemModelWF hcore) where
   l_not := rfl
   l_int_lt_eq := rfl
   l_length := rfl
@@ -1509,15 +1544,24 @@ theorem nestProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
   l_restore_gen := rfl
   l_restore_rules := rfl
   inferSound := by
-    intro d E us ctx e T hl _ h Γ hctx; subst hctx
+    intro d E us ctx e T hl _ h Γ hctx hws hwe; subst hctx
     have h0 : lookupProg prog "infer" = some fn_infer := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact O_CORE.O_INF_1_infer_sound (coreProg_KCModel TT LT) h
+    rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
+    refine ⟨hcore.wf_eval hcore.l_infer (by simp) (fun v hv => by
+        cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hwe | tail _ h0 => cases h0) hn,
+      O_CORE.O_INF_1_infer_sound_wf hcore hws hwe h⟩
   ensureSortSound := by
-    intro d E us ctx T u hl _ h e hty Γ hctx; subst hctx
+    intro d E us ctx T u hl _ h e hty Γ hctx hws hwe; subst hctx
     have h0 : lookupProg prog "ensure-sort" = some fn_ensure_sort := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact TT.t_conv (hty Γ rfl) (O_CORE.O_CONV_1_ensure_sort_sound (coreProg_KCModel TT LT) h)
+    rcases hty Γ rfl hws hwe with ⟨hT_wf, hty_tt⟩
+    rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
+    have hu_wf : WFVal u := hcore.wf_eval hcore.l_ensure_sort (by simp) (fun v hv => by
+      cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hT_wf | tail _ h0 => cases h0) hn
+    refine ⟨hcore.wf_con "Sort" [u] (by decide) (by decide) (fun v hv => by
+        cases hv with | head => exact hu_wf | tail _ h0 => cases h0),
+      TT.t_conv hty_tt (O_CORE.O_CONV_1_ensure_sort_sound_wf hcore hws hT_wf h)⟩
   ctorParamsSound := by
     intro d E us ctx ty p_n pctx body hl _ h
     have h0 : lookupProg prog "ctor-params" = some fn_ctor_params := rfl
@@ -1594,9 +1638,10 @@ theorem nestProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
 /-- Full inductive semantic interface on `Lean4Lisp.Kernel.prog`, plugging in the real
     `O-NEST-1` soundness theorems (`O_NEST_1_finish_nested_sound`,
     `O_NEST_1_check_nested_sound`) for nested inductive blocks. -/
-def indSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_IND.IndSem prog where
-  HasType := HasTypeCtx TT
-  DefEq   := DefEqCtx TT
+def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
+    (hcore : O_CORE.CoreProg prog TT WFVal) : O_IND.IndSem prog where
+  HasType := HasTypeCtxWF TT WFVal
+  DefEq   := DefEqCtxWF TT WFVal
   LevelEquiv := fun a b =>
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V = bl.eval V
   LevelLeq := fun a b =>
@@ -1631,8 +1676,8 @@ def indSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_IND.In
       res = Val.con "Ok" [E5] →
       EnvOkModel E5 ∧
       ∃ oblk ogensL,
-        (nestSemModel TT LT).SelfCheckOk E5 (O_NEST_1.encodeList ogensL) ∧
-        (nestSemModel TT LT).ClaimsOk E5 oblk claims (O_NEST_1.encodeList ogensL) isRec isRefl k (auxesL.length : Int))
+        (nestSemModelWF hcore).SelfCheckOk E5 (O_NEST_1.encodeList ogensL) ∧
+        (nestSemModelWF hcore).ClaimsOk E5 oblk claims (O_NEST_1.encodeList ogensL) isRec isRefl k (auxesL.length : Int))
   levelEquivSound := fun h al bl ha hb => by subst ha; subst hb; exact level_equiv_sound_model al bl h
   levelLeqSound := fun h al bl ha hb => by subst ha; subst hb; exact level_leq_sound_model al bl h
   levelInstSound := fun h => h
@@ -1640,9 +1685,13 @@ def indSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_IND.In
   envLookupSome := envLookup_of_some
   envInsertSound := fun hok h => ⟨EnvOkModel.ins _ _ _ _ hok h, h⟩
 
-theorem indProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
-    O_IND.IndProg prog (indSemModel TT LT) :=
-  let hp := indProg_stage TT LT
+def indSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_IND.IndSem prog :=
+  indSemModelWF (coreProg_KCModel TT LT)
+
+theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
+    (hcore : O_CORE.CoreProg prog TT WFVal) :
+    O_IND.IndProg prog (indSemModelWF hcore) :=
+  let hp := indProg_stage_wf hcore
   { l_not := hp.l_not
     l_length := hp.l_length
     l_list_p := hp.l_list_p
@@ -1787,9 +1836,13 @@ theorem indProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
       refine ⟨h, ?_⟩
       intro sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5 hok htr hblk hgens hres
       subst htr; subst hblk; subst hgens; subst hres
-      rcases O_NEST_1.O_NEST_1_finish_nested_sound (nestProg_KCModel TT LT) hok h with
+      rcases O_NEST_1.O_NEST_1_finish_nested_sound (nestProg_KCModel_wf hcore) hok h with
         ⟨_, oblk, _, _, _, _, _, _, _, ogensL, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hok5, hsc, hcl⟩
       exact ⟨hok5, oblk, ogensL, hsc, hcl⟩ }
+
+theorem indProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
+    O_IND.IndProg prog (indSemModel TT LT) :=
+  indProg_KCModel_wf (coreProg_KCModel TT LT)
 
 /-! ### 10. Top-level unified soundness theorem (`O_END_TO_END_kernel_sound`) -/
 
