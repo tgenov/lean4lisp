@@ -5993,6 +5993,7 @@ theorem O_END_TO_END_concrete_kernel_sound :
           (∀ other, other ≠ name → t'.lookup other = t.lookup other))) ∧
       -- (3c) Inductive declarations, both non-nested and nested (O-IND-1..6 + O-NEST-1)
       (∀ (us npv : Val) (tsL : List Val) (claims : Val),
+        O_IND.BlockNamesOk (O_END_TO_END.indSemModelWF coreProg_concrete) tsL →
         Eval prog [("env", O_ENV_1.encodeEnv t m),
                    ("decl", Val.con "InductiveDecl" [us, npv, O_IND.encodeList tsL, claims])]
           fn_check_declaration.body (Result.val (Val.con "Ok" [env'])) →
@@ -6084,7 +6085,7 @@ theorem O_END_TO_END_concrete_kernel_sound :
                   ⟨h1, h2, h3, h4, h5, h6, _, h8⟩
                 exact ⟨h1, h2, h3, h4, h5, h6, h8⟩
   · -- (3c) Inductive declarations (non-nested + nested) instantiated on coreProg_concrete
-    intro us npv tsL claims h
+    intro us npv tsL claims hnames h
     have hicall := hdecl.1 us npv (O_IND.encodeList tsL) claims h
     cases hicall with
     | global _ _ _ ivs id0 _ hiargs hilook _ hibody =>
@@ -6107,6 +6108,6 @@ theorem O_END_TO_END_concrete_kernel_sound :
                 cases hnil
                 cases eval_var_eq ha5 rfl
                 exact O_IND.O_IND_5_check_inductive_sound (O_END_TO_END.indProg_KCModel_wf coreProg_concrete)
-                  (O_END_TO_END.EnvOkModel.avl t m havl) hibody
+                  ⟨t, m, rfl, havl⟩ hnames hibody
 
 end Lean4Lisp.Proofs.DeclTTBridge

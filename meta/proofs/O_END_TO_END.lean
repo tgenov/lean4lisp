@@ -941,14 +941,28 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
 
 /-! ### 8. `NestProg` (`O-NEST-1`) and `IndProg` (`O-IND-1..6`) on `Lean4Lisp.Kernel.prog` -/
 
-/-- Shared environment invariant: ENC-5 (`O_ENV_1.MTree.AVL`) closed under `env-insert`.
-    On any valid `encodeName` insertion into an `AVL` environment, `O_ENV_1` proves
-    the resulting environment is again `encodeEnv t' m` with `t'.AVL`. -/
-inductive EnvOkModel : Val → Prop where
-  | avl (t : O_ENV_1.MTree) (m : Val) : t.AVL → EnvOkModel (O_ENV_1.encodeEnv t m)
-  | ins (E n c E' : Val) : EnvOkModel E →
-      Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E') →
-      EnvOkModel E'
+/-- Shared environment invariant: purely declarative ENC-5 (`O_ENV_1.MTree.AVL`).
+    Zero operational `Eval` constructors; every environment extension in the kernel
+    preserves `t.AVL` via `O_ENV_1.O_ENV_1_env_insert_sound`. -/
+def EnvOkModel (E : Val) : Prop :=
+  ∃ (t : O_ENV_1.MTree) (m : Val), E = O_ENV_1.encodeEnv t m ∧ t.AVL
+
+/-- Valid Lean structured name (`O-ENV-1`, `MName`). -/
+def IsNameModel (n : Val) : Prop :=
+  ∃ nm : O_ENV_1.MName, n = O_ENV_1.encodeName nm
+
+private theorem envInsertSound_model {E n c E' : Val}
+    (hok : EnvOkModel E) (hn : IsNameModel n)
+    (h : Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')) :
+    EnvOkModel E' ∧ Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E') := by
+  rcases hok with ⟨t, m, rfl, havl⟩
+  rcases hn with ⟨nm, rfl⟩
+  have hfresh : t.lookup nm = none := by
+    cases hlu : t.lookup nm with
+    | none => rfl
+    | some v => exact False.elim (env_insert_dup_aborts_model t m c v nm havl.toBST hlu ⟨E', h⟩)
+  rcases env_insert_sound_model t m c E' nm havl hfresh h with ⟨t', rfl, ht'avl, _, _⟩
+  exact ⟨⟨t', m, rfl, ht'avl⟩, h⟩
 
 /-- Shared environment lookup predicate across `O-ENV-1`, `O-IND`, and `O-NEST-1`. -/
 def EnvLookupModel (E n : Val) (res : Option Val) : Prop :=
@@ -1214,6 +1228,292 @@ private theorem eval_int_digits_spec (k : Int) (ds : Val)
   have heq := eval_det h (eval_int_digits_canon k.toNat k (Nat.le_refl _))
   injection heq
 
+private theorem encodeList_int_eq_encodeIntList : ∀ (xs : List Int),
+    O_NEST_1.encodeList (xs.map Val.int) = O_ENV_1.encodeIntList xs
+  | [] => rfl
+  | x :: rest => by simp [O_NEST_1.encodeList, O_ENV_1.encodeIntList, encodeList_int_eq_encodeIntList rest]
+
+private theorem encodeList_ind_eq_nest : ∀ (xs : List Val),
+    O_IND.encodeList xs = O_NEST_1.encodeList xs
+  | [] => rfl
+  | x :: rest => by simp [O_IND.encodeList, O_NEST_1.encodeList, encodeList_ind_eq_nest rest]
+
+private theorem strNameAppend_isName {first : Val} {pfx : List Int} {k : Int} {ds ap : Val}
+    (hfirst : IsNameModel first)
+    (hds : ds = O_NEST_1.encodeList ((intDigitsSpec k).map Val.int))
+    (hap : Eval prog [("xs", O_NEST_1.encodeList (pfx.map Val.int)), ("ys", ds)] fn_append.body (Result.val ap)) :
+    IsNameModel (Val.con "Str" [first, ap]) := by
+  rcases hfirst with ⟨nm, rfl⟩
+  subst hds
+  have heq := eval_det hap (eval_append_list (pfx.map Val.int) ((intDigitsSpec k).map Val.int))
+  injection heq with hap_eq
+  rw [hap_eq, ← List.map_append, encodeList_int_eq_encodeIntList]
+  exact ⟨.str nm (pfx ++ intDigitsSpec k), rfl⟩
+
+/-- Parameterized `O-NEST-1` semantic interface on `Lean4Lisp.Kernel.prog`.
+    Instantiated once with trivial `EnvOk`/`HasType` to prove name preservation of
+    `nested-translate`, and once with `EnvOkModel` + `O_IND_5_stage_sound` for the
+    full nested inductive soundness theorem. -/
+def nestSemModelAux (envOk : Val → Prop) (hasType : Val → Val → Val → Val → Val → Prop)
+    (hST : ∀ {E us np names pctx lvl types ctors isRec isRefl ax E'},
+      envOk E →
+      (∃ tsL, types = O_NEST_1.encodeList tsL ∧
+        ∀ t ∈ tsL, ∀ tn ty tele nidx cs, t = Val.con "TypeInfo" [tn, ty, tele, nidx, cs] → IsNameModel tn) →
+      Eval prog [("env", E), ("blk", Val.con "Block" [us, np, names, pctx, lvl, types, ctors]),
+                 ("is-rec", isRec), ("is-refl", isRefl), ("axioms", ax)]
+        fn_stage_types.body (Result.val E') → envOk E')
+    (hSC : ∀ {E us np names pctx lvl types ctors ax E'},
+      envOk E →
+      (∃ csL, ctors = O_NEST_1.encodeList csL ∧
+        ∀ c ∈ csL, ∀ cn ty o ci ct nf lv po idx,
+          c = Val.con "CtorInfo" [cn, ty, o, ci, ct, nf, lv, po, idx] → IsNameModel cn) →
+      Eval prog [("env", E), ("blk", Val.con "Block" [us, np, names, pctx, lvl, types, ctors]), ("axioms", ax)]
+        fn_stage_ctors.body (Result.val E') → envOk E')
+    (hSR : ∀ {E gens E'},
+      envOk E →
+      (∃ gensL, gens = O_NEST_1.encodeList gensL ∧
+        ∀ g ∈ gensL, ∀ c rts rn k us ty v ht hint ax ok,
+          g = Val.con "GenRec" [c, rts] →
+          c = Val.con "Constant" [rn, k, us, ty, v, ht, hint, ax, ok] → IsNameModel rn) →
+      Eval prog [("env", E), ("gens", gens)] fn_stage_recs.body (Result.val E') → envOk E') :
+    O_NEST_1.NestSem prog where
+  IsName := IsNameModel
+  EnvOk := envOk
+  EnvLookup := EnvLookupModel
+  HasType := hasType
+  CtorParamsOk := fun E us ty p_n pctx =>
+    ∃ ctx body, Eval prog
+      (List.zip fn_ctor_params.params
+        [Val.con "Scope" [E, us, ctx], ty, Val.int 0, p_n, Val.con "Scope" [E, us, pctx]])
+      fn_ctor_params.body (Result.val body)
+  BlockAxioms := fun E origs names ax =>
+    Eval prog (List.zip fn_block_axioms.params [E, origs, names]) fn_block_axioms.body (Result.val ax)
+  StageTypes := fun E blk isRec isRefl ax E' =>
+    Eval prog [("env", E), ("blk", blk), ("is-rec", isRec), ("is-refl", isRefl), ("axioms", ax)]
+      fn_stage_types.body (Result.val E')
+  StageCtors := fun E blk ax E' =>
+    Eval prog [("env", E), ("blk", blk), ("axioms", ax)] fn_stage_ctors.body (Result.val E')
+  StageRecs := fun E gens E' =>
+    Eval prog [("env", E), ("gens", gens)] fn_stage_recs.body (Result.val E')
+  SelfCheckOk := fun E gens =>
+    ∃ v, Eval prog [("env3", E), ("gens", gens)] fn_self_check.body (Result.val v)
+  ClaimsOk := fun E blk claims gens isRec isRefl k nn =>
+    ∃ v, Eval prog [("env3", E), ("blk", blk), ("claims", claims), ("gens", gens),
+                    ("is-rec", isRec), ("is-refl", isRefl), ("k", k), ("nnested", Val.int nn)]
+      fn_compare_claims.body (Result.val v)
+  RecName := fun n rn => Eval prog [("n", n)] fn_rec_name.body (Result.val rn)
+  IntDigits := fun k ds => ds = O_NEST_1.encodeList ((intDigitsSpec k).map Val.int)
+  TypeNames := fun ts ns => Eval prog [("types", ts)] fn_type_names.body (Result.val ns)
+  CtorNamesOfTypes := fun ts ns => Eval prog [("types", ts)] fn_ctor_names_of_types.body (Result.val ns)
+  ParamsAsLevels := fun us ls => Eval prog [("us", us)] fn_params_as_levels.body (Result.val ls)
+  HeadLevels := fun e ls => Eval prog [("e", e)] fn_head_levels.body (Result.val ls)
+  ScopeCtx := fun sp ctx => Eval prog [("s", sp)] fn_scope_ctx.body (Result.val ctx)
+  envLookupNone := envLookup_of_none
+  envLookupSome := envLookup_of_some
+  stageTypesEnvOk := hST
+  stageCtorsEnvOk := hSC
+  stageRecsEnvOk := hSR
+  recKNameIsName := fun hfirst hds hap => strNameAppend_isName (pfx := [114, 101, 99, 95]) hfirst hds hap
+  auxNameIsName := fun hfirst hds hap => strNameAppend_isName (pfx := [97, 117, 120, 95]) hfirst hds hap
+  numNameIsName := fun {_} {i} ⟨nm, h⟩ => ⟨.num nm i, by subst h; rfl⟩
+  intDigitsInj := by
+    intro k1 k2 d h1 h2
+    rw [h1] at h2
+    exact intDigitsSpec_inj (encodeIntList_inj h2)
+
+theorem nestProg_KCModel_aux {envOk : Val → Prop} {hasType : Val → Val → Val → Val → Val → Prop}
+    {hST hSC hSR}
+    (hInf : ∀ {d E us ctx e T}, lookupProg prog "infer" = some d →
+      d.params.length = 2 →
+      Eval prog (List.zip d.params [Val.con "Scope" [E, us, ctx], e]) d.body (Result.val T) →
+      hasType E us ctx e T)
+    (hSort : ∀ {d E us ctx T u}, lookupProg prog "ensure-sort" = some d →
+      d.params.length = 2 →
+      Eval prog (List.zip d.params [Val.con "Scope" [E, us, ctx], T]) d.body (Result.val u) →
+      ∀ {e}, hasType E us ctx e T → hasType E us ctx e (Val.con "Sort" [u])) :
+    O_NEST_1.NestProg prog (nestSemModelAux envOk hasType hST hSC hSR) where
+  l_not := rfl
+  l_int_lt_eq := rfl
+  l_length := rfl
+  l_member_p := rfl
+  l_all_p := rfl
+  l_nth := rfl
+  l_take := rfl
+  l_drop := rfl
+  l_append := rfl
+  l_zip_pairs := rfl
+  l_app_head := rfl
+  l_app_args := rfl
+  l_apply_args := rfl
+  l_fvar_range := rfl
+  l_mentions_p := rfl
+  l_bvars_below_p := rfl
+  l_instantiate := rfl
+  l_instantiate_levels := rfl
+  l_open_body := rfl
+  l_abstract := rfl
+  l_empty_context := rfl
+  l_scope_depth := rfl
+  l_scope_push := rfl
+  l_close_pis := rfl
+  l_env_lookup := rfl
+  l_lookup_kind := rfl
+  l_constant_name := rfl
+  l_constant_kind := rfl
+  l_constant_uparams := rfl
+  l_constant_type := rfl
+  l_max_auxes := rfl
+  l_nested_translate := rfl
+  l_param_scope := rfl
+  l_strip_params := rfl
+  l_original_bodies := rfl
+  l_original_ctor_bodies := rfl
+  l_translate_types := rfl
+  l_translate_ctors := rfl
+  l_translate_auxes := rfl
+  l_aux_ctor_bodies := rfl
+  l_map_list := rfl
+  l_walk := rfl
+  l_walk2 := rfl
+  l_occurrence := rfl
+  l_block_and_aux_names := rfl
+  l_aux_names := rfl
+  l_find_aux := rfl
+  l_aux_app := rfl
+  l_make_auxes := rfl
+  l_make_aux_list := rfl
+  l_nest_env := rfl
+  l_aux_ctors := rfl
+  l_fresh_aux_name := rfl
+  l_aux_ctor_names := rfl
+  l_taken_names := rfl
+  l_all_aux_ctor_names := rfl
+  l_translated_types := rfl
+  l_translated_auxes := rfl
+  l_close_ctors := rfl
+  l_body_pairs := rfl
+  l_map2 := rfl
+  l_restore_open := rfl
+  l_restore_app := rfl
+  l_restore_node := rfl
+  l_restore_closed := rfl
+  l_rec_k_name := rfl
+  l_aux_of_type := rfl
+  l_aux_of_ctor := rfl
+  l_aux_ctor_of := rfl
+  l_aux_rec_index := rfl
+  l_tr_auxes := rfl
+  l_tr_p := rfl
+  l_tr_first := rfl
+  l_tr_aux_names := rfl
+  l_check_nested_fresh := rfl
+  l_finish_nested := rfl
+  l_original_view := rfl
+  l_original_type_infos := rfl
+  l_original_ctor_infos := rfl
+  l_ctor_specs := rfl
+  l_check_original_ctors := rfl
+  l_check_bodies := rfl
+  l_restore_gens := rfl
+  l_restore_gen := rfl
+  l_restore_rules := rfl
+  inferSound := hInf
+  ensureSortSound := hSort
+  ctorParamsSound := by
+    intro d E us ctx ty p_n pctx body hl _ h
+    have h0 : lookupProg prog "ctor-params" = some fn_ctor_params := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact ⟨ctx, body, h⟩
+  blockAxiomsSound := by
+    intro d E origs names ax hl _ h
+    have h0 : lookupProg prog "block-axioms" = some fn_block_axioms := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  stageTypesSound := by
+    intro d E blk isRec isRefl ax E' hl _ h
+    have h0 : lookupProg prog "stage-types" = some fn_stage_types := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  stageCtorsSound := by
+    intro d E blk ax E' hl _ h
+    have h0 : lookupProg prog "stage-ctors" = some fn_stage_ctors := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  stageRecsSound := by
+    intro d E gens E' hl _ h
+    have h0 : lookupProg prog "stage-recs" = some fn_stage_recs := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  selfCheckSound := by
+    intro d E gens v hl _ h
+    have h0 : lookupProg prog "self-check" = some fn_self_check := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact ⟨v, h⟩
+  compareClaimsSound := by
+    intro d E blk claims gens isRec isRefl k nn v hl _ h
+    have h0 : lookupProg prog "compare-claims" = some fn_compare_claims := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact ⟨v, h⟩
+  recNameSound := by
+    intro d n rn hl _ h
+    have h0 : lookupProg prog "rec-name" = some fn_rec_name := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  intDigitsSound := by
+    intro d k ds hl _ h
+    have h0 : lookupProg prog "int-digits" = some fn_int_digits := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact eval_int_digits_spec k ds h
+  typeNamesSound := by
+    intro d ts ns hl _ h
+    have h0 : lookupProg prog "type-names" = some fn_type_names := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  ctorNamesOfTypesSound := by
+    intro d ts ns hl _ h
+    have h0 : lookupProg prog "ctor-names-of-types" = some fn_ctor_names_of_types := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  paramsAsLevelsSound := by
+    intro d us ls hl _ h
+    have h0 : lookupProg prog "params-as-levels" = some fn_params_as_levels := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  headLevelsSound := by
+    intro d e ls hl _ h
+    have h0 : lookupProg prog "head-levels" = some fn_head_levels := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+  scopeCtxSound := by
+    intro d sp ctx hl _ h
+    have h0 : lookupProg prog "scope-ctx" = some fn_scope_ctx := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
+
+private theorem eval_nested_translate_names_ok_model {E us np sp origs auxes ttypes bodies : Val} {tsL tsL' : List Val}
+    (hts : ∀ t ∈ tsL, ∀ tn tty cs, t = Val.con "IndType" [tn, tty, cs] →
+      IsNameModel tn ∧ ∀ csL, cs = O_IND.encodeList csL → ∀ c ∈ csL, ∀ cn cty, c = Val.con "IndCtor" [cn, cty] → IsNameModel cn)
+    (h : Eval prog [("env", E), ("us", us), ("p", np), ("types", O_IND.encodeList tsL)]
+      fn_nested_translate.body (Result.val (Val.con "Some" [Val.con "Translation" [sp, origs, auxes, ttypes, bodies]])))
+    (htt : ttypes = O_IND.encodeList tsL') :
+    ∀ t ∈ tsL', ∀ tn tty cs, t = Val.con "IndType" [tn, tty, cs] →
+      IsNameModel tn ∧ ∀ csL, cs = O_IND.encodeList csL → ∀ c ∈ csL, ∀ cn cty, c = Val.con "IndCtor" [cn, cty] → IsNameModel cn := by
+  let hpNames := nestProg_KCModel_aux (envOk := fun _ => True) (hasType := fun _ _ _ _ _ => True)
+    (hST := fun _ _ _ => trivial) (hSC := fun _ _ _ => trivial) (hSR := fun _ _ _ => trivial)
+    (fun _ _ _ => trivial) (fun _ _ _ _ _ => trivial)
+  rw [encodeList_ind_eq_nest] at h htt
+  have hts' : ∀ t ∈ tsL, ∀ tn tty cs, t = Val.con "IndType" [tn, tty, cs] →
+      IsNameModel tn ∧ ∀ csL, cs = O_NEST_1.encodeList csL → ∀ c ∈ csL, ∀ cn cty, c = Val.con "IndCtor" [cn, cty] → IsNameModel cn := by
+    intro t ht tn tty cs hteq
+    refine ⟨(hts t ht tn tty cs hteq).1, fun csL hcs => ?_⟩
+    rw [← encodeList_ind_eq_nest] at hcs
+    exact (hts t ht tn tty cs hteq).2 csL hcs
+  have hres := O_NEST_1.O_NEST_1_translate_names_ok hpNames hts' h htt
+  intro t ht tn tty cs hteq
+  refine ⟨(hres t ht tn tty cs hteq).1, fun csL hcs => ?_⟩
+  rw [encodeList_ind_eq_nest] at hcs
+  exact (hres t ht tn tty cs hteq).2 csL hcs
+
 -- Base `IndSem` for non-nested sub-functions of `inductive.kc` (used to discharge `NestSem`)
 
 def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.IndSem prog where
@@ -1224,13 +1524,18 @@ def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.I
   LevelLeq := fun a b =>
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V ≤ bl.eval V
   LevelInst := fun l sub r => Eval prog [("l", l), ("subst", sub)] fn_level_instantiate.body (Result.val r)
+  IsName := IsNameModel
   EnvOk := EnvOkModel
   EnvLookup := EnvLookupModel
   EnvInsert := fun E n c E' => Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')
   UparamsOk := O_DECL_1.UParamsOk
   Closed := fun e => ∀ me : O_SUB_1_2.MExpr, e = O_SUB_1_2.encodeExpr me → O_DECL_1.ExprClosed me
   AxiomsOf := fun E axs r => Eval prog (List.zip fn_allowed_assumptions.params [E, axs]) fn_allowed_assumptions.body (Result.val r)
-  NestedTranslate := fun _ _ _ _ _ => True
+  NestedTranslate := fun E us np types opt =>
+    match opt with
+    | none => True
+    | some tr => Eval prog [("env", E), ("us", us), ("p", np), ("types", types)]
+        fn_nested_translate.body (Result.val (Val.con "Some" [tr]))
   NestedFresh := fun _ _ _ _ => True
   FinishNested := fun _ _ _ _ _ _ _ _ _ => True
   levelEquivSound := fun h al bl ha hb => by subst ha; subst hb; exact level_equiv_sound_model al bl h
@@ -1238,7 +1543,9 @@ def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.I
   levelInstSound := fun h => h
   envLookupNone := envLookup_of_none
   envLookupSome := envLookup_of_some
-  envInsertSound := fun hok h => ⟨EnvOkModel.ins _ _ _ _ hok h, h⟩
+  envInsertSound := envInsertSound_model
+  recNameIsName := fun ⟨nm, h⟩ => ⟨.str nm [114, 101, 99], by subst h; rfl⟩
+  nestedTranslateNames := fun hts h htt => eval_nested_translate_names_ok_model hts h htt
 
 private theorem eval_seq_eq {a b r : Val}
     (h : Eval prog [("a", a), ("b", b)] fn_seq.body (Result.val r)) : r = b := by
@@ -1407,231 +1714,55 @@ theorem indProg_stage_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     rw [h0] at hl; injection hl with hd; subst hd
     exact h
   nestedTranslateNone := fun _ _ _ => trivial
-  nestedTranslateSome := fun _ _ _ => trivial
+  nestedTranslateSome := by
+    intro E us np types tr d hl _ h
+    have h0 : lookupProg prog "nested-translate" = some fn_nested_translate := rfl
+    rw [h0] at hl; injection hl with hd; subst hd
+    exact h
   checkNestedFreshSound := fun _ _ _ => trivial
   finishNestedSound := fun _ _ _ => trivial
 
 /-- Semantic interface for `O-NEST-1` on `Lean4Lisp.Kernel.prog`, fully discharged
     by `O-ENV-1`, `O-CORE`, and `O-IND` (`indProg_stage`). -/
 def nestSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
-    (hcore : O_CORE.CoreProg prog TT WFVal) : O_NEST_1.NestSem prog where
-  EnvOk := EnvOkModel
-  EnvLookup := EnvLookupModel
-  HasType := HasTypeCtxWF TT WFVal
-  CtorParamsOk := fun E us ty p_n pctx =>
-    ∃ ctx body, Eval prog
-      (List.zip fn_ctor_params.params
-        [Val.con "Scope" [E, us, ctx], ty, Val.int 0, p_n, Val.con "Scope" [E, us, pctx]])
-      fn_ctor_params.body (Result.val body)
-  BlockAxioms := fun E origs names ax =>
-    Eval prog (List.zip fn_block_axioms.params [E, origs, names]) fn_block_axioms.body (Result.val ax)
-  StageTypes := fun E blk isRec isRefl ax E' =>
-    Eval prog [("env", E), ("blk", blk), ("is-rec", isRec), ("is-refl", isRefl), ("axioms", ax)]
-      fn_stage_types.body (Result.val E')
-  StageCtors := fun E blk ax E' =>
-    Eval prog [("env", E), ("blk", blk), ("axioms", ax)] fn_stage_ctors.body (Result.val E')
-  StageRecs := fun E gens E' =>
-    Eval prog [("env", E), ("gens", gens)] fn_stage_recs.body (Result.val E')
-  SelfCheckOk := fun E gens =>
-    ∃ v, Eval prog [("env3", E), ("gens", gens)] fn_self_check.body (Result.val v)
-  ClaimsOk := fun E blk claims gens isRec isRefl k nn =>
-    ∃ v, Eval prog [("env3", E), ("blk", blk), ("claims", claims), ("gens", gens),
-                    ("is-rec", isRec), ("is-refl", isRefl), ("k", k), ("nnested", Val.int nn)]
-      fn_compare_claims.body (Result.val v)
-  RecName := fun n rn => Eval prog [("n", n)] fn_rec_name.body (Result.val rn)
-  IntDigits := fun k ds => ds = O_NEST_1.encodeList ((intDigitsSpec k).map Val.int)
-  TypeNames := fun ts ns => Eval prog [("types", ts)] fn_type_names.body (Result.val ns)
-  CtorNamesOfTypes := fun ts ns => Eval prog [("types", ts)] fn_ctor_names_of_types.body (Result.val ns)
-  ParamsAsLevels := fun us ls => Eval prog [("us", us)] fn_params_as_levels.body (Result.val ls)
-  HeadLevels := fun e ls => Eval prog [("e", e)] fn_head_levels.body (Result.val ls)
-  ScopeCtx := fun sp ctx => Eval prog [("s", sp)] fn_scope_ctx.body (Result.val ctx)
-  envLookupNone := envLookup_of_none
-  envLookupSome := envLookup_of_some
-  stageTypesEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).1 hok h
-  stageCtorsEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).2.1 hok h
-  stageRecsEnvOk := fun hok h => (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).2.2 hok h
-  intDigitsInj := by
-    intro k1 k2 d h1 h2
-    rw [h1] at h2
-    exact intDigitsSpec_inj (encodeIntList_inj h2)
+    (hcore : O_CORE.CoreProg prog TT WFVal) : O_NEST_1.NestSem prog :=
+  nestSemModelAux EnvOkModel (HasTypeCtxWF TT WFVal)
+    (fun hok hnames h => by
+      rcases hnames with ⟨tsL, rfl, htsL⟩
+      exact (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).1 hok
+        ⟨tsL, (encodeList_ind_eq_nest tsL).symm, htsL⟩ h)
+    (fun hok hnames h => by
+      rcases hnames with ⟨csL, rfl, hcsL⟩
+      exact (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).2.1 hok
+        ⟨csL, (encodeList_ind_eq_nest csL).symm, hcsL⟩ h)
+    (fun hok hnames h => by
+      rcases hnames with ⟨gensL, rfl, hgensL⟩
+      exact (O_IND.O_IND_5_stage_sound (indProg_stage_wf hcore)).2.2 hok
+        ⟨gensL, (encodeList_ind_eq_nest gensL).symm, hgensL⟩ h)
 
 theorem nestProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     (hcore : O_CORE.CoreProg prog TT WFVal) :
-    O_NEST_1.NestProg prog (nestSemModelWF hcore) where
-  l_not := rfl
-  l_int_lt_eq := rfl
-  l_length := rfl
-  l_member_p := rfl
-  l_all_p := rfl
-  l_nth := rfl
-  l_take := rfl
-  l_drop := rfl
-  l_append := rfl
-  l_zip_pairs := rfl
-  l_app_head := rfl
-  l_app_args := rfl
-  l_apply_args := rfl
-  l_fvar_range := rfl
-  l_mentions_p := rfl
-  l_bvars_below_p := rfl
-  l_instantiate := rfl
-  l_instantiate_levels := rfl
-  l_open_body := rfl
-  l_abstract := rfl
-  l_empty_context := rfl
-  l_scope_depth := rfl
-  l_scope_push := rfl
-  l_close_pis := rfl
-  l_env_lookup := rfl
-  l_lookup_kind := rfl
-  l_constant_name := rfl
-  l_constant_kind := rfl
-  l_constant_uparams := rfl
-  l_constant_type := rfl
-  l_max_auxes := rfl
-  l_nested_translate := rfl
-  l_param_scope := rfl
-  l_strip_params := rfl
-  l_original_bodies := rfl
-  l_original_ctor_bodies := rfl
-  l_translate_types := rfl
-  l_translate_ctors := rfl
-  l_translate_auxes := rfl
-  l_aux_ctor_bodies := rfl
-  l_map_list := rfl
-  l_walk := rfl
-  l_walk2 := rfl
-  l_occurrence := rfl
-  l_block_and_aux_names := rfl
-  l_aux_names := rfl
-  l_find_aux := rfl
-  l_aux_app := rfl
-  l_make_auxes := rfl
-  l_make_aux_list := rfl
-  l_nest_env := rfl
-  l_aux_ctors := rfl
-  l_fresh_aux_name := rfl
-  l_aux_ctor_names := rfl
-  l_taken_names := rfl
-  l_all_aux_ctor_names := rfl
-  l_translated_types := rfl
-  l_translated_auxes := rfl
-  l_close_ctors := rfl
-  l_body_pairs := rfl
-  l_map2 := rfl
-  l_restore_open := rfl
-  l_restore_app := rfl
-  l_restore_node := rfl
-  l_restore_closed := rfl
-  l_rec_k_name := rfl
-  l_aux_of_type := rfl
-  l_aux_of_ctor := rfl
-  l_aux_ctor_of := rfl
-  l_aux_rec_index := rfl
-  l_tr_auxes := rfl
-  l_tr_p := rfl
-  l_tr_first := rfl
-  l_tr_aux_names := rfl
-  l_check_nested_fresh := rfl
-  l_finish_nested := rfl
-  l_original_view := rfl
-  l_original_type_infos := rfl
-  l_original_ctor_infos := rfl
-  l_ctor_specs := rfl
-  l_check_original_ctors := rfl
-  l_check_bodies := rfl
-  l_restore_gens := rfl
-  l_restore_gen := rfl
-  l_restore_rules := rfl
-  inferSound := by
-    intro d E us ctx e T hl _ h Γ hctx hws hwe; subst hctx
-    have h0 : lookupProg prog "infer" = some fn_infer := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
-    refine ⟨hcore.wf_eval hcore.l_infer (by simp) (fun v hv => by
-        cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hwe | tail _ h0 => cases h0) hn,
-      O_CORE.O_INF_1_infer_sound_wf hcore hws hwe h⟩
-  ensureSortSound := by
-    intro d E us ctx T u hl _ h e hty Γ hctx hws hwe; subst hctx
-    have h0 : lookupProg prog "ensure-sort" = some fn_ensure_sort := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    rcases hty Γ rfl hws hwe with ⟨hT_wf, hty_tt⟩
-    rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
-    have hu_wf : WFVal u := hcore.wf_eval hcore.l_ensure_sort (by simp) (fun v hv => by
-      cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hT_wf | tail _ h0 => cases h0) hn
-    refine ⟨hcore.wf_con "Sort" [u] (by decide) (by decide) (fun v hv => by
-        cases hv with | head => exact hu_wf | tail _ h0 => cases h0),
-      TT.t_conv hty_tt (O_CORE.O_CONV_1_ensure_sort_sound_wf hcore hws hT_wf h)⟩
-  ctorParamsSound := by
-    intro d E us ctx ty p_n pctx body hl _ h
-    have h0 : lookupProg prog "ctor-params" = some fn_ctor_params := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact ⟨ctx, body, h⟩
-  blockAxiomsSound := by
-    intro d E origs names ax hl _ h
-    have h0 : lookupProg prog "block-axioms" = some fn_block_axioms := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  stageTypesSound := by
-    intro d E blk isRec isRefl ax E' hl _ h
-    have h0 : lookupProg prog "stage-types" = some fn_stage_types := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  stageCtorsSound := by
-    intro d E blk ax E' hl _ h
-    have h0 : lookupProg prog "stage-ctors" = some fn_stage_ctors := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  stageRecsSound := by
-    intro d E gens E' hl _ h
-    have h0 : lookupProg prog "stage-recs" = some fn_stage_recs := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  selfCheckSound := by
-    intro d E gens v hl _ h
-    have h0 : lookupProg prog "self-check" = some fn_self_check := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact ⟨v, h⟩
-  compareClaimsSound := by
-    intro d E blk claims gens isRec isRefl k nn v hl _ h
-    have h0 : lookupProg prog "compare-claims" = some fn_compare_claims := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact ⟨v, h⟩
-  recNameSound := by
-    intro d n rn hl _ h
-    have h0 : lookupProg prog "rec-name" = some fn_rec_name := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  intDigitsSound := by
-    intro d k ds hl _ h
-    have h0 : lookupProg prog "int-digits" = some fn_int_digits := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact eval_int_digits_spec k ds h
-  typeNamesSound := by
-    intro d ts ns hl _ h
-    have h0 : lookupProg prog "type-names" = some fn_type_names := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  ctorNamesOfTypesSound := by
-    intro d ts ns hl _ h
-    have h0 : lookupProg prog "ctor-names-of-types" = some fn_ctor_names_of_types := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  paramsAsLevelsSound := by
-    intro d us ls hl _ h
-    have h0 : lookupProg prog "params-as-levels" = some fn_params_as_levels := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  headLevelsSound := by
-    intro d e ls hl _ h
-    have h0 : lookupProg prog "head-levels" = some fn_head_levels := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
-  scopeCtxSound := by
-    intro d sp ctx hl _ h
-    have h0 : lookupProg prog "scope-ctx" = some fn_scope_ctx := rfl
-    rw [h0] at hl; injection hl with hd; subst hd
-    exact h
+    O_NEST_1.NestProg prog (nestSemModelWF hcore) :=
+  nestProg_KCModel_aux
+    (by
+      intro d E us ctx e T hl _ h Γ hctx hws hwe; subst hctx
+      have h0 : lookupProg prog "infer" = some fn_infer := rfl
+      rw [h0] at hl; injection hl with hd; subst hd
+      rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
+      refine ⟨hcore.wf_eval hcore.l_infer (by simp) (fun v hv => by
+          cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hwe | tail _ h0 => cases h0) hn,
+        O_CORE.O_INF_1_infer_sound_wf hcore hws hwe h⟩)
+    (by
+      intro d E us ctx T u hl _ h e hty Γ hctx hws hwe; subst hctx
+      have h0 : lookupProg prog "ensure-sort" = some fn_ensure_sort := rfl
+      rw [h0] at hl; injection hl with hd; subst hd
+      rcases hty Γ rfl hws hwe with ⟨hT_wf, hty_tt⟩
+      rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
+      have hu_wf : WFVal u := hcore.wf_eval hcore.l_ensure_sort (by simp) (fun v hv => by
+        cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hT_wf | tail _ h0 => cases h0) hn
+      refine ⟨hcore.wf_con "Sort" [u] (by decide) (by decide) (fun v hv => by
+          cases hv with | head => exact hu_wf | tail _ h0 => cases h0),
+        TT.t_conv hty_tt (O_CORE.O_CONV_1_ensure_sort_sound_wf hcore hws hT_wf h)⟩)
 
 /-! ### 9. Full `IndSem` and `IndProg` on `Lean4Lisp.Kernel.prog` (with `O-NEST-1` wired in) -/
 
@@ -1647,6 +1778,7 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
   LevelLeq := fun a b =>
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V ≤ bl.eval V
   LevelInst := fun l sub r => Eval prog [("l", l), ("subst", sub)] fn_level_instantiate.body (Result.val r)
+  IsName := IsNameModel
   EnvOk := EnvOkModel
   EnvLookup := EnvLookupModel
   EnvInsert := fun E n c E' => Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')
@@ -1670,6 +1802,10 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       fn_finish_nested.body (Result.val res) ∧
     (∀ sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5,
       EnvOkModel E →
+      (∀ t ∈ origsL, ∀ tn tty cs, t = Val.con "IndType" [tn, tty, cs] →
+        IsNameModel tn ∧ ∀ csL, cs = O_NEST_1.encodeList csL → ∀ c ∈ csL, ∀ cn cty, c = Val.con "IndCtor" [cn, cty] → IsNameModel cn) →
+      (∀ g ∈ gensL, ∀ c rts rn k' us' ty' v ht hint ax ok,
+        g = Val.con "GenRec" [c, rts] → c = Val.con "Constant" [rn, k', us', ty', v, ht, hint, ax, ok] → IsNameModel rn) →
       tr = Val.con "Translation" [sp, O_NEST_1.encodeList origsL, O_NEST_1.encodeList auxesL, ttypes, O_NEST_1.encodeList bodiesL] →
       blk = Val.con "Block" [us, pv, names, pctx, lvl, O_NEST_1.encodeList typesL, O_NEST_1.encodeList ctorsL] →
       gens = O_NEST_1.encodeList gensL →
@@ -1683,7 +1819,9 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
   levelInstSound := fun h => h
   envLookupNone := envLookup_of_none
   envLookupSome := envLookup_of_some
-  envInsertSound := fun hok h => ⟨EnvOkModel.ins _ _ _ _ hok h, h⟩
+  envInsertSound := envInsertSound_model
+  recNameIsName := fun ⟨nm, h⟩ => ⟨.str nm [114, 101, 99], by subst h; rfl⟩
+  nestedTranslateNames := fun hts h htt => eval_nested_translate_names_ok_model hts h htt
 
 def indSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_IND.IndSem prog :=
   indSemModelWF (coreProg_KCModel TT LT)
@@ -1834,9 +1972,9 @@ theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       have h0 : lookupProg prog "finish-nested" = some fn_finish_nested := rfl
       rw [h0] at hl; injection hl with hd; subst hd
       refine ⟨h, ?_⟩
-      intro sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5 hok htr hblk hgens hres
+      intro sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5 hok horigs_n hgens_n htr hblk hgens hres
       subst htr; subst hblk; subst hgens; subst hres
-      rcases O_NEST_1.O_NEST_1_finish_nested_sound (nestProg_KCModel_wf hcore) hok h with
+      rcases O_NEST_1.O_NEST_1_finish_nested_sound (nestProg_KCModel_wf hcore) hok horigs_n hgens_n h with
         ⟨_, oblk, _, _, _, _, _, _, _, ogensL, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hok5, hsc, hcl⟩
       exact ⟨hok5, oblk, ogensL, hsc, hcl⟩ }
 
@@ -2014,6 +2152,7 @@ theorem O_END_TO_END_kernel_sound
           (∀ other, other ≠ name → t'.lookup other = t.lookup other))) ∧
       -- (3c) Inductive declarations, both non-nested and nested (O-IND-1..6 + O-NEST-1)
       (∀ (us npv : Val) (tsL : List Val) (claims : Val),
+        O_IND.BlockNamesOk (indSemModel TT LT) tsL →
         Eval prog [("env", O_ENV_1.encodeEnv t m),
                    ("decl", Val.con "InductiveDecl" [us, npv, O_IND.encodeList tsL, claims])]
           fn_check_declaration.body (Result.val (Val.con "Ok" [env'])) →
@@ -2091,7 +2230,7 @@ theorem O_END_TO_END_kernel_sound
                   ⟨h1, h2, h3, h4, h5, h6, _, h8⟩
                 exact ⟨h1, h2, h3, h4, h5, h6, h8⟩
   · -- (3c) Inductive declarations (non-nested + nested)
-    intro us npv tsL claims h
+    intro us npv tsL claims hnames h
     have hicall := hdecl.1 us npv (O_IND.encodeList tsL) claims h
     cases hicall with
     | global _ _ _ ivs id0 _ hiargs hilook _ hibody =>
@@ -2114,6 +2253,6 @@ theorem O_END_TO_END_kernel_sound
                 cases hnil
                 have := eval_var_val ha5 rfl; subst this
                 exact O_IND.O_IND_5_check_inductive_sound (indProg_KCModel TT LT)
-                  (EnvOkModel.avl t m havl) hibody
+                  ⟨t, m, rfl, havl⟩ hnames hibody
 
 end Lean4Lisp.Proofs.O_END_TO_END
