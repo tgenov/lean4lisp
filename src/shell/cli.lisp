@@ -34,6 +34,9 @@
 ;;;;                         standalone C11 reference interpreter
 ;;;;                         (build/kc-interp, kc/ref/interp.c) in a separate
 ;;;;                         OS process (no SBCL in the certified trust chain)
+;;;;     --certify-c-native  like --certify-c, but runs the KC-to-C compiled
+;;;;                         native kernel (build/kc-native) for fast
+;;;;                         C-runtime cross-checking
 ;;;;     --quiet             print only the final status
 ;;;;     --no-infer-cache    check without the inference cache (ADR-018); for
 ;;;;                         the transparency comparison on real input
@@ -100,6 +103,19 @@ locale of the process is."
                           (error () nil))))))
     (find-if #'probe-file candidates)))
 
+(defun %find-kc-c-native ()
+  "Locate the KC-to-C compiled native kernel (build/kc-native)."
+  (let ((candidates
+          (remove nil
+                  (list (sb-ext:posix-getenv "L4L_KC_C_NATIVE")
+                        (and sb-ext:*runtime-pathname*
+                             (namestring (merge-pathnames "kc-native" sb-ext:*runtime-pathname*)))
+                        "build/kc-native"
+                        (handler-case
+                            (namestring (asdf:system-relative-pathname "lean4lisp" "build/kc-native"))
+                          (error () nil))))))
+    (find-if #'probe-file candidates)))
+
 (defun %find-kc-kernel-files ()
   "Locate kernel/*.kc for the external C11 reference interpreter."
   (or (handler-case
@@ -135,38 +151,43 @@ locale of the process is."
            (format nil "N~A[~:[~;-~]0x~(~X~)]" (%name-to-key (name-prefix n)) (< comp 0) (abs comp))))
       (t "?"))))
 
-(defun %certify-with-c (octets verdicts fuel policy nat-extension)
+(defun %certify-with-c (octets verdicts fuel policy nat-extension &key native)
   "Re-read OCTETS and re-check every declaration in the standalone C11 KC
-reference interpreter (kc/ref/interp.c).  Compares name, status, category,
+reference interpreter (kc/ref/interp.c) or, when NATIVE is true, the KC-to-C
+compiled native kernel (build/kc-native).  Compares name, status, category,
 axioms, and extensions.  Return (VALUES report count)."
-  (unless (eq nat-extension :validated)
-    (return-from %certify-with-c
-      (values (list (format nil "--certify-c supports --nat-extension validated only (got ~(~A~)); use --certify"
-                            nat-extension))
-              0)))
-  (let* ((allowed (axiom-policy-allowed policy))
-         (no-axioms (null allowed)))
-    (when (or (axiom-policy-standard-axioms policy)
-              (and (not (eq allowed :any)) (not no-axioms)))
+  (let ((flag (if native "--certify-c-native" "--certify-c")))
+    (unless (eq nat-extension :validated)
       (return-from %certify-with-c
-        (values (list "--certify-c supports default policy or --no-axioms only; use --certify for custom axiom policies")
+        (values (list (format nil "~A supports --nat-extension validated only (got ~(~A~)); use --certify"
+                              flag nat-extension))
                 0)))
-    (let ((bin (%find-kc-c-interp))
-          (kfiles (%find-kc-kernel-files)))
-      (unless bin
+    (let* ((allowed (axiom-policy-allowed policy))
+           (no-axioms (null allowed)))
+      (when (or (axiom-policy-standard-axioms policy)
+                (and (not (eq allowed :any)) (not no-axioms)))
         (return-from %certify-with-c
-          (values (list "C KC reference interpreter not found (run `make kc-c` or set L4L_KC_C_INTERP)") 0)))
-      (unless kfiles
-        (return-from %certify-with-c
-          (values (list "kernel/*.kc files not found for C KC reference interpreter") 0)))
-      (let* ((tmp (format nil "~A/lean4lisp-certc-~36R-~36R.ndjson"
-                          (string-right-trim "/" (or (sb-ext:posix-getenv "TMPDIR") "/tmp"))
-                          (get-universal-time) (random (expt 36 8) (make-random-state t))))
-             (kc-fuel (* fuel *kc-fuel-per-cl-tick*))
-             (c-args (append kfiles (list "--certify-export" tmp
-                                          "--fuel" (format nil "~D" kc-fuel)
-                                          "--jobs" "0")
-                             (when no-axioms (list "--no-axioms")))))
+          (values (list (format nil "~A supports default policy or --no-axioms only; use --certify for custom axiom policies" flag))
+                  0)))
+      (let ((bin (if native (%find-kc-c-native) (%find-kc-c-interp)))
+            (kfiles (unless native (%find-kc-kernel-files))))
+        (unless bin
+          (return-from %certify-with-c
+            (values (list (if native
+                              "C KC native kernel not found (run `make kc-native` or set L4L_KC_C_NATIVE)"
+                              "C KC reference interpreter not found (run `make kc-c` or set L4L_KC_C_INTERP)"))
+                    0)))
+        (unless (or native kfiles)
+          (return-from %certify-with-c
+            (values (list "kernel/*.kc files not found for C KC reference interpreter") 0)))
+        (let* ((tmp (format nil "~A/lean4lisp-certc-~36R-~36R.ndjson"
+                            (string-right-trim "/" (or (sb-ext:posix-getenv "TMPDIR") "/tmp"))
+                            (get-universal-time) (random (expt 36 8) (make-random-state t))))
+               (kc-fuel (* fuel *kc-fuel-per-cl-tick*))
+               (c-args (append kfiles (list "--certify-export" tmp
+                                            "--fuel" (format nil "~D" kc-fuel)
+                                            "--jobs" "0")
+                               (when no-axioms (list "--no-axioms")))))
         (unwind-protect
              (progn
                (with-open-file (out tmp :direction :output :element-type '(unsigned-byte 8) :if-exists :supersede)
@@ -224,9 +245,9 @@ axioms, and extensions.  Return (VALUES report count)."
                                                  idx ename estatus ecat eax eexts cname cstatus ccat cax)
                                          diffs))))))
                    (values (nreverse diffs) (or c-count 0)))))
-          (when (probe-file tmp) (delete-file tmp)))))))
+          (when (probe-file tmp) (delete-file tmp))))))))
 
-(defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify certify-c
+(defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify certify-c certify-c-native
                              (fuel +default-fuel+) quiet (stream *standard-output*)
                              (nat-extension :validated) (reader :cl))
   "Check PATH (\"-\" means standard input).  Return the exit code.
@@ -273,7 +294,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                  ;; When only the CL reader runs (no --certify/--certify-c),
                  ;; stream directly from the file/stdin so Mathlib-sized files
                  ;; (6+ GB) are never buffered as one byte vector in the heap.
-                 (if (and (eq reader :cl) (not certify) (not certify-c))
+                 (if (and (eq reader :cl) (not certify) (not certify-c) (not certify-c-native))
                      (let ((items (multiple-value-list
                                    (check-input
                                     (lambda ()
@@ -337,6 +358,23 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                            (dolist (line c-report) (format stream "  ~A~%" line))
                            (format *error-output* "CERTIFICATION FAILED (~D differences)~%" (length c-report))
                            (return-from check-file 3))))))
+          (when certify-c-native
+            (if (null ndjson-octets)
+                (progn
+                  (format stream "CERTIFICATION FAILED: --certify-c-native supports ndjson exports only~%")
+                  (return-from check-file 4))
+                (multiple-value-bind (crep cn)
+                    (%certify-with-c ndjson-octets verdicts fuel policy nat-extension :native t)
+                  (setf c-report crep c-certified-count cn)
+                  (cond ((and (null c-report) (zerop c-certified-count))
+                         (format stream "NOT CERTIFIED: no declaration was checked~%"))
+                        ((null c-report)
+                         (format stream "CERTIFIED (C KC native compiled kernel, ~D declarations re-checked)~%"
+                                 c-certified-count))
+                        (t (format stream "CERTIFICATION FAILED: the C KC native kernel disagrees~%")
+                           (dolist (line c-report) (format stream "  ~A~%" line))
+                           (format *error-output* "CERTIFICATION FAILED (~D differences)~%" (length c-report))
+                           (return-from check-file 3))))))
           (status-exit-code status
                             (and (eq status :unknown)
                                  (some (lambda (v) (eq (verdict-category v) :internal)) verdicts)
@@ -348,7 +386,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -360,7 +398,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
            (let ((format nil) (allowed :any) (extensions :any) (standard-axioms nil)
                  (fuel +default-fuel+)
                  (quiet nil) (file nil) (nat-extension :validated) (engine :cl) (certify nil)
-                 (certify-c nil) (reader :cl))
+                 (certify-c nil) (certify-c-native nil) (reader :cl))
              (loop while args
                    do (let ((a (pop args)))
                         (cond ((equal a "--format") (setf format (pop args)))
@@ -393,6 +431,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                               ((equal a "--no-whnf-cache") (setf *use-whnf-cache* nil))
                               ((equal a "--certify") (setf certify t))
                               ((equal a "--certify-c") (setf certify-c t))
+                              ((equal a "--certify-c-native") (setf certify-c-native t))
                               ((equal a "--engine")
                                (let ((e (pop args)))
                                  (setf engine (cond ((equal e "cl") :cl) ((equal e "kc") :kc)
@@ -416,7 +455,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                   :policy (make-axiom-policy :allowed allowed :extensions extensions
                                                              :standard-axioms standard-axioms)
                                   :nat-extension nat-extension :engine engine :certify certify
-                                  :certify-c certify-c)
+                                  :certify-c certify-c :certify-c-native certify-c-native)
                  (progn (usage *error-output*) 4))))
           (t (usage *error-output*) 4)))
     (serious-condition (c)

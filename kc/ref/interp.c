@@ -27,6 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#ifdef KC_NATIVE_GENERATED
+#include <sys/resource.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -237,12 +240,21 @@ typedef struct Env {
     Val vals[];
 } Env;
 
+#ifdef KC_NATIVE_GENERATED
+typedef Val (*KcNativeLam)(const Val *caps, const Val *args);
+typedef struct {
+    Obj hdr; /* hdr.tag = arity, hdr.len = ncaps, hdr.info = INFO_CLOSURE_BIT */
+    KcNativeLam fn;
+    Val caps[];
+} ClosureObj;
+#else
 typedef struct {
     Obj hdr;
     uint32_t *params;
     Expr *body;
     Env *env;
 } ClosureObj;
+#endif
 
 static inline bool val_is_int(Val v) {
     return VAL_IS_SMALL(v) || VAL_TO_OBJ(v)->kind == OBJ_BIGINT;
@@ -756,8 +768,14 @@ static Val gc_copy_one(Val v, GcState *gs) {
         return nv;
     }
     if (o->kind == OBJ_CLOSURE) {
+#ifdef KC_NATIVE_GENERATED
+        size_t sz = sizeof(ClosureObj) + (size_t)o->len * sizeof(Val);
+        ClosureObj *ncl = (ClosureObj *)arena_alloc(&gs->new_arena, sz, &gs->new_bytes);
+        memcpy(ncl, o, sz);
+#else
         ClosureObj *ncl = (ClosureObj *)arena_alloc(&gs->new_arena, sizeof(ClosureObj), &gs->new_bytes);
         memcpy(ncl, o, sizeof(ClosureObj));
+#endif
         Val nv = VAL_OBJ(ncl);
         o->kind = OBJ_FWD;
         o->info = nv;
@@ -771,6 +789,7 @@ static Val gc_copy_one(Val v, GcState *gs) {
     return v;
 }
 
+#ifndef KC_NATIVE_GENERATED
 static Env *gc_copy_env(Env *e, GcState *gs) {
     if (!e) return NULL;
     if (e->fwd) return e->fwd;
@@ -796,6 +815,7 @@ static Env *gc_copy_env(Env *e, GcState *gs) {
     if (prev && e) prev->next = e->fwd;
     return head;
 }
+#endif
 
 static void gc_drain(GcState *gs) {
     size_t ci = 0, li = 0, ei = 0;
@@ -808,7 +828,12 @@ static void gc_drain(GcState *gs) {
         }
         while (li < gs->cl_len) {
             ClosureObj *ncl = gs->cl_wk[li++];
+#ifdef KC_NATIVE_GENERATED
+            for (uint32_t f = 0; f < ncl->hdr.len; f++)
+                ncl->caps[f] = gc_copy_one(ncl->caps[f], gs);
+#else
             ncl->env = gc_copy_env(ncl->env, gs);
+#endif
         }
         while (ei < gs->env_len) {
             Env *ne = gs->env_wk[ei++];
@@ -898,7 +923,8 @@ typedef struct {
     uint32_t gen;
     uint32_t gsym;
     uint32_t arity;
-    Val *args;
+    Val a0, a1;
+    Val *args; /* only used when arity > 2 */
     Val res;
 } MemoEntry;
 
@@ -954,8 +980,15 @@ static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_ou
         MemoEntry *e = &g_memo[slot];
         if (e->hash == h && e->gsym == gsym && e->arity == n) {
             bool eq = true;
-            for (uint32_t i = 0; i < n; i++) {
-                if (!kc_equal(e->args[i], vals[i])) { eq = false; break; }
+            if (n == 1) {
+                eq = (e->a0 == vals[0] || kc_equal(e->a0, vals[0]));
+            } else if (n == 2) {
+                eq = (e->a0 == vals[0] || kc_equal(e->a0, vals[0])) &&
+                     (e->a1 == vals[1] || kc_equal(e->a1, vals[1]));
+            } else {
+                for (uint32_t i = 0; i < n; i++) {
+                    if (e->args[i] != vals[i] && !kc_equal(e->args[i], vals[i])) { eq = false; break; }
+                }
             }
             if (eq) { *res_out = e->res; return true; }
         }
@@ -971,9 +1004,14 @@ static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, V
     uint32_t slot = (uint32_t)h & mask;
     uint32_t gen = g_memo_gen;
     while (g_memo[slot].gen == gen) slot = (slot + 1) & mask;
-    Val *copy = (Val *)valloc((size_t)n * sizeof(Val));
-    if (n) memcpy(copy, vals, (size_t)n * sizeof(Val));
-    g_memo[slot] = (MemoEntry){ h, gen, gsym, n, copy, res };
+    Val a0 = (n >= 1) ? vals[0] : 0;
+    Val a1 = (n >= 2) ? vals[1] : 0;
+    Val *copy = NULL;
+    if (n > 2) {
+        copy = (Val *)valloc((size_t)n * sizeof(Val));
+        memcpy(copy, vals, (size_t)n * sizeof(Val));
+    }
+    g_memo[slot] = (MemoEntry){ h, gen, gsym, n, a0, a1, copy, res };
     g_memo_count++;
 }
 
@@ -1543,6 +1581,7 @@ static void init_builtins(void) {
     free(ds.items);
 }
 
+#ifndef KC_NATIVE_GENERATED
 static void kc_load_program(char **files, int nfiles) {
     init_builtins();
     for (int f = 0; f < nfiles; f++) {
@@ -1565,6 +1604,7 @@ static void kc_load_program(char **files, int nfiles) {
         }
     }
 }
+#endif
 
 static Val eval_const_expr(Expr *e) {
     if (e->kind == EX_INT) return e->ival;
@@ -1635,6 +1675,158 @@ static inline Result apply_prim(uint32_t sym, uint32_t n, const Val *vals) {
 
 /* =====================================================================
  * (d) Explicit-stack CEK machine (§4, §7, C-9, C-12)
+ *     or KC-to-C native compiled backend (when KC_NATIVE_GENERATED set)
+ * ===================================================================== */
+#ifdef KC_NATIVE_GENERATED
+
+static int64_t g_native_fuel;
+static jmp_buf g_abort_jmp;
+static Result g_abort_res;
+
+static _Noreturn void kc_native_abort(Val tag, Val payload) {
+    g_abort_res = (Result){ true, tag, payload };
+    longjmp(g_abort_jmp, 1);
+}
+
+#define KC_TICK() do { \
+    if (__builtin_expect(g_native_fuel <= 0, 0)) \
+        kc_native_abort(g_val_oof, VAL_SMALL(0)); \
+    g_native_fuel--; \
+} while (0)
+
+static __attribute__((unused)) Val mk_perm_bigint(const char *s) {
+    Val v = parse_int_str(s, strlen(s));
+    if (VAL_IS_SMALL(v)) return v;
+    BigInt *b = (BigInt *)VAL_TO_OBJ(v);
+    size_t sz = sizeof(BigInt) + (size_t)b->hdr.len * sizeof(uint32_t);
+    BigInt *p = (BigInt *)aalloc(sz);
+    memcpy(p, b, sz);
+    p->hdr.pad = 1;
+    return VAL_OBJ(p);
+}
+
+static inline Val mk_con1(uint32_t sym, Val a0) {
+    Val f[1] = { a0 };
+    return mk_con(sym, 1, f);
+}
+static inline Val mk_con2(uint32_t sym, Val a0, Val a1) {
+    Val f[2] = { a0, a1 };
+    return mk_con(sym, 2, f);
+}
+static inline Val mk_con3(uint32_t sym, Val a0, Val a1, Val a2) {
+    Val f[3] = { a0, a1, a2 };
+    return mk_con(sym, 3, f);
+}
+
+static inline Val kc_add(Val a, Val b) {
+    if (__builtin_expect(VAL_IS_SMALL(a) && VAL_IS_SMALL(b), 1)) {
+        int64_t r = VAL_TO_SMALL(a) + VAL_TO_SMALL(b);
+        if (__builtin_expect(r >= SMALL_INT_MIN && r <= SMALL_INT_MAX, 1)) return VAL_SMALL(r);
+        return val_from_i64(r);
+    }
+    if (!val_is_int(a) || !val_is_int(b)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return int_add_sub(a, b, 0);
+}
+static inline Val kc_sub(Val a, Val b) {
+    if (__builtin_expect(VAL_IS_SMALL(a) && VAL_IS_SMALL(b), 1)) {
+        int64_t r = VAL_TO_SMALL(a) - VAL_TO_SMALL(b);
+        if (__builtin_expect(r >= SMALL_INT_MIN && r <= SMALL_INT_MAX, 1)) return VAL_SMALL(r);
+        return val_from_i64(r);
+    }
+    if (!val_is_int(a) || !val_is_int(b)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return int_add_sub(a, b, 1);
+}
+static inline Val kc_mul(Val a, Val b) {
+    if (!val_is_int(a) || !val_is_int(b)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return int_mul(a, b);
+}
+static inline Val kc_div(Val a, Val b) {
+    if (!val_is_int(a) || !val_is_int(b) || b == VAL_SMALL(0)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return int_divmod(a, b, 0);
+}
+static inline Val kc_mod(Val a, Val b) {
+    if (!val_is_int(a) || !val_is_int(b) || b == VAL_SMALL(0)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return int_divmod(a, b, 1);
+}
+static inline Val kc_lt(Val a, Val b) {
+    if (__builtin_expect(VAL_IS_SMALL(a) && VAL_IS_SMALL(b), 1))
+        return kc_bool(VAL_TO_SMALL(a) < VAL_TO_SMALL(b));
+    if (!val_is_int(a) || !val_is_int(b)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return kc_bool(int_cmp(a, b) < 0);
+}
+static inline Val kc_eq(Val a, Val b) {
+    if (__builtin_expect(VAL_IS_SMALL(a) && VAL_IS_SMALL(b), 1))
+        return kc_bool(a == b);
+    if (!val_is_int(a) || !val_is_int(b)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return kc_bool(int_cmp(a, b) == 0);
+}
+static inline Val kc_equal_p(Val a, Val b) {
+    if (val_has_closure(a) || val_has_closure(b)) {
+        Val vs[2] = { a, b };
+        kc_native_abort(g_val_typeerr, kc_list(vs, 2));
+    }
+    return kc_bool(a == b || kc_equal(a, b));
+}
+static inline Val kc_intp(Val a) {
+    return kc_bool(val_is_int(a));
+}
+
+static Val kc_mk_closure(uint32_t arity, KcNativeLam fn, uint32_t ncaps, const Val *caps) {
+    ClosureObj *cl = (ClosureObj *)valloc(sizeof(ClosureObj) + (size_t)ncaps * sizeof(Val));
+    cl->hdr.kind = OBJ_CLOSURE;
+    cl->hdr.tag = arity;
+    cl->hdr.len = ncaps;
+    cl->hdr.pad = 0;
+    cl->hdr.info = INFO_CLOSURE_BIT;
+    cl->fn = fn;
+    if (ncaps) memcpy(cl->caps, caps, (size_t)ncaps * sizeof(Val));
+    return VAL_OBJ(cl);
+}
+
+static inline Val kc_call_closure(Val f, uint32_t nargs, const Val *args) {
+    if (!val_is_closure(f) || VAL_TO_OBJ(f)->tag != nargs)
+        kc_native_abort(g_val_typeerr, f);
+    ClosureObj *cl = (ClosureObj *)VAL_TO_OBJ(f);
+    return cl->fn(cl->caps, args);
+}
+
+#include KC_NATIVE_GENERATED
+
+static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
+    uint32_t sym = intern(fn_name);
+    ProgEntry *def = prog_get(sym);
+    if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call %s/%zu", fn_name, nargs);
+    memo_clear();
+    g_native_fuel = fuel;
+    if (setjmp(g_abort_jmp) != 0) return g_abort_res;
+    Val res = kc_native_dispatch(sym, args);
+    return (Result){ false, res, 0 };
+}
+
+#else /* !KC_NATIVE_GENERATED */
+/* =====================================================================
+ * (d) Explicit-stack CEK machine (§4, §7, C-9, C-12)
  * ===================================================================== */
 enum { FR_ARGS = 1, FR_LET = 2, FR_MATCH = 3, FR_MEMO = 4 };
 enum { MODE_EVAL = 1, MODE_NEXT = 2, MODE_RETURN = 3 };
@@ -1689,9 +1881,13 @@ static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp, Val *vstk) {
         for (uint32_t i = 0; i < g_memo_cap; i++) {
             if (g_memo[i].gen == gen) {
                 uint32_t ar = g_memo[i].arity;
-                Val *na = ar ? (Val *)arena_alloc(&gs.new_arena, (size_t)ar * sizeof(Val), &gs.new_bytes) : NULL;
-                for (uint32_t j = 0; j < ar; j++) na[j] = gc_copy_one(g_memo[i].args[j], &gs);
-                g_memo[i].args = na;
+                if (ar >= 1) g_memo[i].a0 = gc_copy_one(g_memo[i].a0, &gs);
+                if (ar >= 2) g_memo[i].a1 = gc_copy_one(g_memo[i].a1, &gs);
+                if (ar > 2) {
+                    Val *na = (Val *)arena_alloc(&gs.new_arena, (size_t)ar * sizeof(Val), &gs.new_bytes);
+                    for (uint32_t j = 0; j < ar; j++) na[j] = gc_copy_one(g_memo[i].args[j], &gs);
+                    g_memo[i].args = na;
+                }
                 g_memo[i].res = gc_copy_one(g_memo[i].res, &gs);
             }
         }
@@ -1946,6 +2142,7 @@ static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t
     Env *env = env_bind(NULL, (uint32_t)nargs, args);
     return machine(def->body, env, fuel - 1);
 }
+#endif /* KC_NATIVE_GENERATED */
 
 /* =====================================================================
  * (f) Canonical printer (§11, C-12 explicit worklist)
@@ -3162,7 +3359,22 @@ int main(int argc, char **argv) {
         printf("(static-error)\n");
         return 0;
     }
+#ifdef KC_NATIVE_GENERATED
+    {
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_STACK, &rl) == 0) {
+            rlim_t want = 64ULL << 20;
+            if (rl.rlim_cur < want) {
+                rl.rlim_cur = (rl.rlim_max != RLIM_INFINITY && want > rl.rlim_max) ? rl.rlim_max : want;
+                (void)setrlimit(RLIMIT_STACK, &rl);
+            }
+        }
+    }
+    (void)files; (void)nfiles;
+    kc_native_init();
+#else
     kc_load_program(files, nfiles);
+#endif
 
     if (check_export) {
         return run_check_export(check_export, fuel, progress, emit_tsv, no_axioms, jobs);
