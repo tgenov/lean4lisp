@@ -19,13 +19,19 @@
 #include <ctype.h>
 #include <inttypes.h>
 #include <setjmp.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
+
+#define MAX_JOBS     64
+#define BATCH_SIZE   32
 
 #define DEFAULT_FUEL 10000000000LL
 #define HC_LIMIT     2000000U
@@ -2492,7 +2498,47 @@ static uint8_t decl_failed_dep(const FailSet *fs, Val decl, uint32_t s_const) {
     return worst;
 }
 
-static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms) {
+typedef struct {
+    Val env_before;
+    Val decl;
+    Val cval;
+    char *tsv_line;
+    bool policy_fail;
+} BatchEntry;
+
+typedef struct {
+    pid_t pid;
+    int fd;
+    uint64_t idx;
+    Val env_before;
+    Val items_at;
+    int count;
+    BatchEntry entries[BATCH_SIZE];
+} ParJob;
+
+static char *format_tsv_line(Val vname, const char *st_str, const char *cat_str,
+                             char **decl_ax, size_t n_dax) {
+    char *vkey = kc_name_key(vname);
+    size_t len = 8 + strlen(vkey) + 1 + strlen(st_str) + 1 + strlen(cat_str) + 2;
+    if (n_dax > 0) {
+        qsort(decl_ax, n_dax, sizeof(char *), cmp_cstr);
+        for (size_t i = 0; i < n_dax; i++) len += strlen(decl_ax[i]) + 1;
+    }
+    char *buf = (char *)xmalloc(len + 1);
+    size_t pos = (size_t)sprintf(buf, "VERDICT\t%s\t%s\t%s\t", vkey, st_str, cat_str);
+    free(vkey);
+    for (size_t i = 0; i < n_dax; i++) {
+        if (i > 0) buf[pos++] = ',';
+        size_t al = strlen(decl_ax[i]);
+        memcpy(buf + pos, decl_ax[i], al);
+        pos += al;
+    }
+    buf[pos++] = '\n';
+    buf[pos] = '\0';
+    return buf;
+}
+
+static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms, int jobs) {
     double t_start = now_sec();
     FILE *f = fopen(path, "rb");
     if (!f) fail("cannot open %s", path);
@@ -2500,7 +2546,13 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     uint32_t S_ITEMS = intern("Items"), S_CHECK = intern("Check"), S_PENDING = intern("Pending");
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
     uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
+    uint32_t S_DECL = intern("Declaration"), S_THMK = intern("ThmK"), S_DEFK = intern("DefK"), S_OPAQUEK = intern("OpaqueK");
     uint32_t S_CONST_EX = intern("Const");
+    if (jobs < 1) {
+        long nc = sysconf(_SC_NPROCESSORS_ONLN);
+        jobs = (nc > 1) ? (int)nc : 1;
+    }
+    if (jobs > MAX_JOBS) jobs = MAX_JOBS;
 
     uint8_t *cbuf = NULL;
     size_t ccap = 0, clen = 0, cnlines = 0;
@@ -2585,15 +2637,270 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
     char **seen_axioms = NULL; size_t n_axioms = 0, cap_axioms = 0;
     FailSet failed = { NULL, 0, 0 };
-    Val vname = g_val_nil, inames = g_val_nil;
-    Val *chk_roots[4] = { &env, &items, &vname, &inames };
-    g_ext_roots = chk_roots; g_next_roots = 4;
+    Val vname = g_val_nil, inames = g_val_nil, items_cur = g_val_nil, cur_cval = g_val_nil;
+    ParJob active[MAX_JOBS];
+    ParJob stage;
+    memset(&stage, 0, sizeof(stage));
+    stage.env_before = g_val_nil; stage.items_at = g_val_nil;
+    int n_active = 0;
+    bool skip_par_once = false;
+    Val *chk_roots[8 + 3 * BATCH_SIZE + (2 + BATCH_SIZE) * MAX_JOBS];
+    chk_roots[0] = &env; chk_roots[1] = &items; chk_roots[2] = &vname; chk_roots[3] = &inames;
+    chk_roots[4] = &items_cur; chk_roots[5] = &cur_cval;
+    chk_roots[6] = &stage.env_before; chk_roots[7] = &stage.items_at;
+    for (int j = 0; j < BATCH_SIZE; j++) {
+        stage.entries[j].env_before = g_val_nil;
+        stage.entries[j].decl = g_val_nil;
+        stage.entries[j].cval = g_val_nil;
+        chk_roots[8 + 3 * j + 0] = &stage.entries[j].env_before;
+        chk_roots[8 + 3 * j + 1] = &stage.entries[j].decl;
+        chk_roots[8 + 3 * j + 2] = &stage.entries[j].cval;
+    }
+    const size_t base_roots = 8 + 3 * BATCH_SIZE;
+    for (int i = 0; i < MAX_JOBS; i++) {
+        chk_roots[base_roots + (2 + BATCH_SIZE) * i + 0] = &active[i].env_before;
+        chk_roots[base_roots + (2 + BATCH_SIZE) * i + 1] = &active[i].items_at;
+        for (int j = 0; j < BATCH_SIZE; j++)
+            chk_roots[base_roots + (2 + BATCH_SIZE) * i + 2 + j] = &active[i].entries[j].cval;
+    }
+    g_ext_roots = chk_roots; g_next_roots = base_roots;
 
-    while (val_is_con(items) && VAL_TO_OBJ(items)->tag == S_CONS) {
+    #define FREE_STAGE() do { \
+        for (int _j = 0; _j < stage.count; _j++) { \
+            free(stage.entries[_j].tsv_line); \
+            stage.entries[_j].tsv_line = NULL; \
+            stage.entries[_j].env_before = g_val_nil; \
+            stage.entries[_j].decl = g_val_nil; \
+            stage.entries[_j].cval = g_val_nil; \
+        } \
+        stage.count = 0; \
+        stage.env_before = g_val_nil; \
+        stage.items_at = g_val_nil; \
+    } while (0)
+
+    #define REAP_OLDEST(rolled_back_out) do { \
+        uint8_t _ok = 0; \
+        ssize_t _nr = read(active[0].fd, &_ok, 1); \
+        close(active[0].fd); \
+        int _wst = 0; \
+        waitpid(active[0].pid, &_wst, 0); \
+        bool _good = (_nr == 1 && _ok == 1 && WIFEXITED(_wst) && WEXITSTATUS(_wst) == 0); \
+        if (_good) { \
+            for (int _j = 0; _j < active[0].count; _j++) { \
+                Val _ax = ((ConObj *)VAL_TO_OBJ(active[0].entries[_j].cval))->fields[7]; \
+                while (val_is_con(_ax) && VAL_TO_OBJ(_ax)->tag == S_CONS) { \
+                    ConObj *_ac = (ConObj *)VAL_TO_OBJ(_ax); \
+                    char *_aname = kc_name_to_str(_ac->fields[0]); \
+                    axiom_set_add(&seen_axioms, &n_axioms, &cap_axioms, _aname); \
+                    free(_aname); \
+                    _ax = _ac->fields[1]; \
+                } \
+                if (active[0].entries[_j].policy_fail) n_rej++; else n_acc++; \
+                if (emit_tsv && active[0].entries[_j].tsv_line) fputs(active[0].entries[_j].tsv_line, stdout); \
+                free(active[0].entries[_j].tsv_line); \
+            } \
+            for (int _k = 1; _k < n_active; _k++) active[_k - 1] = active[_k]; \
+            n_active--; \
+            g_next_roots = base_roots + (size_t)(2 + BATCH_SIZE) * (size_t)n_active; \
+            (rolled_back_out) = false; \
+        } else { \
+            for (int _j = 0; _j < active[0].count; _j++) free(active[0].entries[_j].tsv_line); \
+            for (int _k = 1; _k < n_active; _k++) { \
+                kill(active[_k].pid, SIGKILL); \
+                close(active[_k].fd); \
+                waitpid(active[_k].pid, NULL, 0); \
+                for (int _j = 0; _j < active[_k].count; _j++) free(active[_k].entries[_j].tsv_line); \
+            } \
+            FREE_STAGE(); \
+            env = active[0].env_before; \
+            items = active[0].items_at; \
+            n_total = active[0].idx; \
+            n_active = 0; \
+            g_next_roots = base_roots; \
+            skip_par_once = true; \
+            (rolled_back_out) = true; \
+        } \
+    } while (0)
+
+    #define FLUSH_STAGE(rolled_back_out) do { \
+        (rolled_back_out) = false; \
+        if (stage.count > 0) { \
+            if (n_active >= jobs) { \
+                REAP_OLDEST(rolled_back_out); \
+            } \
+            if (!(rolled_back_out)) { \
+                int _pfd[2]; \
+                if (pipe(_pfd) == 0) { \
+                    fflush(stdout); \
+                    fflush(stderr); \
+                    pid_t _pid = fork(); \
+                    if (_pid == 0) { \
+                        close(_pfd[0]); \
+                        uint8_t _ok = 1; \
+                        for (int _j = 0; _j < stage.count; _j++) { \
+                            Val _ca[2] = { stage.entries[_j].env_before, stage.entries[_j].decl }; \
+                            Result _rc = kc_run("check-declaration", _ca, 2, fuel); \
+                            if (_rc.is_abort || !val_is_con(_rc.v1) || VAL_TO_OBJ(_rc.v1)->tag != S_OK) { \
+                                _ok = 0; break; \
+                            } \
+                        } \
+                        ssize_t _wr = write(_pfd[1], &_ok, 1); \
+                        (void)_wr; \
+                        close(_pfd[1]); \
+                        _exit(0); \
+                    } else if (_pid > 0) { \
+                        close(_pfd[1]); \
+                        active[n_active] = stage; \
+                        active[n_active].pid = _pid; \
+                        active[n_active].fd = _pfd[0]; \
+                        for (int _j = stage.count; _j < BATCH_SIZE; _j++) active[n_active].entries[_j].cval = g_val_nil; \
+                        n_active++; \
+                        g_next_roots = base_roots + (size_t)(2 + BATCH_SIZE) * (size_t)n_active; \
+                        for (int _j = 0; _j < stage.count; _j++) { \
+                            stage.entries[_j].tsv_line = NULL; \
+                            stage.entries[_j].env_before = g_val_nil; \
+                            stage.entries[_j].decl = g_val_nil; \
+                            stage.entries[_j].cval = g_val_nil; \
+                        } \
+                        stage.count = 0; \
+                        stage.env_before = g_val_nil; \
+                        stage.items_at = g_val_nil; \
+                    } else { \
+                        close(_pfd[0]); close(_pfd[1]); \
+                        /* fork failed: roll back stage to sequential */ \
+                        env = stage.env_before; items = stage.items_at; n_total = stage.idx; \
+                        FREE_STAGE(); \
+                        skip_par_once = true; \
+                        (rolled_back_out) = true; \
+                    } \
+                } else { \
+                    env = stage.env_before; items = stage.items_at; n_total = stage.idx; \
+                    FREE_STAGE(); \
+                    skip_par_once = true; \
+                    (rolled_back_out) = true; \
+                } \
+            } \
+        } \
+    } while (0)
+
+    for (;;) {
+        if (!(val_is_con(items) && VAL_TO_OBJ(items)->tag == S_CONS)) {
+            if (stage.count > 0) {
+                bool rb = false;
+                FLUSH_STAGE(rb);
+                if (rb) continue;
+            }
+            if (n_active == 0) break;
+            bool rb = false;
+            REAP_OLDEST(rb);
+            if (rb) continue;
+            continue;
+        }
+        items_cur = items;
         ConObj *cell = (ConObj *)VAL_TO_OBJ(items);
         Val item = cell->fields[0];
         items = cell->fields[1];
+        uint64_t cur_idx = n_total;
         n_total++;
+
+        /* Fast speculative parallel path for Declaration(ThmK|DefK|OpaqueK), batched
+         * (BATCH_SIZE per fork) to amortize fork() page-table overhead.
+         * Soundness: child runs the EXACT unmodified check-declaration(env_before, decl)
+         * for every item in the batch; any non-Ok rolls back to sequential. */
+        if (jobs > 1 && !skip_par_once && val_is_con(item) && VAL_TO_OBJ(item)->tag == S_CHECK) {
+            ConObj *it = (ConObj *)VAL_TO_OBJ(item);
+            vname = it->fields[0];
+            inames = it->fields[1];
+            Val decl = it->fields[2];
+            if (val_is_con(decl) && VAL_TO_OBJ(decl)->tag == S_DECL && VAL_TO_OBJ(decl)->len == 6) {
+                ConObj *dc = (ConObj *)VAL_TO_OBJ(decl);
+                Val dkind = dc->fields[0];
+                Val dname = dc->fields[1];
+                if (val_is_con(dkind) &&
+                    (VAL_TO_OBJ(dkind)->tag == S_THMK || VAL_TO_OBJ(dkind)->tag == S_DEFK ||
+                     VAL_TO_OBJ(dkind)->tag == S_OPAQUEK) &&
+                    !failset_any_in_list(&failed, inames) &&
+                    decl_failed_dep(&failed, decl, S_CONST_EX) == 0) {
+                    decl = ((ConObj *)VAL_TO_OBJ(((ConObj *)VAL_TO_OBJ(items_cur))->fields[0]))->fields[2];
+                    dname = ((ConObj *)VAL_TO_OBJ(decl))->fields[1];
+                    Val cf_args[2] = { env, dname };
+                    Result rcf = kc_run("check-fresh", cf_args, 2, fuel);
+                    decl = ((ConObj *)VAL_TO_OBJ(((ConObj *)VAL_TO_OBJ(items_cur))->fields[0]))->fields[2];
+                    Val mc_args[2] = { env, decl };
+                    Result rmc = rcf.is_abort ? rcf : kc_run("make-constant", mc_args, 2, fuel);
+                    cur_cval = rmc.v1;
+                    decl = ((ConObj *)VAL_TO_OBJ(((ConObj *)VAL_TO_OBJ(items_cur))->fields[0]))->fields[2];
+                    dname = ((ConObj *)VAL_TO_OBJ(decl))->fields[1];
+                    Val ei_args[3] = { env, dname, cur_cval };
+                    Result rei = (rmc.is_abort || !val_is_con(cur_cval) || VAL_TO_OBJ(cur_cval)->tag != S_CONSTANT || VAL_TO_OBJ(cur_cval)->len < 8)
+                        ? (Result){ true, 0, 0 } : kc_run("env-insert", ei_args, 3, fuel);
+                    if (!rei.is_abort) {
+                        decl = ((ConObj *)VAL_TO_OBJ(((ConObj *)VAL_TO_OBJ(items_cur))->fields[0]))->fields[2];
+                        bool policy_fail = false;
+                        char **decl_ax = NULL; size_t n_dax = 0, cap_dax = 0;
+                        Val ax = ((ConObj *)VAL_TO_OBJ(cur_cval))->fields[7];
+                        while (val_is_con(ax) && VAL_TO_OBJ(ax)->tag == S_CONS) {
+                            ConObj *ac = (ConObj *)VAL_TO_OBJ(ax);
+                            if (emit_tsv) {
+                                char *akey = kc_name_key(ac->fields[0]);
+                                axiom_set_add(&decl_ax, &n_dax, &cap_dax, akey);
+                                free(akey);
+                            }
+                            if (no_axioms) policy_fail = true;
+                            ax = ac->fields[1];
+                        }
+                        char *tsv_line = emit_tsv
+                            ? format_tsv_line(vname, policy_fail ? "REJECTED" : "ACCEPTED",
+                                              policy_fail ? "AXIOM-POLICY" : "OK", decl_ax, n_dax)
+                            : NULL;
+                        for (size_t i = 0; i < n_dax; i++) free(decl_ax[i]);
+                        free(decl_ax);
+
+                        if (stage.count == 0) {
+                            stage.idx = cur_idx;
+                            stage.env_before = env;
+                            stage.items_at = items_cur;
+                        }
+                        int j = stage.count++;
+                        stage.entries[j].env_before = env;
+                        stage.entries[j].decl = decl;
+                        stage.entries[j].cval = cur_cval;
+                        stage.entries[j].tsv_line = tsv_line;
+                        stage.entries[j].policy_fail = policy_fail;
+                        env = rei.v1;
+                        vname = g_val_nil; inames = g_val_nil; cur_cval = g_val_nil;
+
+                        if (stage.count >= BATCH_SIZE) {
+                            bool rb = false;
+                            FLUSH_STAGE(rb);
+                            if (rb) continue;
+                        }
+                        if (progress && (n_total % 5000 == 0)) {
+                            fprintf(stderr, "[kc-c] %" PRIu64 " decls queued (%" PRIu64 " acc, %d active, %.1fs)\n",
+                                    n_total, n_acc, n_active, now_sec() - t_check_start);
+                            fflush(stderr);
+                        }
+                        continue;
+                    }
+                    cur_cval = g_val_nil;
+                }
+            }
+        }
+
+        /* Non-speculatable item or fallback: flush stage and drain all in-flight workers
+         * so verdicts remain strictly ordered and env is 100% verified. */
+        if (stage.count > 0 || n_active > 0) {
+            bool rb = false;
+            FLUSH_STAGE(rb);
+            if (rb) continue;
+            while (n_active > 0) {
+                REAP_OLDEST(rb);
+                if (rb) break;
+            }
+            if (rb) continue;
+            item = ((ConObj *)VAL_TO_OBJ(items_cur))->fields[0];
+        }
+        skip_par_once = false;
 
         if (!val_is_con(item)) {
             n_unk++;
@@ -2707,7 +3014,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             n_unk++;
             if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n");
         }
-        if (g_vbytes > g_gc_threshold) {
+        if (n_active == 0 && g_vbytes > g_gc_threshold) {
             Val r2[2] = { env, items };
             gc_collect(r2, 2);
             env = r2[0]; items = r2[1];
@@ -2718,6 +3025,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             fflush(stderr);
         }
     }
+    #undef REAP_OLDEST
+    #undef FLUSH_STAGE
+    #undef FREE_STAGE
     g_ext_roots = NULL; g_next_roots = 0;
     failset_free(&failed);
 
@@ -2759,6 +3069,7 @@ int main(int argc, char **argv) {
     int nfiles = 0;
     const char *call_fn = NULL, *args_text = "", *args_file = NULL, *json_file = NULL, *check_export = NULL;
     int64_t fuel = DEFAULT_FUEL;
+    int jobs = 1;
     bool show_time = false, progress = false, emit_tsv = false, no_axioms = false;
 
     for (int i = 1; i < argc; i++) {
@@ -2769,13 +3080,14 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--check-export") == 0 && i + 1 < argc) check_export = argv[++i];
         else if (strcmp(argv[i], "--certify-export") == 0 && i + 1 < argc) { check_export = argv[++i]; emit_tsv = true; }
         else if (strcmp(argv[i], "--fuel") == 0 && i + 1 < argc) fuel = strtoll(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--jobs") == 0 && i + 1 < argc) jobs = atoi(argv[++i]);
         else if (strcmp(argv[i], "--time") == 0) show_time = true;
         else if (strcmp(argv[i], "--progress") == 0) progress = true;
         else if (strcmp(argv[i], "--no-axioms") == 0) no_axioms = true;
         else files[nfiles++] = argv[i];
     }
     if (!call_fn && !check_export) {
-        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson [--no-axioms] | --certify-export FILE.ndjson)\n");
+        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson [--no-axioms] [--jobs N] | --certify-export FILE.ndjson [--jobs N])\n");
         return 1;
     }
 
@@ -2786,7 +3098,7 @@ int main(int argc, char **argv) {
     kc_load_program(files, nfiles);
 
     if (check_export) {
-        return run_check_export(check_export, fuel, progress, emit_tsv, no_axioms);
+        return run_check_export(check_export, fuel, progress, emit_tsv, no_axioms, jobs);
     }
 
     Val *args = NULL;

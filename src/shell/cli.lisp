@@ -164,7 +164,8 @@ axioms, and extensions.  Return (VALUES report count)."
                           (get-universal-time) (random (expt 36 8) (make-random-state t))))
              (kc-fuel (* fuel *kc-fuel-per-cl-tick*))
              (c-args (append kfiles (list "--certify-export" tmp
-                                          "--fuel" (format nil "~D" kc-fuel))
+                                          "--fuel" (format nil "~D" kc-fuel)
+                                          "--jobs" "0")
                              (when no-axioms (list "--no-axioms")))))
         (unwind-protect
              (progn

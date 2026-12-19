@@ -46,40 +46,96 @@ meta-export-lean:
 	$(SBCL) --script scripts/meta-export-lean.lisp build/KCModel.lean
 
 LEAN_TOOLCHAIN ?= leanprover/lean4:v4.36.0
-meta-proofs-lean:
-	$(SBCL) --script scripts/meta-export-lean.lisp --kc-base build/KCBase.lean
-	elan run $(LEAN_TOOLCHAIN) lean -o build/KCBase.olean build/KCBase.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/DeclTT.olean meta/proofs/DeclTT.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-base --defs-only build/KCDefs.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCDefs.olean build/KCDefs.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.Slice build/KCSlice.lean name.kc level.kc expr.kc subst.kc env.kc decl.kc quot.kc
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCSlice.olean build/KCSlice.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_3.olean meta/proofs/O_SUB_3.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_2.olean meta/proofs/O_LVL_2.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LVL_1.olean meta/proofs/O_LVL_1.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_SUB_1_2.olean meta/proofs/O_SUB_1_2.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_ENV_1.olean meta/proofs/O_ENV_1.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_QUOT_1.olean meta/proofs/O_QUOT_1.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_DECL_1.olean meta/proofs/O_DECL_1.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.ReadSlice build/KCReadSlice.lean name.kc level.kc expr.kc context.kc env.kc export.kc
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCReadSlice.olean build/KCReadSlice.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_READ_1.olean meta/proofs/O_READ_1.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.LitSlice build/KCLitSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc quot.kc literal.kc
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCLitSlice.olean build/KCLitSlice.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_LIT_1_2.olean meta/proofs/O_LIT_1_2.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.CoreSlice build/KCCoreSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc reduce.kc defeq.kc infer.kc
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCCoreSlice.olean build/KCCoreSlice.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_CORE.olean meta/proofs/O_CORE.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.IndSlice build/KCIndSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc inductive.kc
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCIndSlice.olean build/KCIndSlice.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_IND.olean meta/proofs/O_IND.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.NestSlice build/KCNestSlice.lean name.kc level.kc expr.kc subst.kc context.kc env.kc nested.kc
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCNestSlice.olean build/KCNestSlice.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_NEST_1.olean meta/proofs/O_NEST_1.lean
-	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs build/KCModel.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/KCModel.olean build/KCModel.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/O_END_TO_END.olean meta/proofs/O_END_TO_END.lean
-	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean -o build/DeclTTBridge.olean meta/proofs/DeclTTBridge.lean
+LEAN_CMD := LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) lean
+KC_SRCS := $(wildcard kernel/*.kc)
+
+build/KCBase.lean: scripts/meta-export-lean.lisp $(KC_SRCS)
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --kc-base $@
+build/KCBase.olean: build/KCBase.lean
+	elan run $(LEAN_TOOLCHAIN) lean -o $@ $<
+
+build/DeclTT.olean: meta/proofs/DeclTT.lean build/KCBase.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCDefs.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-base --defs-only $@
+build/KCDefs.olean: build/KCDefs.lean build/KCBase.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCSlice.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.Slice $@ name.kc level.kc expr.kc subst.kc env.kc decl.kc quot.kc
+build/KCSlice.olean: build/KCSlice.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCReadSlice.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.ReadSlice $@ name.kc level.kc expr.kc context.kc env.kc export.kc
+build/KCReadSlice.olean: build/KCReadSlice.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCLitSlice.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.LitSlice $@ name.kc level.kc expr.kc subst.kc context.kc env.kc quot.kc literal.kc
+build/KCLitSlice.olean: build/KCLitSlice.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCCoreSlice.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.CoreSlice $@ name.kc level.kc expr.kc subst.kc context.kc env.kc reduce.kc defeq.kc infer.kc
+build/KCCoreSlice.olean: build/KCCoreSlice.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCIndSlice.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.IndSlice $@ name.kc level.kc expr.kc subst.kc context.kc env.kc inductive.kc
+build/KCIndSlice.olean: build/KCIndSlice.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCNestSlice.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs --namespace Lean4Lisp.Kernel.NestSlice $@ name.kc level.kc expr.kc subst.kc context.kc env.kc nested.kc
+build/KCNestSlice.olean: build/KCNestSlice.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/KCModel.lean: scripts/meta-export-lean.lisp $(KC_SRCS) | build/KCBase.lean
+	mkdir -p build
+	$(SBCL) --script scripts/meta-export-lean.lisp --import-defs $@
+build/KCModel.olean: build/KCModel.lean build/KCDefs.olean
+	$(LEAN_CMD) -o $@ $<
+
+build/O_SUB_3.olean: meta/proofs/O_SUB_3.lean build/KCSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_LVL_2.olean: meta/proofs/O_LVL_2.lean build/KCSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_LVL_1.olean: meta/proofs/O_LVL_1.lean build/KCSlice.olean build/O_LVL_2.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_SUB_1_2.olean: meta/proofs/O_SUB_1_2.lean build/KCSlice.olean build/O_SUB_3.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_ENV_1.olean: meta/proofs/O_ENV_1.lean build/KCSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_QUOT_1.olean: meta/proofs/O_QUOT_1.lean build/KCSlice.olean build/O_LVL_1.olean build/O_ENV_1.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_DECL_1.olean: meta/proofs/O_DECL_1.lean build/KCSlice.olean build/O_LVL_1.olean build/O_ENV_1.olean build/O_SUB_1_2.olean build/O_QUOT_1.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_READ_1.olean: meta/proofs/O_READ_1.lean build/KCReadSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_LIT_1_2.olean: meta/proofs/O_LIT_1_2.lean build/KCLitSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_CORE.olean: meta/proofs/O_CORE.lean build/KCCoreSlice.olean build/DeclTT.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_IND.olean: meta/proofs/O_IND.lean build/KCIndSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_NEST_1.olean: meta/proofs/O_NEST_1.lean build/KCNestSlice.olean
+	$(LEAN_CMD) -o $@ $<
+build/O_END_TO_END.olean: meta/proofs/O_END_TO_END.lean build/KCModel.olean build/O_DECL_1.olean build/O_READ_1.olean build/O_LIT_1_2.olean build/O_CORE.olean build/O_IND.olean build/O_NEST_1.olean
+	$(LEAN_CMD) -o $@ $<
+build/DeclTTBridge.olean: meta/proofs/DeclTTBridge.lean build/O_END_TO_END.olean
+	$(LEAN_CMD) -o $@ $<
+
+meta-proofs-lean: build/DeclTTBridge.olean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
