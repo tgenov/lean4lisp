@@ -21,6 +21,7 @@ in test/data/export of at most 20 KB.
 Usage: python3 -I kc/test/diff.py [--seed N] [--random N] [--keep DIR]
 Exit status 0 iff every case agrees.
 """
+import concurrent.futures
 import os
 import random
 import re
@@ -279,43 +280,82 @@ def main(argv):
     if count > 0:
         cases += random_cases(seed, count, work)
     t0 = time.time()
-    lisp_results = {}
-    if not c_vs_py:
-        tsv, out = os.path.join(work, "cases.tsv"), os.path.join(work, "lisp-results.tsv")
-        with open(tsv, "w", encoding="utf-8") as f:
-            for cid, files, fn, args, fuel, _, json in cases:
-                f.write("\t".join([cid, "|".join(files), fn, args, str(fuel), json]) + "\n")
-        # The kernel program (kernel/*.kc) is compiled once per case; SBCL's
-        # compiler needs more than the default heap for it since M2-LIT and
-        # I-NESTED (the executable uses 4 GiB too).
-        lisp = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script",
-                               os.path.join(ROOT, "kc", "test", "run-cases.lisp"), tsv, out],
-                              capture_output=True, text=True)
-        if lisp.returncode != 0:
-            sys.stdout.write(lisp.stdout + lisp.stderr)
-            print("FAIL: the Lisp runner failed")
-            return 1
-        with open(out, encoding="utf-8") as f:
-            for line in f:
-                cid, ref, comp = line.rstrip("\n").split("\t")
-                lisp_results[cid] = (ref, comp)
-    t1 = time.time()
     use_c = os.path.exists(C_INTERP)
     if c_vs_py and not use_c:
         print("FAIL: build/kc-interp not found")
         return 1
-    failures, counts = 0, {}
-    t_py, t_c = 0.0, 0.0
-    for cid, files, fn, args, fuel, expected, json in cases:
+
+    ncpu = os.cpu_count() or 4
+
+    def run_lisp_shard(shard_idx, shard_cases):
+        tsv = os.path.join(work, "cases-%d.tsv" % shard_idx)
+        out = os.path.join(work, "lisp-results-%d.tsv" % shard_idx)
+        with open(tsv, "w", encoding="utf-8") as f:
+            for cid, files, fn, args, fuel, _, json in shard_cases:
+                f.write("\t".join([cid, "|".join(files), fn, args, str(fuel), json]) + "\n")
+        lisp = subprocess.run(["sbcl", "--dynamic-space-size", "4096", "--script",
+                               os.path.join(ROOT, "kc", "test", "run-cases.lisp"), tsv, out],
+                              capture_output=True, text=True)
+        if lisp.returncode != 0:
+            return None, lisp.stdout + lisp.stderr
+        res = {}
+        with open(out, encoding="utf-8") as f:
+            for line in f:
+                cid, ref, comp = line.rstrip("\n").split("\t")
+                res[cid] = (ref, comp)
+        return res, ""
+
+    def run_py_c_case(case):
+        cid, files, fn, args, fuel, expected, json = case
         tp0 = time.time()
         py = run_python(files, fn, args, fuel, json)
-        t_py += time.time() - tp0
+        dt_py = time.time() - tp0
+        dt_c = 0.0
         if use_c:
             tc0 = time.time()
             c_out = run_c(files, fn, args, fuel, json)
-            t_c += time.time() - tc0
+            dt_c = time.time() - tc0
         else:
             c_out = py
+        return cid, py, c_out, dt_py, dt_c
+
+    lisp_results = {}
+    py_c_results = {}
+    t_lisp_done = t0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=ncpu) as ex:
+        lisp_futs = []
+        if not c_vs_py:
+            n_shards = max(1, min(6, ncpu // 2, len(cases)))
+            shards = [[] for _ in range(n_shards)]
+            for idx, case in enumerate(cases):
+                shards[idx % n_shards].append(case)
+            for sidx, scases in enumerate(shards):
+                if scases:
+                    lisp_futs.append(ex.submit(run_lisp_shard, sidx, scases))
+
+        pyc_futs = [ex.submit(run_py_c_case, case) for case in cases]
+
+        for fut in lisp_futs:
+            res, err = fut.result()
+            if res is None:
+                sys.stdout.write(err)
+                print("FAIL: the Lisp runner failed")
+                return 1
+            lisp_results.update(res)
+        t_lisp_done = time.time()
+
+        t_py, t_c = 0.0, 0.0
+        for fut in pyc_futs:
+            cid, py, c_out, dt_py, dt_c = fut.result()
+            py_c_results[cid] = (py, c_out)
+            t_py += dt_py
+            t_c += dt_c
+
+    t_wall = time.time() - t0
+    failures, counts = 0, {}
+    for cid, files, fn, args, fuel, expected, json in cases:
+        py, c_out = py_c_results[cid]
         ref, comp = (py, py) if c_vs_py else lisp_results.get(cid, ("<missing>", "<missing>"))
         kind = py.split(" ", 1)[0].strip("()")
         counts[kind] = counts.get(kind, 0) + 1
@@ -327,9 +367,9 @@ def main(argv):
             if fail_fast:
                 break
     c_note = ", c %.1fs" % t_c if use_c else ""
-    print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; lisp %.1fs, python %.1fs%s"
+    print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; wall %.1fs (lisp %.1fs, python-cpu %.1fs%s)"
           % (len(cases), ", ".join("%s %d" % kv for kv in sorted(counts.items())), count, seed, failures,
-             t1 - t0, t_py, c_note))
+             t_wall, t_lisp_done - t0, t_py, c_note))
     return 1 if failures else 0
 
 

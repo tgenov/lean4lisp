@@ -629,32 +629,19 @@ static void print_int(Val v, FILE *out) {
 /* =====================================================================
  * (g) Strategies S-1 (hash-consing) and S-2 (define-memo)
  * ===================================================================== */
-static _Thread_local ConObj **g_hc_tab = NULL;
-static _Thread_local uint32_t g_hc_cap = 0, g_hc_count = 0;
+#define HC_CAP       (1U << 16)
+typedef struct {
+    ConObj *c;
+    uint32_t gen;
+} HcEntry;
+static _Thread_local HcEntry *g_hc_tab = NULL;
+static _Thread_local uint32_t g_hc_gen = 1;
+static _Thread_local bool g_hc_dirty = false;
 
 static void hc_init(void) {
-    g_hc_cap = 1U << 18;
-    g_hc_tab = (ConObj **)xcalloc(g_hc_cap, sizeof(ConObj *));
-    g_hc_count = 0;
-}
-
-static void hc_grow(void) {
-    uint32_t old_cap = g_hc_cap;
-    ConObj **old_tab = g_hc_tab;
-    uint32_t new_cap = old_cap << 1;
-    ConObj **new_tab = (ConObj **)xcalloc(new_cap, sizeof(ConObj *));
-    uint32_t mask = new_cap - 1;
-    for (uint32_t i = 0; i < old_cap; i++) {
-        ConObj *c = old_tab[i];
-        if (c) {
-            uint32_t slot = (uint32_t)c->hdr.info & mask;
-            while (new_tab[slot] != NULL) slot = (slot + 1) & mask;
-            new_tab[slot] = c;
-        }
-    }
-    free(old_tab);
-    g_hc_tab = new_tab;
-    g_hc_cap = new_cap;
+    g_hc_tab = (HcEntry *)xcalloc(HC_CAP, sizeof(HcEntry));
+    g_hc_gen = 1;
+    g_hc_dirty = false;
 }
 
 static Val mk_perm_con(uint32_t sym);
@@ -675,16 +662,10 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
         cbit |= (fi & INFO_CLOSURE_BIT);
     }
     uint64_t info = (h & ~INFO_CLOSURE_BIT) | cbit;
-    if (g_hc_count >= HC_LIMIT) {
-        memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
-        g_hc_count = 0;
-    } else if (g_hc_count * 4 >= g_hc_cap && g_hc_cap < (1U << 23)) {
-        hc_grow();
-    }
-    uint32_t mask = g_hc_cap - 1;
-    uint32_t slot = (uint32_t)info & mask;
-    while (g_hc_tab[slot] != NULL) {
-        ConObj *c = g_hc_tab[slot];
+    uint32_t slot = (uint32_t)info & (HC_CAP - 1);
+    HcEntry *e = &g_hc_tab[slot];
+    if (e->gen == g_hc_gen) {
+        ConObj *c = e->c;
         if (c->hdr.info == info && c->hdr.tag == sym && c->hdr.len == n) {
             bool eq = true;
             for (uint32_t i = 0; i < n; i++) {
@@ -692,7 +673,6 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
             }
             if (eq) return VAL_OBJ(c);
         }
-        slot = (slot + 1) & mask;
     }
     ConObj *c = (ConObj *)valloc(sizeof(ConObj) + (size_t)n * sizeof(Val));
     c->hdr.kind = OBJ_CON;
@@ -701,8 +681,9 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
     c->hdr.pad = g_alloc_pad;
     c->hdr.info = info;
     for (uint32_t i = 0; i < n; i++) c->fields[i] = fields[i];
-    g_hc_tab[slot] = c;
-    g_hc_count++;
+    e->c = c;
+    e->gen = g_hc_gen;
+    g_hc_dirty = true;
     return VAL_OBJ(c);
 }
 
@@ -721,25 +702,21 @@ static Val mk_perm_con(uint32_t sym) {
 }
 
 static void hc_insert_existing(ConObj *c) {
-    if (g_hc_count >= HC_LIMIT) return;
-    if (g_hc_count * 4 >= g_hc_cap && g_hc_cap < (1U << 23)) hc_grow();
-    uint32_t mask = g_hc_cap - 1;
-    uint32_t slot = (uint32_t)c->hdr.info & mask;
-    while (g_hc_tab[slot] != NULL) {
-        if (g_hc_tab[slot] == c) return;
-        slot = (slot + 1) & mask;
-    }
-    g_hc_tab[slot] = c;
-    g_hc_count++;
+    HcEntry *e = &g_hc_tab[(uint32_t)c->hdr.info & (HC_CAP - 1)];
+    e->c = c;
+    e->gen = g_hc_gen;
+    g_hc_dirty = true;
 }
 
 static void hc_reseed_builtins(void) {
-    if (g_hc_count > 0) {
-        memset(g_hc_tab, 0, g_hc_cap * sizeof(ConObj *));
-        g_hc_count = 0;
+    if (g_hc_dirty) {
+        g_hc_gen++;
+        if (g_hc_gen == 0) {
+            memset(g_hc_tab, 0, HC_CAP * sizeof(HcEntry));
+            g_hc_gen = 1;
+        }
+        g_hc_dirty = false;
     }
-    Val bs[6] = { g_val_false, g_val_true, g_val_nil, g_val_typeerr, g_val_matchfail, g_val_oof };
-    for (int i = 0; i < 6; i++) if (bs[i]) hc_insert_existing((ConObj *)VAL_TO_OBJ(bs[i]));
 }
 
 static void memo_clear(void);
@@ -936,11 +913,13 @@ typedef struct {
     uint64_t hash;
     uint32_t gen;
     uint32_t gsym;
-    uint32_t arity;
-    Val a0, a1;
-    Val *args; /* only used when arity > 2 */
     Val res;
-} MemoEntry;
+    union {
+        Val a[4];  /* inline up to 4 args (covers all kernel define-memo) */
+        Val *args; /* only used when arity > 4 */
+    } u;
+    uint32_t arity;
+} MemoEntry; /* 64 bytes: 1 cache line */
 
 static _Thread_local MemoEntry *g_memo = NULL;
 static _Thread_local uint32_t g_memo_cap = 0, g_memo_count = 0, g_memo_gen = 1;
@@ -994,14 +973,13 @@ static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_ou
         MemoEntry *e = &g_memo[slot];
         if (e->hash == h && e->gsym == gsym && e->arity == n) {
             bool eq = true;
-            if (n == 1) {
-                eq = (e->a0 == vals[0] || kc_equal(e->a0, vals[0]));
-            } else if (n == 2) {
-                eq = (e->a0 == vals[0] || kc_equal(e->a0, vals[0])) &&
-                     (e->a1 == vals[1] || kc_equal(e->a1, vals[1]));
+            if (n <= 4) {
+                for (uint32_t i = 0; i < n; i++) {
+                    if (e->u.a[i] != vals[i] && !kc_equal(e->u.a[i], vals[i])) { eq = false; break; }
+                }
             } else {
                 for (uint32_t i = 0; i < n; i++) {
-                    if (e->args[i] != vals[i] && !kc_equal(e->args[i], vals[i])) { eq = false; break; }
+                    if (e->u.args[i] != vals[i] && !kc_equal(e->u.args[i], vals[i])) { eq = false; break; }
                 }
             }
             if (eq) { *res_out = e->res; return true; }
@@ -1018,14 +996,19 @@ static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, V
     uint32_t slot = (uint32_t)h & mask;
     uint32_t gen = g_memo_gen;
     while (g_memo[slot].gen == gen) slot = (slot + 1) & mask;
-    Val a0 = (n >= 1) ? vals[0] : 0;
-    Val a1 = (n >= 2) ? vals[1] : 0;
-    Val *copy = NULL;
-    if (n > 2) {
-        copy = (Val *)valloc((size_t)n * sizeof(Val));
+    MemoEntry *e = &g_memo[slot];
+    e->hash = h;
+    e->gen = gen;
+    e->gsym = gsym;
+    e->res = res;
+    e->arity = n;
+    if (n <= 4) {
+        for (uint32_t i = 0; i < n; i++) e->u.a[i] = vals[i];
+    } else {
+        Val *copy = (Val *)valloc((size_t)n * sizeof(Val));
         memcpy(copy, vals, (size_t)n * sizeof(Val));
+        e->u.args = copy;
     }
-    g_memo[slot] = (MemoEntry){ h, gen, gsym, n, a0, a1, copy, res };
     g_memo_count++;
 }
 
@@ -1898,12 +1881,12 @@ static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp, Val *vstk) {
         for (uint32_t i = 0; i < g_memo_cap; i++) {
             if (g_memo[i].gen == gen) {
                 uint32_t ar = g_memo[i].arity;
-                if (ar >= 1) g_memo[i].a0 = gc_copy_one(g_memo[i].a0, &gs);
-                if (ar >= 2) g_memo[i].a1 = gc_copy_one(g_memo[i].a1, &gs);
-                if (ar > 2) {
+                if (ar <= 4) {
+                    for (uint32_t j = 0; j < ar; j++) g_memo[i].u.a[j] = gc_copy_one(g_memo[i].u.a[j], &gs);
+                } else {
                     Val *na = (Val *)arena_alloc(&gs.new_arena, (size_t)ar * sizeof(Val), &gs.new_bytes);
-                    for (uint32_t j = 0; j < ar; j++) na[j] = gc_copy_one(g_memo[i].args[j], &gs);
-                    g_memo[i].args = na;
+                    for (uint32_t j = 0; j < ar; j++) na[j] = gc_copy_one(g_memo[i].u.args[j], &gs);
+                    g_memo[i].u.args = na;
                 }
                 g_memo[i].res = gc_copy_one(g_memo[i].res, &gs);
             }
@@ -2795,7 +2778,7 @@ static void *par_worker_main(void *arg) {
     }
     arena_free(g_varena);
     g_varena = NULL;
-    free(g_hc_tab); g_hc_tab = NULL; g_hc_cap = g_hc_count = 0;
+    free(g_hc_tab); g_hc_tab = NULL; g_hc_dirty = false;
     free(g_memo); g_memo = NULL; g_memo_cap = g_memo_count = 0;
 #ifndef KC_NATIVE_GENERATED
     free(g_stk); g_stk = NULL; g_stk_cap = 0;
