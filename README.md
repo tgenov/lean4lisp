@@ -124,6 +124,97 @@ L4L_SEED=12345 L4L_TEST=prop-defeq make test
 | [doc/TRACEABILITY.md](doc/TRACEABILITY.md) | Generated rule-to-code table. |
 | [doc/research/](doc/research/) | Research notes on the export format, the Arena and the kernel rules. |
 
+## Architecture
+
+```mermaid
+flowchart TB
+    subgraph INPUTS["Inputs"]
+        NDJSON["Lean 4 Export 3.1.0 (.ndjson)"]
+        L4L["Surface Test Syntax (.l4l)"]
+    end
+
+    subgraph SHELL["Imperative Shell - src/shell/ (LEAN4LISP)"]
+        CLI["cli.lisp (CLI, engine & policy flags)"]
+        SURF["surface.lisp (S-expr reader, untrusted)"]
+        CLREAD["json.lisp + export.lisp (CL NDJSON reader, CL-path TCB)"]
+        BRIDGE["kc-bridge.lisp (CL structs to KC values)"]
+        KCDRV["kc-driver.lisp (KC runner, certify-path TCB)"]
+        VERDICT["verdict.lisp (TCB: single ACCEPTED site, axiom policy, exit codes 0-4)"]
+    end
+
+    subgraph CL_KERNEL["CL Kernel - src/kernel/ (LEAN4LISP.KERNEL, Prototype & Oracle, CL-path TCB)"]
+        CL_BASE["conditions, name, level, expr, env, rules (DEFRULE DSL)"]
+        CL_CORE["reduce (WHNF), defeq (conversion), literal (validated Nat/String), infer"]
+        CL_DECL["decl, inductive, nested, quot, input"]
+        CL_BASE --> CL_CORE --> CL_DECL
+    end
+
+    subgraph KC_KERNEL["Canonical KC Kernel - kernel/*.kc (Pure First-Order Calculus, Certified TCB)"]
+        KC_READ["export.kc (NDJSON reader in KC)"]
+        KC_BASE["name, level, expr, subst, context, env (AVL tree)"]
+        KC_CORE["reduce, defeq, literal, infer"]
+        KC_DECL["decl, inductive, nested, quot"]
+        KC_READ --> KC_DECL
+        KC_BASE --> KC_CORE --> KC_DECL
+    end
+
+    subgraph KC_BACKENDS["KC Execution Backends - kc/"]
+        KC_COMP["compile.lisp + strategy.lisp (Untrusted SBCL compiler, hash-consing & memo)"]
+        KC_LISP["ref/interp.lisp (Trusted CL reference interpreter)"]
+        KC_PY["ref/interp.py (Trusted Python reference interpreter)"]
+        KC_C["ref/interp.c -> build/kc-interp (Trusted standalone C11 + copying GC, no SBCL)"]
+    end
+
+    subgraph META["Untrusted Meta-Layer & Formal Verification - meta/"]
+        META_IR["lean4lisp/meta (ast, theory, audit, rewrite, monitor, mutate, optimize, variant)"]
+        OBLIG["meta/theory/obligations.sexp"]
+        EXPORT_LEAN["export-lean.lisp (KC AST to Lean 4)"]
+        PROOFS["meta/proofs/*.lean (DeclTT, O_END_TO_END, DeclTTBridge)"]
+        META_IR --> EXPORT_LEAN --> PROOFS
+        OBLIG --> META_IR
+    end
+
+    subgraph VERIFY["Testing & QA - test/, scripts/, corpus/"]
+        TESTS["lean4lisp/test (unit, property, CL/KC diff, TCB static checks)"]
+        KCDIFF["kc/test/diff.py (4-way backend differential tests)"]
+        MUTANTS["scripts/mutants.py (mutation testing) & traceability.lisp"]
+    end
+
+    L4L --> SURF
+    NDJSON --> CLREAD
+    NDJSON --> KCDRV
+    NDJSON --> KC_C
+    CLI --> SURF
+    CLI --> CLREAD
+    CLI --> KCDRV
+
+    SURF --> CL_DECL
+    CLREAD --> CL_DECL
+    CL_DECL -->|"CONSTANT-INFO or condition"| VERDICT
+
+    SURF --> BRIDGE --> KCDRV
+    CLREAD -->|"--reader cl"| BRIDGE
+    KCDRV -->|"--engine kc"| KC_COMP
+    KCDRV -->|"--engine kc-ref / --certify"| KC_LISP
+    KCDRV -->|"--certify-c subprocess"| KC_C
+    KC_KERNEL -.->|"executed by"| KC_COMP
+    KC_KERNEL -.->|"executed by"| KC_LISP
+    KC_KERNEL -.->|"executed by"| KC_PY
+    KC_KERNEL -.->|"executed by"| KC_C
+    KC_COMP --> VERDICT
+    KC_LISP --> VERDICT
+    KC_C -->|"exit status / axioms"| VERDICT
+
+    KC_KERNEL -->|"parsed via kc-load-program"| META_IR
+    PROOFS -.->|"exported .ndjson self-verified by Lean4Lisp"| NDJSON
+
+    TESTS -.-> CL_KERNEL
+    TESTS -.-> KC_KERNEL
+    KCDIFF -.-> KC_BACKENDS
+    MUTANTS -.-> CL_KERNEL
+    MUTANTS -.-> KC_KERNEL
+```
+
 ## Repository layout
 
 ```
