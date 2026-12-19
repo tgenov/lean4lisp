@@ -351,6 +351,18 @@ theorem level_equiv_sound_model (a b : O_LVL_2.MLevel)
   O_LVL_1.O_LVL_1_level_equiv_sound a b
     (eval_restrict baseFns_closedSubProg (baseFns_closed _ _ BaseFn.level_equiv rfl) h)
 
+theorem level_instantiate_sound_model (ml : O_LVL_2.MLevel) (sub : Val) (σ : Val → O_LVL_2.MLevel)
+    (hσ : O_LVL_2.RepresentsSubst sub σ) (r : Val)
+    (h : Eval prog [("l", O_LVL_2.encodeLevel ml), ("subst", sub)]
+      fn_level_instantiate.body (Result.val r)) :
+    r = O_LVL_2.encodeLevel (ml.subst σ) ∧
+    ∀ V : Val → Nat, (ml.subst σ).eval V = ml.eval (fun n => (σ n).eval V) := by
+  have h1 := eval_restrict baseFns_closedSubProg (baseFns_closed _ _ BaseFn.level_instantiate rfl) h
+  have h2 := O_LVL_2.O_LVL_2_level_instantiate ml sub σ hσ
+  have heq := eval_det h1 h2
+  injection heq with hr
+  exact ⟨hr, fun V => O_LVL_2.MLevel.eval_subst V σ ml⟩
+
 -- Lifted O-SUB-1/2/3 theorems on `Lean4Lisp.Kernel.prog`
 
 theorem instantiate_sound_model (body v : O_SUB_1_2.MExpr) (r : Val)
@@ -957,18 +969,50 @@ def EnvOkModel (E : Val) : Prop :=
 def IsNameModel (n : Val) : Prop :=
   ∃ nm : O_ENV_1.MName, n = O_ENV_1.encodeName nm
 
+/-- Declarative AVL map update specification for `env-insert` (O-ENV-1). -/
+def EnvInsertModel (E n c E' : Val) : Prop :=
+  ∀ (t : O_ENV_1.MTree) (m : Val) (nm : O_ENV_1.MName),
+    E = O_ENV_1.encodeEnv t m → n = O_ENV_1.encodeName nm → t.AVL →
+    ∃ t' : O_ENV_1.MTree,
+      E' = O_ENV_1.encodeEnv t' m ∧ t'.AVL ∧
+      t'.lookup nm = some c ∧
+      (∀ k, k ≠ nm → t'.lookup k = t.lookup k)
+
+/-- Declarative semantic level substitution specification for `level-instantiate` (O-LVL-2). -/
+def LevelInstModel (l sub r : Val) : Prop :=
+  ∀ (ml : O_LVL_2.MLevel) (σ : Val → O_LVL_2.MLevel),
+    l = O_LVL_2.encodeLevel ml → O_LVL_2.RepresentsSubst sub σ →
+    r = O_LVL_2.encodeLevel (ml.subst σ) ∧
+    ∀ V : Val → Nat, (ml.subst σ).eval V = ml.eval (fun n => (σ n).eval V)
+
 private theorem envInsertSound_model {E n c E' : Val}
     (hok : EnvOkModel E) (hn : IsNameModel n)
     (h : Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')) :
-    EnvOkModel E' ∧ Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E') := by
+    EnvOkModel E' ∧ EnvInsertModel E n c E' := by
   rcases hok with ⟨t, m, rfl, havl⟩
   rcases hn with ⟨nm, rfl⟩
   have hfresh : t.lookup nm = none := by
     cases hlu : t.lookup nm with
     | none => rfl
     | some v => exact False.elim (env_insert_dup_aborts_model t m c v nm havl.toBST hlu ⟨E', h⟩)
-  rcases env_insert_sound_model t m c E' nm havl hfresh h with ⟨t', rfl, ht'avl, _, _⟩
-  exact ⟨⟨t', m, rfl, ht'avl⟩, h⟩
+  rcases env_insert_sound_model t m c E' nm havl hfresh h with ⟨t', hE'eq, ht'avl, _, _⟩
+  refine ⟨⟨t', m, hE'eq, ht'avl⟩, ?_⟩
+  intro t2 m2 nm2 heq hneq havl2
+  have h2 : Eval prog [("env", O_ENV_1.encodeEnv t2 m2), ("name", O_ENV_1.encodeName nm2), ("c", c)]
+      fn_env_insert.body (Result.val E') := by
+    rw [← heq, ← hneq]; exact h
+  have hfresh2 : t2.lookup nm2 = none := by
+    cases hlu : t2.lookup nm2 with
+    | none => rfl
+    | some v => exact False.elim (env_insert_dup_aborts_model t2 m2 c v nm2 havl2.toBST hlu ⟨E', h2⟩)
+  exact env_insert_sound_model t2 m2 c E' nm2 havl2 hfresh2 h2
+
+private theorem levelInstSound_model {l sub r : Val}
+    (h : Eval prog [("l", l), ("subst", sub)] fn_level_instantiate.body (Result.val r)) :
+    LevelInstModel l sub r := by
+  intro ml σ hl hσ
+  subst hl
+  exact level_instantiate_sound_model ml sub σ hσ r h
 
 /-- Shared environment lookup predicate across `O-ENV-1`, `O-IND`, and `O-NEST-1`. -/
 def EnvLookupModel (E n : Val) (res : Option Val) : Prop :=
@@ -1529,11 +1573,11 @@ def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.I
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V = bl.eval V
   LevelLeq := fun a b =>
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V ≤ bl.eval V
-  LevelInst := fun l sub r => Eval prog [("l", l), ("subst", sub)] fn_level_instantiate.body (Result.val r)
+  LevelInst := LevelInstModel
   IsName := IsNameModel
   EnvOk := EnvOkModel
   EnvLookup := EnvLookupModel
-  EnvInsert := fun E n c E' => Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')
+  EnvInsert := EnvInsertModel
   UparamsOk := O_DECL_1.UParamsOk
   Closed := fun e => ∀ me : O_SUB_1_2.MExpr, e = O_SUB_1_2.encodeExpr me → O_DECL_1.ExprClosed me
   AxiomsOf := fun E axs r => Eval prog (List.zip fn_allowed_assumptions.params [E, axs]) fn_allowed_assumptions.body (Result.val r)
@@ -1546,7 +1590,7 @@ def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.I
   FinishNested := fun _ _ _ _ _ _ _ _ _ => True
   levelEquivSound := fun h al bl ha hb => by subst ha; subst hb; exact level_equiv_sound_model al bl h
   levelLeqSound := fun h al bl ha hb => by subst ha; subst hb; exact level_leq_sound_model al bl h
-  levelInstSound := fun h => h
+  levelInstSound := levelInstSound_model
   envLookupNone := envLookup_of_none
   envLookupSome := envLookup_of_some
   envInsertSound := envInsertSound_model
@@ -1772,9 +1816,20 @@ theorem nestProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
 
 /-! ### 9. Full `IndSem` and `IndProg` on `Lean4Lisp.Kernel.prog` (with `O-NEST-1` wired in) -/
 
+/-- Declarative auxiliary-recursor freshness specification for `check-nested-fresh` (O-NEST-1, I-FRESH):
+    every auxiliary recursor index `i` with `k ≤ i ≤ auxesL.length` has a fresh name `n`
+    absent from both `E` and `allNamesL`. -/
+def NestedFreshModel (E tr allNames : Val) (k : Int) : Prop :=
+  ∀ (sp n0 ty0 cs0 rest types bodies : Val) (auxesL allNamesL : List Val),
+    tr = Val.con "Translation" [sp, Val.con "Cons" [Val.con "IndType" [n0, ty0, cs0], rest],
+                                O_NEST_1.encodeList auxesL, types, bodies] →
+    allNames = O_NEST_1.encodeList allNamesL →
+    ∀ i : Int, k ≤ i → i ≤ (auxesL.length : Int) →
+      ∃ n : Val, EnvLookupModel E n none ∧ n ∉ allNamesL
+
 /-- Full inductive semantic interface on `Lean4Lisp.Kernel.prog`, plugging in the real
     `O-NEST-1` soundness theorems (`O_NEST_1_finish_nested_sound`,
-    `O_NEST_1_check_nested_sound`) for nested inductive blocks. -/
+    `O_NEST_1_check_nested_fresh_sound`) for nested inductive blocks. -/
 def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     (hcore : O_CORE.CoreProg prog TT WFVal) : O_IND.IndSem prog where
   HasType := HasTypeCtxWF TT WFVal
@@ -1783,11 +1838,11 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V = bl.eval V
   LevelLeq := fun a b =>
     ∀ al bl : O_LVL_2.MLevel, a = O_LVL_2.encodeLevel al → b = O_LVL_2.encodeLevel bl → ∀ V, al.eval V ≤ bl.eval V
-  LevelInst := fun l sub r => Eval prog [("l", l), ("subst", sub)] fn_level_instantiate.body (Result.val r)
+  LevelInst := LevelInstModel
   IsName := IsNameModel
   EnvOk := EnvOkModel
   EnvLookup := EnvLookupModel
-  EnvInsert := fun E n c E' => Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')
+  EnvInsert := EnvInsertModel
   UparamsOk := O_DECL_1.UParamsOk
   Closed := fun e => ∀ me : O_SUB_1_2.MExpr, e = O_SUB_1_2.encodeExpr me → O_DECL_1.ExprClosed me
   AxiomsOf := fun E axs r => Eval prog (List.zip fn_allowed_assumptions.params [E, axs]) fn_allowed_assumptions.body (Result.val r)
@@ -1799,14 +1854,9 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     | some tr =>
         Eval prog [("env", E), ("us", us), ("p", np), ("types", types)]
           fn_nested_translate.body (Result.val (Val.con "Some" [tr]))
-  NestedFresh := fun E tr allNames k =>
-    ∃ r, Eval prog [("env", E), ("tr", tr), ("all-names", allNames), ("k", Val.int k)]
-      fn_check_nested_fresh.body (Result.val r)
+  NestedFresh := NestedFreshModel
   FinishNested := fun E tr blk gens isRec isRefl k claims res =>
-    Eval prog [("env", E), ("tr", tr), ("blk", blk), ("gens", gens),
-               ("is-rec", isRec), ("is-refl", isRefl), ("k", k), ("claims", claims)]
-      fn_finish_nested.body (Result.val res) ∧
-    (∀ sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5,
+    ∀ sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5,
       EnvOkModel E →
       (∀ t ∈ origsL, ∀ tn tty cs, t = Val.con "IndType" [tn, tty, cs] →
         IsNameModel tn ∧ ∀ csL, cs = O_NEST_1.encodeList csL → ∀ c ∈ csL, ∀ cn cty, c = Val.con "IndCtor" [cn, cty] → IsNameModel cn) →
@@ -1819,10 +1869,10 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       EnvOkModel E5 ∧
       ∃ oblk ogensL,
         (nestSemModelWF hcore).SelfCheckOk E5 (O_NEST_1.encodeList ogensL) ∧
-        (nestSemModelWF hcore).ClaimsOk E5 oblk claims (O_NEST_1.encodeList ogensL) isRec isRefl k (auxesL.length : Int))
+        (nestSemModelWF hcore).ClaimsOk E5 oblk claims (O_NEST_1.encodeList ogensL) isRec isRefl k (auxesL.length : Int)
   levelEquivSound := fun h al bl ha hb => by subst ha; subst hb; exact level_equiv_sound_model al bl h
   levelLeqSound := fun h al bl ha hb => by subst ha; subst hb; exact level_leq_sound_model al bl h
-  levelInstSound := fun h => h
+  levelInstSound := levelInstSound_model
   envLookupNone := envLookup_of_none
   envLookupSome := envLookup_of_some
   envInsertSound := envInsertSound_model
@@ -1972,12 +2022,15 @@ theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       intro E tr allNames k r d hl _ h
       have h0 : lookupProg prog "check-nested-fresh" = some fn_check_nested_fresh := rfl
       rw [h0] at hl; injection hl with hd; subst hd
-      exact ⟨r, h⟩
+      intro sp n0 ty0 cs0 rest types bodies auxesL allNamesL htr han i hki hilen
+      subst htr; subst han
+      have hnf := O_NEST_1.O_NEST_1_check_nested_fresh_sound (nestProg_KCModel_wf hcore) h
+      rcases hnf.2 i hki hilen with ⟨n, _, _, _, _, _, hlu, hmem⟩
+      exact ⟨n, hlu, hmem⟩
     finishNestedSound := by
       intro E tr blk gens isRec isRefl k claims res d hl _ h
       have h0 : lookupProg prog "finish-nested" = some fn_finish_nested := rfl
       rw [h0] at hl; injection hl with hd; subst hd
-      refine ⟨h, ?_⟩
       intro sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5 hok horigs_n hgens_n htr hblk hgens hres
       subst htr; subst hblk; subst hgens; subst hres
       rcases O_NEST_1.O_NEST_1_finish_nested_sound (nestProg_KCModel_wf hcore) hok horigs_n hgens_n h with
