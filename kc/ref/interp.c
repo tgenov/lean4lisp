@@ -18,6 +18,7 @@
  */
 #include <ctype.h>
 #include <inttypes.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -35,7 +36,7 @@
 
 #define MAX_JOBS     64
 #define MAX_ACTIVE   256
-#define BATCH_SIZE   32
+#define BATCH_SIZE   8
 
 #define DEFAULT_FUEL 10000000000LL
 #define HC_LIMIT     2000000U
@@ -78,9 +79,11 @@ typedef struct ArenaChunk {
 } ArenaChunk;
 
 static ArenaChunk *g_arena = NULL;
-static ArenaChunk *g_varena = NULL;
-static size_t g_vbytes = 0;
-static size_t g_gc_threshold = GC_THRESHOLD;
+static _Thread_local ArenaChunk *g_varena = NULL;
+static _Thread_local size_t g_vbytes = 0;
+static _Thread_local size_t g_gc_threshold = GC_THRESHOLD;
+static _Thread_local bool g_no_midrun_gc = false;
+static _Thread_local uint32_t g_alloc_pad = 0; /* 0 = parent, 1 = permanent, 2 = worker */
 
 static void *arena_alloc_slow(ArenaChunk **head, size_t n, size_t *counter) {
     size_t cap = n > (1U << 20) ? n : (1U << 20);
@@ -107,6 +110,16 @@ static inline void *aalloc(size_t n) { return arena_alloc(&g_arena, n, NULL); }
 static inline void *valloc(size_t n) { return arena_alloc(&g_varena, n, &g_vbytes); }
 static void arena_free(ArenaChunk *c) {
     while (c) { ArenaChunk *nx = c->next; free(c); c = nx; }
+}
+
+/* Free overflow chunks while keeping the head chunk (up to 4 MB) reusable
+ * so worker threads avoid repeated mmap/munmap page-fault churn. */
+static void arena_reset(ArenaChunk **head) {
+    ArenaChunk *c = *head;
+    if (!c) return;
+    if (c->next) { arena_free(c->next); c->next = NULL; }
+    if (c->cap > (4U << 20)) { free(c); *head = NULL; }
+    else c->used = 0;
 }
 
 /* Hash mixing (splitmix64 finalizer). */
@@ -286,7 +299,7 @@ static Val val_from_limbs(int neg, const uint32_t *limbs, uint32_t len) {
     b->hdr.kind = OBJ_BIGINT;
     b->hdr.tag = (uint32_t)(neg ? 1 : 0);
     b->hdr.len = len;
-    b->hdr.pad = 0;
+    b->hdr.pad = g_alloc_pad;
     memcpy(b->limbs, limbs, (size_t)len * sizeof(uint32_t));
     uint64_t h = mix64(0x5555555555555555ULL, (uint64_t)b->hdr.tag);
     for (uint32_t i = 0; i < len; i++) h = mix64(h, limbs[i]);
@@ -616,8 +629,8 @@ static void print_int(Val v, FILE *out) {
 /* =====================================================================
  * (g) Strategies S-1 (hash-consing) and S-2 (define-memo)
  * ===================================================================== */
-static ConObj **g_hc_tab = NULL;
-static uint32_t g_hc_cap = 0, g_hc_count = 0;
+static _Thread_local ConObj **g_hc_tab = NULL;
+static _Thread_local uint32_t g_hc_cap = 0, g_hc_count = 0;
 
 static void hc_init(void) {
     g_hc_cap = 1U << 18;
@@ -685,7 +698,7 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
     c->hdr.kind = OBJ_CON;
     c->hdr.tag = sym;
     c->hdr.len = n;
-    c->hdr.pad = 0;
+    c->hdr.pad = g_alloc_pad;
     c->hdr.info = info;
     for (uint32_t i = 0; i < n; i++) c->fields[i] = fields[i];
     g_hc_tab[slot] = c;
@@ -742,7 +755,7 @@ typedef struct {
 static Val gc_copy_one(Val v, GcState *gs) {
     if (VAL_IS_SMALL(v)) return v;
     Obj *o = VAL_TO_OBJ(v);
-    if (o->pad == 1) return v;
+    if (o->pad != g_alloc_pad) return v;
     if (o->kind == OBJ_FWD) return (Val)o->info;
     if (o->kind == OBJ_BIGINT) {
         size_t sz = sizeof(BigInt) + (size_t)o->len * sizeof(uint32_t);
@@ -848,7 +861,8 @@ static void gc_finish(GcState *gs) {
     arena_free(g_varena);
     g_varena = gs->new_arena;
     g_vbytes = gs->new_bytes;
-    g_gc_threshold = (gs->new_bytes * 2 > GC_THRESHOLD) ? (gs->new_bytes * 2) : GC_THRESHOLD;
+    size_t base = (g_alloc_pad == 2) ? (128ULL << 20) : GC_THRESHOLD;
+    g_gc_threshold = (gs->new_bytes * 2 > base) ? (gs->new_bytes * 2) : base;
 }
 
 static void gc_collect(Val *roots, size_t nroots) {
@@ -861,8 +875,8 @@ static void gc_collect(Val *roots, size_t nroots) {
 }
 
 /* External root pointers active during a kc_run (for mid-run GC). */
-static Val **g_ext_roots = NULL;
-static size_t g_next_roots = 0;
+static _Thread_local Val **g_ext_roots = NULL;
+static _Thread_local size_t g_next_roots = 0;
 
 static inline Val kc_bool(bool b) { return b ? g_val_true : g_val_false; }
 static Val kc_list(const Val *items, size_t n) {
@@ -928,8 +942,8 @@ typedef struct {
     Val res;
 } MemoEntry;
 
-static MemoEntry *g_memo = NULL;
-static uint32_t g_memo_cap = 0, g_memo_count = 0, g_memo_gen = 1;
+static _Thread_local MemoEntry *g_memo = NULL;
+static _Thread_local uint32_t g_memo_cap = 0, g_memo_count = 0, g_memo_gen = 1;
 
 static void memo_clear(void) {
     if (!g_memo) {
@@ -1679,9 +1693,9 @@ static inline Result apply_prim(uint32_t sym, uint32_t n, const Val *vals) {
  * ===================================================================== */
 #ifdef KC_NATIVE_GENERATED
 
-static int64_t g_native_fuel;
-static jmp_buf g_abort_jmp;
-static Result g_abort_res;
+static _Thread_local int64_t g_native_fuel;
+static _Thread_local jmp_buf g_abort_jmp;
+static _Thread_local Result g_abort_res;
 
 static _Noreturn void kc_native_abort(Val tag, Val payload) {
     g_abort_res = (Result){ true, tag, payload };
@@ -1797,7 +1811,7 @@ static Val kc_mk_closure(uint32_t arity, KcNativeLam fn, uint32_t ncaps, const V
     cl->hdr.kind = OBJ_CLOSURE;
     cl->hdr.tag = arity;
     cl->hdr.len = ncaps;
-    cl->hdr.pad = 0;
+    cl->hdr.pad = g_alloc_pad;
     cl->hdr.info = INFO_CLOSURE_BIT;
     cl->fn = fn;
     if (ncaps) memcpy(cl->caps, caps, (size_t)ncaps * sizeof(Val));
@@ -1813,15 +1827,18 @@ static inline Val kc_call_closure(Val f, uint32_t nargs, const Val *args) {
 
 #include KC_NATIVE_GENERATED
 
-static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
-    uint32_t sym = intern(fn_name);
+static Result kc_run_sym(uint32_t sym, const Val *args, size_t nargs, int64_t fuel) {
     ProgEntry *def = prog_get(sym);
-    if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call %s/%zu", fn_name, nargs);
+    if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call #%u/%zu", sym, nargs);
     memo_clear();
     g_native_fuel = fuel;
     if (setjmp(g_abort_jmp) != 0) return g_abort_res;
     Val res = kc_native_dispatch(sym, args);
     return (Result){ false, res, 0 };
+}
+
+static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
+    return kc_run_sym(intern(fn_name), args, nargs, fuel);
 }
 
 #else /* !KC_NATIVE_GENERATED */
@@ -1896,10 +1913,10 @@ static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp, Val *vstk) {
     gc_finish(&gs);
 }
 
-static Frame *g_stk = NULL;
-static size_t g_stk_cap = 0;
-static Val *g_vstk = NULL;
-static size_t g_vstk_cap = 0;
+static _Thread_local Frame *g_stk = NULL;
+static _Thread_local size_t g_stk_cap = 0;
+static _Thread_local Val *g_vstk = NULL;
+static _Thread_local size_t g_vstk_cap = 0;
 
 static Result machine(Expr *ctl, Env *env, int64_t fuel) {
     int mode = MODE_EVAL;
@@ -1928,7 +1945,7 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
 
     for (;;) {
         if (mode == MODE_EVAL) {
-            if (g_vbytes > g_gc_threshold) gc_collect_midrun(&env, stk, sp, vstk);
+            if (!g_no_midrun_gc && g_vbytes > g_gc_threshold) gc_collect_midrun(&env, stk, sp, vstk);
             switch (ctl->kind) {
             case EX_INT:
                 val = ctl->ival; mode = MODE_RETURN; break;
@@ -1939,7 +1956,7 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
                 cl->hdr.kind = OBJ_CLOSURE;
                 cl->hdr.tag = ctl->n;
                 cl->hdr.len = 0;
-                cl->hdr.pad = 0;
+                cl->hdr.pad = g_alloc_pad;
                 cl->hdr.info = INFO_CLOSURE_BIT | 7ULL;
                 cl->params = ctl->params;
                 cl->body = ctl->e1;
@@ -2133,14 +2150,17 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
     #undef ENSURE_VSTK
 }
 
-static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
-    uint32_t sym = intern(fn_name);
+static Result kc_run_sym(uint32_t sym, const Val *args, size_t nargs, int64_t fuel) {
     ProgEntry *def = prog_get(sym);
-    if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call %s/%zu", fn_name, nargs);
+    if (def->kind != ENT_GLOBAL || def->arity != nargs) fail("bad entry call #%u/%zu", sym, nargs);
     memo_clear();
     if (fuel <= 0) return (Result){ true, g_val_oof, VAL_SMALL(0) };
     Env *env = env_bind(NULL, (uint32_t)nargs, args);
     return machine(def->body, env, fuel - 1);
+}
+
+static Result kc_run(const char *fn_name, const Val *args, size_t nargs, int64_t fuel) {
+    return kc_run_sym(intern(fn_name), args, nargs, fuel);
 }
 #endif /* KC_NATIVE_GENERATED */
 
@@ -2548,16 +2568,22 @@ static int cmp_cstr(const void *a, const void *b) {
 static void read_chunk_lines(FILE *f, uint8_t **buf, size_t *cap, size_t max_lines,
                              size_t *out_len, size_t *out_nlines) {
     size_t len = 0, nlines = 0;
-    int ch;
-    while (nlines < max_lines && (ch = fgetc(f)) != EOF) {
-        if (len == *cap) {
-            *cap = *cap ? (*cap) * 2 : 65536;
-            *buf = (uint8_t *)xrealloc(*buf, *cap);
+    char *line = NULL;
+    size_t lcap = 0;
+    ssize_t n;
+    while (nlines < max_lines && (n = getline(&line, &lcap, f)) > 0) {
+        size_t un = (size_t)n;
+        if (len + un > *cap) {
+            size_t ncap = *cap ? *cap : 65536;
+            while (len + un > ncap) ncap *= 2;
+            *buf = (uint8_t *)xrealloc(*buf, ncap);
+            *cap = ncap;
         }
-        (*buf)[len++] = (uint8_t)ch;
-        if (ch == 10) nlines++;
+        memcpy(*buf + len, line, un);
+        len += un;
+        nlines++;
     }
-    if (len > 0 && (*buf)[len - 1] != 10) nlines++;
+    free(line);
     *out_len = len;
     *out_nlines = nlines;
 }
@@ -2705,15 +2731,78 @@ typedef struct {
 } BatchEntry;
 
 typedef struct {
-    pid_t pid;
-    int fd;
-    int state; /* 0 = running, 1 = done Ok, 2 = done fail */
+    int state; /* 0 = queued/running, 1 = done Ok, 2 = done fail */
+    uint64_t gen;
     uint64_t idx;
     Val env_before;
     Val items_at;
     int count;
     BatchEntry entries[BATCH_SIZE];
 } ParJob;
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t work_cv;
+    pthread_cond_t done_cv;
+    ParJob *active;
+    uint64_t q_head, q_tail, next_dispatch, cancel_gen;
+    int in_flight;
+    bool shutdown;
+    int64_t fuel;
+    uint32_t sym_check_decl;
+    uint32_t sym_ok;
+} ParPool;
+
+static void *par_worker_main(void *arg) {
+    ParPool *pool = (ParPool *)arg;
+    g_alloc_pad = 2;
+    g_no_midrun_gc = false;
+    g_gc_threshold = (128ULL << 20);
+    hc_init();
+    for (;;) {
+        pthread_mutex_lock(&pool->mu);
+        while (!pool->shutdown && pool->next_dispatch >= pool->q_tail) {
+            pthread_cond_wait(&pool->work_cv, &pool->mu);
+        }
+        if (pool->shutdown) {
+            pthread_mutex_unlock(&pool->mu);
+            break;
+        }
+        uint64_t seq = pool->next_dispatch++;
+        ParJob *job = &pool->active[seq % MAX_ACTIVE];
+        uint64_t my_gen = job->gen;
+        pool->in_flight++;
+        pthread_mutex_unlock(&pool->mu);
+
+        bool ok = true;
+        for (int j = 0; j < job->count; j++) {
+            if (pool->cancel_gen != my_gen) { ok = false; break; }
+            Val ca[2] = { job->entries[j].env_before, job->entries[j].decl };
+            Result rc = kc_run_sym(pool->sym_check_decl, ca, 2, pool->fuel);
+            bool decl_ok = (!rc.is_abort && val_is_con(rc.v1) && VAL_TO_OBJ(rc.v1)->tag == pool->sym_ok);
+            arena_reset(&g_varena);
+            g_vbytes = 0;
+            hc_reseed_builtins();
+            memo_clear();
+            if (!decl_ok) { ok = false; break; }
+        }
+
+        pthread_mutex_lock(&pool->mu);
+        job->state = ok ? 1 : 2;
+        pool->in_flight--;
+        pthread_cond_signal(&pool->done_cv);
+        pthread_mutex_unlock(&pool->mu);
+    }
+    arena_free(g_varena);
+    g_varena = NULL;
+    free(g_hc_tab); g_hc_tab = NULL; g_hc_cap = g_hc_count = 0;
+    free(g_memo); g_memo = NULL; g_memo_cap = g_memo_count = 0;
+#ifndef KC_NATIVE_GENERATED
+    free(g_stk); g_stk = NULL; g_stk_cap = 0;
+    free(g_vstk); g_vstk = NULL; g_vstk_cap = 0;
+#endif
+    return NULL;
+}
 
 /* Bounded DFS over Expr structure (ignoring Name/Level payloads inside Const/Sort)
  * to detect genuinely large proof terms so they get their own worker instead of
@@ -2865,10 +2954,43 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     ParJob stage;
     memset(&stage, 0, sizeof(stage));
     stage.env_before = g_val_nil; stage.items_at = g_val_nil;
-    int n_active = 0, n_running = 0;
     bool skip_par_once = false;
+
+    /* Pre-populate all 0-arg constructors so g_syms is strictly read-only in workers. */
+    uint32_t S_CHECK_DECL = intern("check-declaration");
+    if (jobs > 1) {
+        for (uint32_t s = 0; s < g_nsyms; s++) {
+            ProgEntry *pe = prog_get(s);
+            if (pe->kind == ENT_CTOR && pe->arity == 0) (void)mk_perm_con(s);
+        }
+    }
+
+    ParPool pool;
+    memset(&pool, 0, sizeof(pool));
+    pool.active = active;
+    pool.fuel = fuel;
+    pool.sym_check_decl = S_CHECK_DECL;
+    pool.sym_ok = S_OK;
+    pthread_t *wthreads = NULL;
+    int n_wthreads = 0;
+    if (jobs > 1) {
+        pthread_mutex_init(&pool.mu, NULL);
+        pthread_cond_init(&pool.work_cv, NULL);
+        pthread_cond_init(&pool.done_cv, NULL);
+        wthreads = (pthread_t *)xmalloc((size_t)jobs * sizeof(pthread_t));
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        (void)pthread_attr_setstacksize(&attr, 32ULL << 20);
+        for (int w = 0; w < jobs; w++) {
+            if (pthread_create(&wthreads[w], &attr, par_worker_main, &pool) == 0)
+                n_wthreads++;
+        }
+        pthread_attr_destroy(&attr);
+        if (n_wthreads == 0) jobs = 1;
+    }
+
     const size_t base_roots = 8 + 3 * BATCH_SIZE;
-    Val **chk_roots = (Val **)xmalloc((base_roots + (2 + BATCH_SIZE) * MAX_ACTIVE) * sizeof(Val *));
+    Val **chk_roots = (Val **)xmalloc(base_roots * sizeof(Val *));
     chk_roots[0] = &env; chk_roots[1] = &items; chk_roots[2] = &vname; chk_roots[3] = &inames;
     chk_roots[4] = &items_cur; chk_roots[5] = &cur_cval;
     chk_roots[6] = &stage.env_before; chk_roots[7] = &stage.items_at;
@@ -2880,13 +3002,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         chk_roots[8 + 3 * j + 1] = &stage.entries[j].decl;
         chk_roots[8 + 3 * j + 2] = &stage.entries[j].cval;
     }
-    for (int i = 0; i < MAX_ACTIVE; i++) {
-        chk_roots[base_roots + (2 + BATCH_SIZE) * i + 0] = &active[i].env_before;
-        chk_roots[base_roots + (2 + BATCH_SIZE) * i + 1] = &active[i].items_at;
-        for (int j = 0; j < BATCH_SIZE; j++)
-            chk_roots[base_roots + (2 + BATCH_SIZE) * i + 2 + j] = &active[i].entries[j].cval;
-    }
     g_ext_roots = chk_roots; g_next_roots = base_roots;
+
+    #define N_ACTIVE() ((int)(pool.q_tail - pool.q_head))
 
     #define FREE_STAGE() do { \
         for (int _j = 0; _j < stage.count; _j++) { \
@@ -2901,80 +3019,62 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         stage.items_at = g_val_nil; \
     } while (0)
 
-    /* Harvest finished workers out-of-order (waitpid(-1)) so a single slow theorem
-     * never blocks other cores, while still emitting verdicts strictly in order from
-     * active[0] and rolling back cleanly on any failure. */
     #define REAP_STEP(blocking, rolled_back_out) do { \
         (rolled_back_out) = false; \
-        if (n_running > 0) { \
-            int _wst = 0; \
-            pid_t _p = waitpid(-1, &_wst, (blocking) ? 0 : WNOHANG); \
-            while (_p > 0) { \
-                for (int _k = 0; _k < n_active; _k++) { \
-                    if (active[_k].state == 0 && active[_k].pid == _p) { \
-                        uint8_t _ok = 0; \
-                        ssize_t _nr = read(active[_k].fd, &_ok, 1); \
-                        close(active[_k].fd); \
-                        active[_k].fd = -1; active[_k].pid = 0; \
-                        n_running--; \
-                        if (_nr == 1 && _ok == 1 && WIFEXITED(_wst) && WEXITSTATUS(_wst) == 0) { \
-                            active[_k].state = 1; \
-                        } else { \
-                            active[_k].state = 2; \
-                            /* Kill later speculative workers immediately so we don't waste CPU. */ \
-                            for (int _m = _k + 1; _m < n_active; _m++) { \
-                                if (active[_m].state == 0) { \
-                                    kill(active[_m].pid, SIGKILL); \
-                                    close(active[_m].fd); \
-                                    waitpid(active[_m].pid, NULL, 0); \
-                                    active[_m].pid = 0; active[_m].fd = -1; \
-                                    active[_m].state = 2; \
-                                    n_running--; \
-                                } \
-                            } \
-                        } \
-                        break; \
+        if (jobs > 1 && pool.q_head < pool.q_tail) { \
+            pthread_mutex_lock(&pool.mu); \
+            if ((blocking) && active[pool.q_head % MAX_ACTIVE].state == 0) { \
+                while (active[pool.q_head % MAX_ACTIVE].state == 0) { \
+                    pthread_cond_wait(&pool.done_cv, &pool.mu); \
+                } \
+            } \
+            while (pool.q_head < pool.q_tail && active[pool.q_head % MAX_ACTIVE].state == 1) { \
+                ParJob *_hd = &active[pool.q_head % MAX_ACTIVE]; \
+                for (int _j = 0; _j < _hd->count; _j++) { \
+                    Val _ax = ((ConObj *)VAL_TO_OBJ(_hd->entries[_j].cval))->fields[7]; \
+                    while (val_is_con(_ax) && VAL_TO_OBJ(_ax)->tag == S_CONS) { \
+                        ConObj *_ac = (ConObj *)VAL_TO_OBJ(_ax); \
+                        char *_aname = kc_name_to_str(_ac->fields[0]); \
+                        axiom_set_add(&seen_axioms, &n_axioms, &cap_axioms, _aname); \
+                        free(_aname); \
+                        _ax = _ac->fields[1]; \
+                    } \
+                    if (_hd->entries[_j].policy_fail) n_rej++; else n_acc++; \
+                    if (emit_tsv && _hd->entries[_j].tsv_line) fputs(_hd->entries[_j].tsv_line, stdout); \
+                    free(_hd->entries[_j].tsv_line); \
+                    _hd->entries[_j].tsv_line = NULL; \
+                } \
+                pool.q_head++; \
+            } \
+            if (pool.q_head < pool.q_tail && active[pool.q_head % MAX_ACTIVE].state == 2) { \
+                pool.cancel_gen++; \
+                pool.next_dispatch = pool.q_tail; \
+                while (pool.in_flight > 0) { \
+                    pthread_cond_wait(&pool.done_cv, &pool.mu); \
+                } \
+                ParJob *_hd = &active[pool.q_head % MAX_ACTIVE]; \
+                Val _rb_env = _hd->env_before; \
+                Val _rb_items = _hd->items_at; \
+                uint64_t _rb_idx = _hd->idx; \
+                for (uint64_t _s = pool.q_head; _s < pool.q_tail; _s++) { \
+                    ParJob *_pj = &active[_s % MAX_ACTIVE]; \
+                    for (int _j = 0; _j < _pj->count; _j++) { \
+                        free(_pj->entries[_j].tsv_line); \
+                        _pj->entries[_j].tsv_line = NULL; \
                     } \
                 } \
-                _p = (n_running > 0) ? waitpid(-1, &_wst, WNOHANG) : 0; \
+                pool.q_head = pool.q_tail = pool.next_dispatch = 0; \
+                pthread_mutex_unlock(&pool.mu); \
+                FREE_STAGE(); \
+                env = _rb_env; items = _rb_items; n_total = _rb_idx; \
+                g_no_midrun_gc = false; \
+                skip_par_once = true; \
+                (rolled_back_out) = true; \
+            } else { \
+                bool _any = (pool.q_head < pool.q_tail); \
+                pthread_mutex_unlock(&pool.mu); \
+                g_no_midrun_gc = _any; \
             } \
-        } \
-        while (n_active > 0 && active[0].state == 1) { \
-            for (int _j = 0; _j < active[0].count; _j++) { \
-                Val _ax = ((ConObj *)VAL_TO_OBJ(active[0].entries[_j].cval))->fields[7]; \
-                while (val_is_con(_ax) && VAL_TO_OBJ(_ax)->tag == S_CONS) { \
-                    ConObj *_ac = (ConObj *)VAL_TO_OBJ(_ax); \
-                    char *_aname = kc_name_to_str(_ac->fields[0]); \
-                    axiom_set_add(&seen_axioms, &n_axioms, &cap_axioms, _aname); \
-                    free(_aname); \
-                    _ax = _ac->fields[1]; \
-                } \
-                if (active[0].entries[_j].policy_fail) n_rej++; else n_acc++; \
-                if (emit_tsv && active[0].entries[_j].tsv_line) fputs(active[0].entries[_j].tsv_line, stdout); \
-                free(active[0].entries[_j].tsv_line); \
-            } \
-            for (int _k = 1; _k < n_active; _k++) active[_k - 1] = active[_k]; \
-            n_active--; \
-            g_next_roots = base_roots + (size_t)(2 + BATCH_SIZE) * (size_t)n_active; \
-        } \
-        if (n_active > 0 && active[0].state == 2) { \
-            for (int _j = 0; _j < active[0].count; _j++) free(active[0].entries[_j].tsv_line); \
-            for (int _k = 1; _k < n_active; _k++) { \
-                if (active[_k].state == 0) { \
-                    kill(active[_k].pid, SIGKILL); \
-                    close(active[_k].fd); \
-                    waitpid(active[_k].pid, NULL, 0); \
-                } \
-                for (int _j = 0; _j < active[_k].count; _j++) free(active[_k].entries[_j].tsv_line); \
-            } \
-            FREE_STAGE(); \
-            env = active[0].env_before; \
-            items = active[0].items_at; \
-            n_total = active[0].idx; \
-            n_active = 0; n_running = 0; \
-            g_next_roots = base_roots; \
-            skip_par_once = true; \
-            (rolled_back_out) = true; \
         } \
     } while (0)
 
@@ -2982,60 +3082,28 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         (rolled_back_out) = false; \
         if (stage.count > 0) { \
             REAP_STEP(false, rolled_back_out); \
-            while (!(rolled_back_out) && (n_running >= jobs || n_active >= MAX_ACTIVE)) { \
+            while (!(rolled_back_out) && N_ACTIVE() >= MAX_ACTIVE) { \
                 REAP_STEP(true, rolled_back_out); \
             } \
             if (!(rolled_back_out)) { \
-                int _pfd[2]; \
-                if (pipe(_pfd) == 0) { \
-                    fflush(stdout); \
-                    fflush(stderr); \
-                    pid_t _pid = fork(); \
-                    if (_pid == 0) { \
-                        close(_pfd[0]); \
-                        uint8_t _ok = 1; \
-                        for (int _j = 0; _j < stage.count; _j++) { \
-                            Val _ca[2] = { stage.entries[_j].env_before, stage.entries[_j].decl }; \
-                            Result _rc = kc_run("check-declaration", _ca, 2, fuel); \
-                            if (_rc.is_abort || !val_is_con(_rc.v1) || VAL_TO_OBJ(_rc.v1)->tag != S_OK) { \
-                                _ok = 0; break; \
-                            } \
-                        } \
-                        ssize_t _wr = write(_pfd[1], &_ok, 1); \
-                        (void)_wr; \
-                        close(_pfd[1]); \
-                        _exit(0); \
-                    } else if (_pid > 0) { \
-                        close(_pfd[1]); \
-                        active[n_active] = stage; \
-                        active[n_active].pid = _pid; \
-                        active[n_active].fd = _pfd[0]; \
-                        active[n_active].state = 0; \
-                        for (int _j = stage.count; _j < BATCH_SIZE; _j++) active[n_active].entries[_j].cval = g_val_nil; \
-                        n_active++; n_running++; \
-                        g_next_roots = base_roots + (size_t)(2 + BATCH_SIZE) * (size_t)n_active; \
-                        for (int _j = 0; _j < stage.count; _j++) { \
-                            stage.entries[_j].tsv_line = NULL; \
-                            stage.entries[_j].env_before = g_val_nil; \
-                            stage.entries[_j].decl = g_val_nil; \
-                            stage.entries[_j].cval = g_val_nil; \
-                        } \
-                        stage.count = 0; \
-                        stage.env_before = g_val_nil; \
-                        stage.items_at = g_val_nil; \
-                    } else { \
-                        close(_pfd[0]); close(_pfd[1]); \
-                        env = stage.env_before; items = stage.items_at; n_total = stage.idx; \
-                        FREE_STAGE(); \
-                        skip_par_once = true; \
-                        (rolled_back_out) = true; \
-                    } \
-                } else { \
-                    env = stage.env_before; items = stage.items_at; n_total = stage.idx; \
-                    FREE_STAGE(); \
-                    skip_par_once = true; \
-                    (rolled_back_out) = true; \
+                pthread_mutex_lock(&pool.mu); \
+                ParJob *_dst = &active[pool.q_tail % MAX_ACTIVE]; \
+                *_dst = stage; \
+                _dst->state = 0; \
+                _dst->gen = pool.cancel_gen; \
+                pool.q_tail++; \
+                g_no_midrun_gc = true; \
+                pthread_cond_signal(&pool.work_cv); \
+                pthread_mutex_unlock(&pool.mu); \
+                for (int _j = 0; _j < stage.count; _j++) { \
+                    stage.entries[_j].tsv_line = NULL; \
+                    stage.entries[_j].env_before = g_val_nil; \
+                    stage.entries[_j].decl = g_val_nil; \
+                    stage.entries[_j].cval = g_val_nil; \
                 } \
+                stage.count = 0; \
+                stage.env_before = g_val_nil; \
+                stage.items_at = g_val_nil; \
             } \
         } \
     } while (0)
@@ -3047,7 +3115,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 FLUSH_STAGE(rb);
                 if (rb) continue;
             }
-            if (n_active == 0) break;
+            if (N_ACTIVE() == 0) break;
             bool rb = false;
             REAP_STEP(true, rb);
             if (rb) continue;
@@ -3137,9 +3205,22 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                             FLUSH_STAGE(rb);
                             if (rb) continue;
                         }
+                        if (g_vbytes > g_gc_threshold * 2) {
+                            bool rb = false;
+                            FLUSH_STAGE(rb);
+                            if (rb) continue;
+                            while (N_ACTIVE() > 0) {
+                                REAP_STEP(true, rb);
+                                if (rb) break;
+                            }
+                            if (rb) continue;
+                            Val r2[2] = { env, items };
+                            gc_collect(r2, 2);
+                            env = r2[0]; items = r2[1];
+                        }
                         if (progress && (n_total % 5000 == 0)) {
-                            fprintf(stderr, "[kc-c] %" PRIu64 " decls queued (%" PRIu64 " acc, %d running, %.1fs)\n",
-                                    n_total, n_acc, n_running, now_sec() - t_check_start);
+                            fprintf(stderr, "[kc-c] %" PRIu64 " decls queued (%" PRIu64 " acc, %d active, %.1fs)\n",
+                                    n_total, n_acc, N_ACTIVE(), now_sec() - t_check_start);
                             fflush(stderr);
                         }
                         continue;
@@ -3151,11 +3232,11 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
         /* Non-speculatable item or fallback: flush stage and drain all in-flight workers
          * so verdicts remain strictly ordered and env is 100% verified. */
-        if (stage.count > 0 || n_active > 0) {
+        if (stage.count > 0 || N_ACTIVE() > 0) {
             bool rb = false;
             FLUSH_STAGE(rb);
             if (rb) continue;
-            while (n_active > 0) {
+            while (N_ACTIVE() > 0) {
                 REAP_STEP(true, rb);
                 if (rb) break;
             }
@@ -3276,7 +3357,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             n_unk++;
             if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n");
         }
-        if (n_active == 0 && g_vbytes > g_gc_threshold) {
+        if (N_ACTIVE() == 0 && g_vbytes > g_gc_threshold) {
             Val r2[2] = { env, items };
             gc_collect(r2, 2);
             env = r2[0]; items = r2[1];
@@ -3287,9 +3368,22 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             fflush(stderr);
         }
     }
+    #undef N_ACTIVE
     #undef REAP_STEP
     #undef FLUSH_STAGE
     #undef FREE_STAGE
+    if (n_wthreads > 0) {
+        pthread_mutex_lock(&pool.mu);
+        pool.shutdown = true;
+        pthread_cond_broadcast(&pool.work_cv);
+        pthread_mutex_unlock(&pool.mu);
+        for (int w = 0; w < n_wthreads; w++) pthread_join(wthreads[w], NULL);
+        free(wthreads);
+        pthread_mutex_destroy(&pool.mu);
+        pthread_cond_destroy(&pool.work_cv);
+        pthread_cond_destroy(&pool.done_cv);
+    }
+    g_no_midrun_gc = false;
     g_ext_roots = NULL; g_next_roots = 0;
     free(chk_roots);
     free(active);

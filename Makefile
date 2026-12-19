@@ -308,13 +308,13 @@ kc-test:
 # Standalone C11 reference interpreter for KC (zero external dependencies).
 kc-c:
 	mkdir -p build
-	$(CC) -std=c11 -O3 -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
+	$(CC) -std=c11 -O3 -pthread -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
 
 # Native KC-to-C compiled kernel (compiled from kernel/*.kc via scripts/kc-compile-c.lisp).
 kc-native:
 	mkdir -p build
 	$(SBCL) --script scripts/kc-compile-c.lisp build/kc-kernel-gen.c kernel/*.kc
-	$(CC) -std=c11 -O3 -Wall -Wextra -I. -D_POSIX_C_SOURCE=200809L -DKC_NATIVE_GENERATED=\"build/kc-kernel-gen.c\" kc/ref/interp.c -o build/kc-native
+	$(CC) -std=c11 -O3 -pthread -Wall -Wextra -I. -D_POSIX_C_SOURCE=200809L -DKC_NATIVE_GENERATED=\"build/kc-kernel-gen.c\" kc/ref/interp.c -o build/kc-native
 
 # Differential test: CL reference, Python reference, C reference, compiled path.
 kc-diff: kc-c
