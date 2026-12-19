@@ -1015,28 +1015,43 @@ static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, V
 /* =====================================================================
  * UTF-8 decoding helper (strict, shared by KC source and JSON step)
  * ===================================================================== */
-static uint32_t *utf8_decode(const uint8_t *buf, size_t start, size_t end, size_t *out_len) {
+static uint32_t *utf8_decode_buf(const uint8_t *buf, size_t start, size_t end,
+                                 uint32_t *sbuf, size_t scap, size_t *out_len) {
     size_t cap = (end - start) + 1, n = 0;
-    uint32_t *out = (uint32_t *)xmalloc(cap * sizeof(uint32_t));
+    uint32_t *out = (cap <= scap) ? sbuf : (uint32_t *)xmalloc(cap * sizeof(uint32_t));
     size_t i = start;
     while (i < end) {
         uint8_t b = buf[i];
+        if (b < 0x80) {
+            out[n++] = b;
+            i++;
+            continue;
+        }
         int k; uint32_t c, min_c;
-        if (b < 0x80)               { k = 0; c = b;          min_c = 0; }
-        else if (b >= 0xC2 && b <= 0xDF) { k = 1; c = b & 0x1F; min_c = 0x80; }
+        if (b >= 0xC2 && b <= 0xDF) { k = 1; c = b & 0x1F; min_c = 0x80; }
         else if (b >= 0xE0 && b <= 0xEF) { k = 2; c = b & 0x0F; min_c = 0x800; }
         else if (b >= 0xF0 && b <= 0xF4) { k = 3; c = b & 0x07; min_c = 0x10000; }
-        else { free(out); return NULL; }
+        else { if (out != sbuf) free(out); return NULL; }
         for (int j = 1; j <= k; j++) {
-            if (i + (size_t)j >= end || (buf[i + j] & 0xC0) != 0x80) { free(out); return NULL; }
+            if (i + (size_t)j >= end || (buf[i + j] & 0xC0) != 0x80) {
+                if (out != sbuf) free(out);
+                return NULL;
+            }
             c = (c << 6) | (buf[i + j] & 0x3F);
         }
-        if (c < min_c || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) { free(out); return NULL; }
+        if (c < min_c || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
+            if (out != sbuf) free(out);
+            return NULL;
+        }
         out[n++] = c;
         i += (size_t)(k + 1);
     }
     *out_len = n;
     return out;
+}
+
+static uint32_t *utf8_decode(const uint8_t *buf, size_t start, size_t end, size_t *out_len) {
+    return utf8_decode_buf(buf, start, end, NULL, 0, out_len);
 }
 
 static uint8_t *read_octets(const char *path, size_t *out_len) {
@@ -2230,12 +2245,13 @@ static uint32_t j_escape_u(JParser *p) {
 }
 static Val j_str(JParser *p) {
     j_expect(p, '"');
-    size_t cap = 32, len = 0;
-    Val *out = (Val *)xmalloc(cap * sizeof(Val));
+    Val sbuf[128];
+    size_t cap = 128, len = 0;
+    Val *out = sbuf;
     for (;;) {
         uint32_t c = j_next(p);
         if (c == '"') break;
-        if (c < 32) { free(out); j_bad(p); }
+        if (c < 32) { if (out != sbuf) free(out); j_bad(p); }
         if (c == '\\') {
             uint32_t e = j_next(p);
             switch (e) {
@@ -2248,14 +2264,23 @@ static Val j_str(JParser *p) {
             case 'r':  c = 13; break;
             case 't':  c = 9; break;
             case 'u':  c = j_escape_u(p); break;
-            default:   free(out); j_bad(p);
+            default:   if (out != sbuf) free(out); j_bad(p);
             }
         }
-        if (len == cap) { cap *= 2; out = (Val *)xrealloc(out, cap * sizeof(Val)); }
+        if (len == cap) {
+            size_t ncap = cap * 2;
+            if (out == sbuf) {
+                out = (Val *)xmalloc(ncap * sizeof(Val));
+                memcpy(out, sbuf, len * sizeof(Val));
+            } else {
+                out = (Val *)xrealloc(out, ncap * sizeof(Val));
+            }
+            cap = ncap;
+        }
         out[len++] = VAL_SMALL((int64_t)c);
     }
     Val r = kc_list(out, len);
-    free(out);
+    if (out != sbuf) free(out);
     return r;
 }
 static Val j_num(JParser *p) {
@@ -2266,56 +2291,77 @@ static Val j_num(JParser *p) {
         while (j_peek(p) >= '0' && j_peek(p) <= '9') p->i++;
     } else j_bad(p);
     size_t len = p->i - start;
-    char *buf = (char *)xmalloc(len + 1);
+    char sbuf[64];
+    char *buf = (len < sizeof(sbuf)) ? sbuf : (char *)xmalloc(len + 1);
     for (size_t k = 0; k < len; k++) buf[k] = (char)p->s[start + k];
     buf[len] = '\0';
     Val iv = parse_int_str(buf, len);
-    free(buf);
+    if (buf != sbuf) free(buf);
     return mk_con(S_JINT, 1, &iv);
 }
 static Val j_value(JParser *p, int depth);
 static Val j_arr(JParser *p, int depth) {
     p->i++; j_ws(p);
-    size_t cap = 16, len = 0;
-    Val *items = (Val *)xmalloc(cap * sizeof(Val));
+    Val sbuf[64];
+    size_t cap = 64, len = 0;
+    Val *items = sbuf;
     if (j_peek(p) != ']') {
         for (;;) {
             Val v = j_value(p, depth + 1);
-            if (len == cap) { cap *= 2; items = (Val *)xrealloc(items, cap * sizeof(Val)); }
+            if (len == cap) {
+                size_t ncap = cap * 2;
+                if (items == sbuf) {
+                    items = (Val *)xmalloc(ncap * sizeof(Val));
+                    memcpy(items, sbuf, len * sizeof(Val));
+                } else {
+                    items = (Val *)xrealloc(items, ncap * sizeof(Val));
+                }
+                cap = ncap;
+            }
             items[len++] = v;
             if (j_peek(p) == ',') p->i++; else break;
         }
     }
-    if (j_peek(p) != ']') { free(items); j_bad(p); }
+    if (j_peek(p) != ']') { if (items != sbuf) free(items); j_bad(p); }
     p->i++;
     Val lst = kc_list(items, len);
-    free(items);
+    if (items != sbuf) free(items);
     return mk_con(S_JARR, 1, &lst);
 }
 static Val j_obj(JParser *p, int depth) {
     p->i++; j_ws(p);
-    size_t cap = 16, len = 0;
-    Val *fields = (Val *)xmalloc(cap * sizeof(Val));
+    Val sbuf[32];
+    size_t cap = 32, len = 0;
+    Val *fields = sbuf;
     if (j_peek(p) != '}') {
         for (;;) {
             j_ws(p);
-            if (j_peek(p) != '"') { free(fields); j_bad(p); }
+            if (j_peek(p) != '"') { if (fields != sbuf) free(fields); j_bad(p); }
             Val k = j_str(p);
             j_ws(p);
-            if (j_peek(p) != ':') { free(fields); j_bad(p); }
+            if (j_peek(p) != ':') { if (fields != sbuf) free(fields); j_bad(p); }
             p->i++;
             Val v = j_value(p, depth + 1);
             Val kv[2] = { k, v };
             Val fld = mk_con(S_JFIELD, 2, kv);
-            if (len == cap) { cap *= 2; fields = (Val *)xrealloc(fields, cap * sizeof(Val)); }
+            if (len == cap) {
+                size_t ncap = cap * 2;
+                if (fields == sbuf) {
+                    fields = (Val *)xmalloc(ncap * sizeof(Val));
+                    memcpy(fields, sbuf, len * sizeof(Val));
+                } else {
+                    fields = (Val *)xrealloc(fields, ncap * sizeof(Val));
+                }
+                cap = ncap;
+            }
             fields[len++] = fld;
             if (j_peek(p) == ',') p->i++; else break;
         }
     }
-    if (j_peek(p) != '}') { free(fields); j_bad(p); }
+    if (j_peek(p) != '}') { if (fields != sbuf) free(fields); j_bad(p); }
     p->i++;
     Val lst = kc_list(fields, len);
-    free(fields);
+    if (fields != sbuf) free(fields);
     return mk_con(S_JOBJ, 1, &lst);
 }
 static Val j_word(JParser *p, const char *w, uint32_t sym) {
@@ -2339,8 +2385,9 @@ static Val j_value(JParser *p, int depth) {
     return v;
 }
 static Val json_line(const uint8_t *buf, size_t start, size_t end) {
+    uint32_t cps_buf[512];
     size_t n = 0;
-    uint32_t *cps = utf8_decode(buf, start, end, &n);
+    uint32_t *cps = utf8_decode_buf(buf, start, end, cps_buf, 512, &n);
     if (!cps) return mk_con(S_JBAD, 0, NULL);
     JParser p;
     p.s = cps; p.i = 0; p.n = n;
@@ -2351,7 +2398,7 @@ static Val json_line(const uint8_t *buf, size_t start, size_t end) {
         v = j_value(&p, 0);
         if (p.i < p.n) v = mk_con(S_JBAD, 0, NULL);
     }
-    free(cps);
+    if (cps != cps_buf) free(cps);
     return v;
 }
 static Val kc_json_lines(const uint8_t *octets, size_t len) {
@@ -2717,6 +2764,7 @@ typedef struct {
     int state; /* 0 = queued/running, 1 = done Ok, 2 = done fail */
     uint64_t gen;
     uint64_t idx;
+    size_t chunk_idx;
     Val env_before;
     Val items_at;
     int count;
@@ -2832,12 +2880,65 @@ static char *format_tsv_line(Val vname, const char *st_str, const char *cat_str,
     return buf;
 }
 
+static char *xstrdup(const char *s) {
+    size_t n = strlen(s) + 1;
+    char *p = (char *)xmalloc(n);
+    memcpy(p, s, n);
+    return p;
+}
+
+typedef struct {
+    char **lines;
+    size_t len, cap;
+} TsvBuf;
+
+static void tsv_emit(TsvBuf *tb, char *line, bool direct) {
+    if (!line) return;
+    if (direct) {
+        fputs(line, stdout);
+        free(line);
+        return;
+    }
+    if (tb->len == tb->cap) {
+        tb->cap = tb->cap ? tb->cap * 2 : 256;
+        tb->lines = (char **)xrealloc(tb->lines, tb->cap * sizeof(char *));
+    }
+    tb->lines[tb->len++] = line;
+}
+
+static void tsv_flush(TsvBuf *tb) {
+    for (size_t i = 0; i < tb->len; i++) {
+        fputs(tb->lines[i], stdout);
+        free(tb->lines[i]);
+    }
+    free(tb->lines);
+    tb->lines = NULL; tb->len = tb->cap = 0;
+}
+
+static void tsv_discard(TsvBuf *tb) {
+    for (size_t i = 0; i < tb->len; i++) free(tb->lines[i]);
+    free(tb->lines);
+    tb->lines = NULL; tb->len = tb->cap = 0;
+}
+
+static Val kc_reverse_list(Val xs) {
+    Val acc = g_val_nil;
+    while (val_is_con(xs) && VAL_TO_OBJ(xs)->tag == S_CONS) {
+        ConObj *c = (ConObj *)VAL_TO_OBJ(xs);
+        Val pair[2] = { c->fields[0], acc };
+        acc = mk_con(S_CONS, 2, pair);
+        xs = c->fields[1];
+    }
+    return acc;
+}
+
 static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms, int jobs) {
     double t_start = now_sec();
     FILE *f = fopen(path, "rb");
     if (!f) fail("cannot open %s", path);
 
     uint32_t S_ITEMS = intern("Items"), S_CHECK = intern("Check"), S_PENDING = intern("Pending");
+    uint32_t S_RDSTATE = intern("RdState");
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
     uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
     uint32_t S_DECL = intern("Declaration"), S_THMK = intern("ThmK"), S_DEFK = intern("DefK"), S_OPAQUEK = intern("OpaqueK");
@@ -2878,55 +2979,89 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     }
     Val st = rh.v1;
 
-    /* Streaming chunked read-lines (20,000 lines per chunk, ADR-038) */
+    /* Streaming chunked read-lines (20,000 lines per chunk, ADR-038).
+     * When jobs == 1, read upfront before checking; when jobs > 1, pipeline
+     * chunk reading concurrently with worker checking (buffering TSV until EOF). */
     int64_t line_no = 2;
-    Val *read_roots[1] = { &st };
-    g_ext_roots = read_roots; g_next_roots = 1;
-    for (;;) {
-        read_chunk_lines(f, &cbuf, &ccap, READ_CHUNK, &clen, &cnlines);
-        if (clen == 0) break;
-        Val lines = kc_json_lines(cbuf, clen);
-        Val rl_args[3] = { lines, VAL_SMALL(line_no), st };
-        Result rl = kc_run("read-lines", rl_args, 3, fuel);
-        if (rl.is_abort) {
-            free(cbuf); fclose(f);
-            g_ext_roots = NULL; g_next_roots = 0;
-            uint32_t tag = val_is_con(rl.v1) ? VAL_TO_OBJ(rl.v1)->tag : 0;
-            if (tag == S_REJECT || tag == S_MALFORMED) {
-                if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
-                printf("RESULT REJECTED [malformed] (line %" PRId64 ")\n", line_no);
-                return 1;
-            }
-            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\t\nCOUNT\t1\n"); return 2; }
-            printf("RESULT UNKNOWN [resource/internal] (read-lines)\n");
-            return 2;
-        }
-        st = rl.v1;
-        line_no += (int64_t)cnlines;
-        if (g_vbytes > g_gc_threshold) gc_collect(&st, 1);
-    }
-    free(cbuf); fclose(f);
+    double t_io = 0, t_json = 0, t_rl = 0, t_rgc = 0;
+    bool read_done = false;
+    Val items = g_val_nil;
+    Val unread_chunks = g_val_nil;
+    Val *chunks = NULL; size_t n_chunks = 0, cap_chunks = 0, cur_chunk = 0;
+    TsvBuf tsv_buf = { NULL, 0, 0 };
+    bool read_failed = false;
+    Result read_abort = { false, 0, 0 };
+    int64_t read_abort_line = 0;
+    double t_read = 0;
 
-    Result ri = kc_run("read-items", &st, 1, fuel);
-    g_ext_roots = NULL; g_next_roots = 0;
-    if (ri.is_abort || !val_is_con(ri.v1) || VAL_TO_OBJ(ri.v1)->tag != S_ITEMS) {
-        if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\nCOUNT\t1\n"); return 3; }
-        printf("RESULT UNKNOWN [internal] (read-items)\n");
-        return 3;
-    }
-    Val items = ((ConObj *)VAL_TO_OBJ(ri.v1))->fields[0];
-    double t_read = now_sec() - t_start;
-    if (progress) {
-        fprintf(stderr, "[kc-c] read done in %.2fs (live %.1f MB)\n", t_read, (double)g_vbytes / (1024.0 * 1024.0));
-        fflush(stderr);
+    if (jobs == 1) {
+        Val *read_roots[1] = { &st };
+        g_ext_roots = read_roots; g_next_roots = 1;
+        for (;;) {
+            double t0 = now_sec();
+            read_chunk_lines(f, &cbuf, &ccap, READ_CHUNK, &clen, &cnlines);
+            double t1 = now_sec();
+            t_io += t1 - t0;
+            if (clen == 0) break;
+            Val lines = kc_json_lines(cbuf, clen);
+            double t2 = now_sec();
+            t_json += t2 - t1;
+            Val rl_args[3] = { lines, VAL_SMALL(line_no), st };
+            Result rl = kc_run("read-lines", rl_args, 3, fuel);
+            double t3 = now_sec();
+            t_rl += t3 - t2;
+            if (rl.is_abort) {
+                free(cbuf); fclose(f);
+                g_ext_roots = NULL; g_next_roots = 0;
+                uint32_t tag = val_is_con(rl.v1) ? VAL_TO_OBJ(rl.v1)->tag : 0;
+                if (tag == S_REJECT || tag == S_MALFORMED) {
+                    if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
+                    printf("RESULT REJECTED [malformed] (line %" PRId64 ")\n", line_no);
+                    return 1;
+                }
+                if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\t\nCOUNT\t1\n"); return 2; }
+                printf("RESULT UNKNOWN [resource/internal] (read-lines)\n");
+                return 2;
+            }
+            st = rl.v1;
+            line_no += (int64_t)cnlines;
+            if (g_vbytes > g_gc_threshold) {
+                double t4 = now_sec();
+                gc_collect(&st, 1);
+                t_rgc += now_sec() - t4;
+            }
+        }
+        free(cbuf); cbuf = NULL; fclose(f); f = NULL;
+        Result ri = kc_run("read-items", &st, 1, fuel);
+        g_ext_roots = NULL; g_next_roots = 0;
+        if (ri.is_abort || !val_is_con(ri.v1) || VAL_TO_OBJ(ri.v1)->tag != S_ITEMS) {
+            if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\nCOUNT\t1\n"); return 3; }
+            printf("RESULT UNKNOWN [internal] (read-items)\n");
+            return 3;
+        }
+        items = ((ConObj *)VAL_TO_OBJ(ri.v1))->fields[0];
+        st = g_val_nil;
+        read_done = true;
+        t_read = now_sec() - t_start;
+        if (progress) {
+            fprintf(stderr, "[kc-c] read done in %.2fs (io %.2fs, json %.2fs, read-lines %.2fs, gc %.2fs, live %.1f MB)\n",
+                    t_read, t_io, t_json, t_rl, t_rgc, (double)g_vbytes / (1024.0 * 1024.0));
+            fflush(stderr);
+        }
     }
 
     Result re = kc_run("empty-env", NULL, 0, fuel);
-    if (re.is_abort) { printf("RESULT UNKNOWN [internal] (empty-env)\n"); return 3; }
+    if (re.is_abort) {
+        free(cbuf); if (f) fclose(f);
+        printf("RESULT UNKNOWN [internal] (empty-env)\n");
+        return 3;
+    }
     Val env = re.v1;
-    Val roots[2] = { env, items };
-    gc_collect(roots, 2);
-    env = roots[0]; items = roots[1];
+    if (read_done) {
+        Val roots[2] = { env, items };
+        gc_collect(roots, 2);
+        env = roots[0]; items = roots[1];
+    }
 
     double t_check_start = now_sec();
     uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
@@ -2972,18 +3107,19 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         if (n_wthreads == 0) jobs = 1;
     }
 
-    const size_t base_roots = 8 + 3 * BATCH_SIZE;
+    const size_t base_roots = 10 + 3 * BATCH_SIZE;
     Val **chk_roots = (Val **)xmalloc(base_roots * sizeof(Val *));
     chk_roots[0] = &env; chk_roots[1] = &items; chk_roots[2] = &vname; chk_roots[3] = &inames;
     chk_roots[4] = &items_cur; chk_roots[5] = &cur_cval;
     chk_roots[6] = &stage.env_before; chk_roots[7] = &stage.items_at;
+    chk_roots[8] = &st; chk_roots[9] = &unread_chunks;
     for (int j = 0; j < BATCH_SIZE; j++) {
         stage.entries[j].env_before = g_val_nil;
         stage.entries[j].decl = g_val_nil;
         stage.entries[j].cval = g_val_nil;
-        chk_roots[8 + 3 * j + 0] = &stage.entries[j].env_before;
-        chk_roots[8 + 3 * j + 1] = &stage.entries[j].decl;
-        chk_roots[8 + 3 * j + 2] = &stage.entries[j].cval;
+        chk_roots[10 + 3 * j + 0] = &stage.entries[j].env_before;
+        chk_roots[10 + 3 * j + 1] = &stage.entries[j].decl;
+        chk_roots[10 + 3 * j + 2] = &stage.entries[j].cval;
     }
     g_ext_roots = chk_roots; g_next_roots = base_roots;
 
@@ -3023,8 +3159,11 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                         _ax = _ac->fields[1]; \
                     } \
                     if (_hd->entries[_j].policy_fail) n_rej++; else n_acc++; \
-                    if (emit_tsv && _hd->entries[_j].tsv_line) fputs(_hd->entries[_j].tsv_line, stdout); \
-                    free(_hd->entries[_j].tsv_line); \
+                    if (emit_tsv && _hd->entries[_j].tsv_line) { \
+                        tsv_emit(&tsv_buf, _hd->entries[_j].tsv_line, read_done); \
+                    } else { \
+                        free(_hd->entries[_j].tsv_line); \
+                    } \
                     _hd->entries[_j].tsv_line = NULL; \
                 } \
                 pool.q_head++; \
@@ -3039,6 +3178,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 Val _rb_env = _hd->env_before; \
                 Val _rb_items = _hd->items_at; \
                 uint64_t _rb_idx = _hd->idx; \
+                size_t _rb_cidx = _hd->chunk_idx; \
                 for (uint64_t _s = pool.q_head; _s < pool.q_tail; _s++) { \
                     ParJob *_pj = &active[_s % MAX_ACTIVE]; \
                     for (int _j = 0; _j < _pj->count; _j++) { \
@@ -3049,6 +3189,16 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 pool.q_head = pool.q_tail = pool.next_dispatch = 0; \
                 pthread_mutex_unlock(&pool.mu); \
                 FREE_STAGE(); \
+                if (_rb_cidx + 1 < n_chunks) { \
+                    Val _tail = unread_chunks; \
+                    for (size_t _ci = n_chunks; _ci-- > _rb_cidx + 1;) { \
+                        Val _p[2] = { chunks[_ci], _tail }; \
+                        _tail = mk_con(S_CONS, 2, _p); \
+                    } \
+                    unread_chunks = _tail; \
+                    n_chunks = _rb_cidx + 1; \
+                } \
+                cur_chunk = _rb_cidx; \
                 env = _rb_env; items = _rb_items; n_total = _rb_idx; \
                 g_no_midrun_gc = false; \
                 skip_par_once = true; \
@@ -3097,6 +3247,83 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 bool rb = false;
                 FLUSH_STAGE(rb);
                 if (rb) continue;
+            }
+            if (val_is_con(unread_chunks) && VAL_TO_OBJ(unread_chunks)->tag == S_CONS) {
+                ConObj *uc = (ConObj *)VAL_TO_OBJ(unread_chunks);
+                items = uc->fields[0];
+                unread_chunks = uc->fields[1];
+                if (n_chunks == cap_chunks) {
+                    cap_chunks = cap_chunks ? cap_chunks * 2 : 32;
+                    chunks = (Val *)xrealloc(chunks, cap_chunks * sizeof(Val));
+                }
+                cur_chunk = n_chunks;
+                chunks[n_chunks++] = items;
+                continue;
+            }
+            if (!read_done) {
+                if (g_vbytes > g_gc_threshold * 2) {
+                    bool rb = false;
+                    while (N_ACTIVE() > 0) {
+                        REAP_STEP(true, rb);
+                        if (rb) break;
+                    }
+                    if (rb) continue;
+                    double t4 = now_sec();
+                    Val r4[4] = { env, items, st, unread_chunks };
+                    gc_collect(r4, 4);
+                    env = r4[0]; items = r4[1]; st = r4[2]; unread_chunks = r4[3];
+                    n_chunks = 0; cur_chunk = 0;
+                    t_rgc += now_sec() - t4;
+                }
+                size_t want_lines = (n_chunks == 0) ? 4000 : READ_CHUNK;
+                double t0 = now_sec();
+                read_chunk_lines(f, &cbuf, &ccap, want_lines, &clen, &cnlines);
+                double t1 = now_sec();
+                t_io += t1 - t0;
+                if (clen == 0) {
+                    read_done = true;
+                    free(cbuf); cbuf = NULL;
+                    fclose(f); f = NULL;
+                    st = g_val_nil;
+                    t_read = t_io + t_json + t_rl + t_rgc;
+                    tsv_flush(&tsv_buf);
+                    if (progress) {
+                        fprintf(stderr, "[kc-c] read done in %.2fs (io %.2fs, json %.2fs, read-lines %.2fs, gc %.2fs, live %.1f MB)\n",
+                                t_read, t_io, t_json, t_rl, t_rgc, (double)g_vbytes / (1024.0 * 1024.0));
+                        fflush(stderr);
+                    }
+                    continue;
+                }
+                Val lines = kc_json_lines(cbuf, clen);
+                double t2 = now_sec();
+                t_json += t2 - t1;
+                Val rl_args[3] = { lines, VAL_SMALL(line_no), st };
+                Result rl = kc_run("read-lines", rl_args, 3, fuel);
+                double t3 = now_sec();
+                t_rl += t3 - t2;
+                if (rl.is_abort) {
+                    read_failed = true;
+                    read_abort = rl;
+                    read_abort_line = line_no;
+                    break;
+                }
+                st = rl.v1;
+                line_no += (int64_t)cnlines;
+                ConObj *sc = (ConObj *)VAL_TO_OBJ(st);
+                Val rev_items = sc->fields[3];
+                if (val_is_con(rev_items) && VAL_TO_OBJ(rev_items)->tag == S_CONS) {
+                    Val nf[4] = { sc->fields[0], sc->fields[1], sc->fields[2], g_val_nil };
+                    st = mk_con(S_RDSTATE, 4, nf);
+                    items = kc_reverse_list(rev_items);
+                    if (N_ACTIVE() == 0) { n_chunks = 0; }
+                    if (n_chunks == cap_chunks) {
+                        cap_chunks = cap_chunks ? cap_chunks * 2 : 32;
+                        chunks = (Val *)xrealloc(chunks, cap_chunks * sizeof(Val));
+                    }
+                    cur_chunk = n_chunks;
+                    chunks[n_chunks++] = items;
+                }
+                continue;
             }
             if (N_ACTIVE() == 0) break;
             bool rb = false;
@@ -3171,6 +3398,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
                         if (stage.count == 0) {
                             stage.idx = cur_idx;
+                            stage.chunk_idx = cur_chunk;
                             stage.env_before = env;
                             stage.items_at = items_cur;
                         }
@@ -3197,9 +3425,10 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                                 if (rb) break;
                             }
                             if (rb) continue;
-                            Val r2[2] = { env, items };
-                            gc_collect(r2, 2);
-                            env = r2[0]; items = r2[1];
+                            Val r4[4] = { env, items, st, unread_chunks };
+                            gc_collect(r4, 4);
+                            env = r4[0]; items = r4[1]; st = r4[2]; unread_chunks = r4[3];
+                            if (n_chunks > 0) { n_chunks = 1; cur_chunk = 0; chunks[0] = items; }
                         }
                         if (progress && (n_total % 5000 == 0)) {
                             fprintf(stderr, "[kc-c] %" PRIu64 " decls queued (%" PRIu64 " acc, %d active, %.1fs)\n",
@@ -3230,7 +3459,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 
         if (!val_is_con(item)) {
             n_unk++;
-            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n");
+            if (emit_tsv) tsv_emit(&tsv_buf, xstrdup("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n"), read_done);
             continue;
         }
         ConObj *it = (ConObj *)VAL_TO_OBJ(item);
@@ -3241,13 +3470,14 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             failset_mark_list(&failed, pnames, is_unsafe ? 2 : 1);
             n_unk++;
             if (emit_tsv) {
-                fputs("VERDICT\t", stdout);
-                if (val_is_con(pnames) && VAL_TO_OBJ(pnames)->tag == S_CONS) {
-                    char *k = kc_name_key(((ConObj *)VAL_TO_OBJ(pnames))->fields[0]);
-                    fputs(k, stdout);
-                    free(k);
-                } else fputc('?', stdout);
-                fputs("\tUNKNOWN\tUNSUPPORTED\t\n", stdout);
+                char *k = (val_is_con(pnames) && VAL_TO_OBJ(pnames)->tag == S_CONS)
+                    ? kc_name_key(((ConObj *)VAL_TO_OBJ(pnames))->fields[0])
+                    : xstrdup("?");
+                size_t kl = strlen(k);
+                char *line = (char *)xmalloc(kl + 64);
+                snprintf(line, kl + 64, "VERDICT\t%s\tUNKNOWN\tUNSUPPORTED\t\n", k);
+                free(k);
+                tsv_emit(&tsv_buf, line, read_done);
             }
         } else if (it->hdr.tag == S_CHECK) {
             vname = it->fields[0];
@@ -3321,29 +3551,20 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 }
             }
             if (emit_tsv) {
-                char *vkey = kc_name_key(vname);
-                printf("VERDICT\t%s\t%s\t%s\t", vkey, st_str, cat_str);
-                free(vkey);
-                if (n_dax > 0) {
-                    qsort(decl_ax, n_dax, sizeof(char *), cmp_cstr);
-                    for (size_t i = 0; i < n_dax; i++) {
-                        if (i > 0) fputc(',', stdout);
-                        fputs(decl_ax[i], stdout);
-                    }
-                }
-                fputc('\n', stdout);
+                tsv_emit(&tsv_buf, format_tsv_line(vname, st_str, cat_str, decl_ax, n_dax), read_done);
             }
             for (size_t i = 0; i < n_dax; i++) free(decl_ax[i]);
             free(decl_ax);
             vname = g_val_nil; inames = g_val_nil;
         } else {
             n_unk++;
-            if (emit_tsv) printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n");
+            if (emit_tsv) tsv_emit(&tsv_buf, xstrdup("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n"), read_done);
         }
         if (N_ACTIVE() == 0 && g_vbytes > g_gc_threshold) {
-            Val r2[2] = { env, items };
-            gc_collect(r2, 2);
-            env = r2[0]; items = r2[1];
+            Val r4[4] = { env, items, st, unread_chunks };
+            gc_collect(r4, 4);
+            env = r4[0]; items = r4[1]; st = r4[2]; unread_chunks = r4[3];
+            if (n_chunks > 0) { n_chunks = 1; cur_chunk = 0; chunks[0] = items; }
         }
         if (progress && (n_total % 5000 == 0)) {
             fprintf(stderr, "[kc-c] %" PRIu64 " decls: %" PRIu64 " acc, %" PRIu64 " rej, %" PRIu64 " unk (%.1fs)\n",
@@ -3357,10 +3578,18 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     #undef FREE_STAGE
     if (n_wthreads > 0) {
         pthread_mutex_lock(&pool.mu);
+        pool.cancel_gen++;
         pool.shutdown = true;
         pthread_cond_broadcast(&pool.work_cv);
         pthread_mutex_unlock(&pool.mu);
         for (int w = 0; w < n_wthreads; w++) pthread_join(wthreads[w], NULL);
+        for (uint64_t s = pool.q_head; s < pool.q_tail; s++) {
+            ParJob *pj = &active[s % MAX_ACTIVE];
+            for (int j = 0; j < pj->count; j++) {
+                free(pj->entries[j].tsv_line);
+                pj->entries[j].tsv_line = NULL;
+            }
+        }
         free(wthreads);
         pthread_mutex_destroy(&pool.mu);
         pthread_cond_destroy(&pool.work_cv);
@@ -3370,7 +3599,26 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     g_ext_roots = NULL; g_next_roots = 0;
     free(chk_roots);
     free(active);
+    free(chunks);
+    free(cbuf);
+    if (f) fclose(f);
     failset_free(&failed);
+
+    if (read_failed) {
+        tsv_discard(&tsv_buf);
+        for (size_t i = 0; i < n_axioms; i++) free(seen_axioms[i]);
+        free(seen_axioms);
+        uint32_t tag = val_is_con(read_abort.v1) ? VAL_TO_OBJ(read_abort.v1)->tag : 0;
+        if (tag == S_REJECT || tag == S_MALFORMED) {
+            if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
+            printf("RESULT REJECTED [malformed] (line %" PRId64 ")\n", read_abort_line);
+            return 1;
+        }
+        if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\t\nCOUNT\t1\n"); return 2; }
+        printf("RESULT UNKNOWN [resource/internal] (read-lines)\n");
+        return 2;
+    }
+    tsv_flush(&tsv_buf);
 
     if (emit_tsv) {
         printf("COUNT\t%" PRIu64 "\n", n_total);
