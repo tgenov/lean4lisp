@@ -28,14 +28,16 @@
       (format stream "#<name ~A>" (name-to-string n))))
 
 (defvar *anonymous-name* (%make-name nil nil))
-(defvar *name-table* (make-hash-table :test 'equal))
+(defvar *name-table* (make-hash-table :test 'equal :synchronized t))
 
 (defun anonymous-name () *anonymous-name*)
 
 (defun %intern-name (prefix component)
   (let ((key (cons prefix component)))
     (or (gethash key *name-table*)
-        (setf (gethash key *name-table*) (%make-name prefix component)))))
+        (sb-ext:with-locked-hash-table (*name-table*)
+          (or (gethash key *name-table*)
+              (setf (gethash key *name-table*) (%make-name prefix component)))))))
 
 (defun name-str (prefix string)
   (check-type prefix name)

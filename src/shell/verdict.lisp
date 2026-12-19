@@ -324,7 +324,7 @@ On failure, signal the condition of the CL kernel or of *KC-ABORT-CONDITIONS*."
                  (%signal-kc-abort axioms-or-tag message-or-extensions))))))
 
 (defun check-one (env decl &key (policy (make-axiom-policy)) (failed (make-hash-table :test 'eq))
-                                (fuel +default-fuel+) (engine :cl))
+                                (fuel +default-fuel+) (engine :cl) (mutate-failed t))
   "Check DECL (an input item: a DECL or an INDUCTIVE-DECL) and, on success,
 add it to ENV.  Return a VERDICT.  FAILED is a table of the names that did
 not enter ENV earlier in this run.  ENGINE is :CL (the CL kernel, ENV is its
@@ -338,7 +338,7 @@ environment) or a KC-SESSION."
   ;; duplicate (D-FRESH); if it is invalid, the file is already invalid.
   (let ((reused (find-if (lambda (n) (gethash n failed)) (item-names decl))))
     (when reused
-      (mark-failed decl failed)
+      (when mutate-failed (mark-failed decl failed))
       (return-from check-one
         (%fail :rejected :kernel-rule decl "the name ~A is already used by an earlier declaration"
                (name-to-string reused)))))
@@ -347,7 +347,7 @@ environment) or a KC-SESSION."
   (let ((unsafe-deps (remove-if-not (lambda (c) (eq (gethash c failed) :unsafe))
                                     (item-constants decl))))
     (when unsafe-deps
-      (mark-failed decl failed)
+      (when mutate-failed (mark-failed decl failed))
       (return-from check-one
         (%fail :rejected :kernel-rule decl "a safe declaration uses the unsafe or partial constant ~{~A~^, ~}"
                (mapcar #'name-to-string unsafe-deps)))))
@@ -356,7 +356,7 @@ environment) or a KC-SESSION."
                                      (and v (not (eq v :policy)))))
                                  (item-constants decl))))
     (when bad-deps
-      (mark-failed decl failed)
+      (when mutate-failed (mark-failed decl failed))
       (return-from check-one
         (%fail :unknown :dependency decl "depends on a declaration that was not accepted: ~{~A~^, ~}"
                (mapcar #'name-to-string bad-deps)))))
@@ -398,7 +398,7 @@ environment) or a KC-SESSION."
               (%fail :unknown :resource decl "storage exhausted: ~A" (type-of c)))
             (serious-condition (c)
               (%fail :unknown :internal decl "internal error: ~A" c)))))
-    (unless (eq (verdict-status result) :accepted)
+    (when (and mutate-failed (not (eq (verdict-status result) :accepted)))
       ;; A policy rejection leaves the constant in ENV, so dependents that
       ;; inherit its axioms get REJECTED [axiom-policy]; marking its names
       ;; :POLICY also catches export claims (e.g. inductive recursor claims)
@@ -414,24 +414,243 @@ More failed names can only give fewer ACCEPTED verdicts."
   (dolist (n (item-names item))
     (setf (gethash n failed) t)))
 
-(defun %check-items (decls env policy fuel engine &optional on-verdict)
+(defun %cpu-count ()
+  "Best-effort online CPU count on Linux, falling back to 4."
+  (or (handler-case
+          (with-open-file (in "/proc/cpuinfo" :direction :input)
+            (let ((n 0))
+              (loop for line = (read-line in nil nil)
+                    while line
+                    when (and (>= (length line) 9)
+                              (string= line "processor" :end1 9))
+                      do (incf n))
+              (when (plusp n) n)))
+        (file-error () nil)
+        (stream-error () nil))
+      4))
+
+(defun %expr-proj-names (e)
+  "Structure names referenced by PROJ nodes in E."
+  (when e
+    (let ((names (make-hash-table :test 'eq)))
+      (lean4lisp.kernel::%fold-expr
+       (lambda (s acc)
+         (when (proj-p s)
+           (setf (gethash (proj-struct-name s) names) t))
+         acc)
+       e nil)
+      (loop for n being the hash-keys of names collect n))))
+
+(defun %item-proj-names (item)
+  "Structure names referenced by PROJ nodes in ITEM."
+  (typecase item
+    (decl (append (%expr-proj-names (decl-type item))
+                  (%expr-proj-names (decl-value item))))
+    (inductive-decl
+     (let ((acc '()))
+       (dolist (ty (inductive-decl-types item))
+         (setf acc (nconc (%expr-proj-names (lean4lisp.kernel::ind-type-spec-type ty)) acc))
+         (dolist (ct (lean4lisp.kernel::ind-type-spec-ctors ty))
+           (setf acc (nconc (%expr-proj-names (lean4lisp.kernel::ind-ctor-spec-type ct)) acc))))
+       acc))
+    (t nil)))
+
+(defun %serial-only-item-p (item policy)
+  (or (pending-item-p item)
+      (quot-decl-p item)
+      (and (decl-p item)
+           (eq (decl-kind item) :axiom)
+           (axiom-policy-standard-axioms policy))))
+
+(defun %commit-staging (env staging)
+  "Copy every constant added to STAGING into ENV in insertion order."
+  (dolist (name (reverse (lean4lisp.kernel::environment-order staging)))
+    (lean4lisp.kernel::%env-add env (gethash name (lean4lisp.kernel::environment-table staging)))))
+
+(defun %check-items-parallel (decls env policy fuel jobs &optional on-verdict)
+  "Sound wavefront-parallel checking of DECLS for the CL engine.
+Each wave selects a batch of independent declarations in a lookahead window
+whose dependencies and declared names are disjoint from all earlier uncommitted
+items.  Workers check each declaration in a private staging environment on top
+of the frozen ENV snapshot (zero concurrent writes to ENV or FAILED).  The main
+thread joins the wave, commits results into ENV and FAILED in exact original
+order, retries any concurrent :RESOURCE verdict serially, and emits ON-VERDICT
+in exact original order."
+  (let* ((items (coerce decls 'simple-vector))
+         (n (length items))
+         (verdicts (make-array n :initial-element nil))
+         (done (make-array n :element-type 'bit :initial-element 0))
+         (names-vec (make-array n :initial-element nil))
+         (deps-vec (make-array n :initial-element nil))
+         (serial-vec (make-array n :element-type 'bit :initial-element 0))
+         (failed (make-hash-table :test 'eq))
+         (head 0)
+         (nat-ext *nat-extension*)
+         (nworkers (max 1 (min jobs 32)))
+         (lock (sb-thread:make-mutex :name "l4l-wave-lock"))
+         (work-cv (sb-thread:make-waitqueue :name "l4l-work-cv"))
+         (done-cv (sb-thread:make-waitqueue :name "l4l-done-cv"))
+         (wave-items #())
+         (wave-results #())
+         (wave-len 0)
+         (wave-next (cons 0 nil))
+         (wave-remaining (cons 0 nil))
+         (wave-gen 0)
+         (shutdown nil)
+         (threads nil)
+         (saved-gc-bytes (sb-ext:bytes-consed-between-gcs)))
+    ;; Scale young-gen nursery with worker count so N concurrent threads don't
+    ;; thrash SBCL's single-threaded stop-the-world GC.
+    (let ((target (min (* 2048 1024 1024)
+                       (max saved-gc-bytes (* nworkers 256 1024 1024)))))
+      (setf (sb-ext:bytes-consed-between-gcs) target))
+    ;; Precompute names & dependencies once per item (avoids O(W^2) AST re-scans).
+    (loop for i below n do
+      (let ((d (svref items i)))
+        (setf (svref names-vec i) (item-names d))
+        (if (%serial-only-item-p d policy)
+            (setf (sbit serial-vec i) 1)
+            (setf (svref deps-vec i)
+                  (append (item-constants d) (%item-proj-names d))))))
+    (labels ((advance-head ()
+               (loop while (and (< head n) (= (sbit done head) 1))
+                     do (when on-verdict
+                          (funcall on-verdict (%copy-verdict (svref verdicts head))))
+                        (incf head)))
+             (run-serial (idx)
+               (let* ((d (svref items idx))
+                      (v (if (pending-item-p d)
+                             (%pending-verdict d failed)
+                             (check-one env d :policy policy :failed failed :fuel fuel :engine :cl))))
+                 (setf (svref verdicts idx) v
+                       (sbit done idx) 1)))
+             (worker-loop ()
+               (let ((*fvar-counter* 0)
+                     (lean4lisp.kernel::*constant-scan-recent* (make-array 8 :initial-element nil))
+                     (lean4lisp.kernel::*constant-scan-next* 0)
+                     (lean4lisp.kernel::*current-rules* '())
+                     (lean4lisp.kernel::*depth* 0)
+                     (lean4lisp.kernel::*extensions-used* '())
+                     (*defeq-cache* nil)
+                     (*infer-cache* nil)
+                     (*whnf-cache* nil)
+                     (*nat-extension* nat-ext)
+                     (my-gen 0))
+                 (loop
+                   (sb-thread:with-mutex (lock)
+                     (loop while (and (not shutdown) (= wave-gen my-gen))
+                           do (sb-thread:condition-wait work-cv lock))
+                     (when shutdown (return))
+                     (setf my-gen wave-gen))
+                   (loop
+                     (let ((slot (sb-ext:atomic-incf (car wave-next))))
+                       (when (>= slot wave-len) (return))
+                       (let* ((pair (svref wave-items slot))
+                              (d (cdr pair))
+                              (staging (lean4lisp.kernel::%make-extension env))
+                              (v (check-one staging d :policy policy :failed failed :fuel fuel
+                                                      :engine :cl :mutate-failed nil)))
+                         (setf (svref wave-results slot) (cons v staging))
+                         (when (= (sb-ext:atomic-decf (car wave-remaining)) 1)
+                           (sb-thread:with-mutex (lock)
+                             (sb-thread:condition-notify done-cv))))))))))
+      (unwind-protect
+           (progn
+             (setf threads
+                   (loop for w below nworkers
+                         collect (sb-thread:make-thread #'worker-loop
+                                                        :name (format nil "l4l-worker-~D" w))))
+             (loop while (< head n) do
+               (advance-head)
+               (when (>= head n) (return))
+               (let ((is-serial (= (sbit serial-vec head) 1)))
+                 (cond
+                   ((or *image-tainted* is-serial)
+                    (run-serial head)
+                    (advance-head))
+                   (t
+                    ;; Scan lookahead window for mutually independent ready items.
+                    (let ((blocked (make-hash-table :test 'eq))
+                          (wave '())
+                          (limit (min n (+ head 512))))
+                      (loop for i from head below limit do
+                        (when (zerop (sbit done i))
+                          (let ((nms (svref names-vec i)))
+                            (when (and (zerop (sbit serial-vec i))
+                                       (not (some (lambda (nm) (gethash nm blocked)) nms))
+                                       (not (some (lambda (c) (gethash c blocked)) (svref deps-vec i))))
+                              (push (cons i (svref items i)) wave))
+                            (dolist (nm nms)
+                              (setf (gethash nm blocked) t)))))
+                      (setf wave (nreverse wave))
+                      (if (<= (length wave) 1)
+                          (progn
+                            (run-serial head)
+                            (advance-head))
+                          (let ((wlen (length wave)))
+                            (setf wave-items (coerce wave 'simple-vector)
+                                  wave-results (make-array wlen :initial-element nil)
+                                  wave-len wlen
+                                  (car wave-next) 0
+                                  (car wave-remaining) wlen)
+                            (sb-thread:with-mutex (lock)
+                              (incf wave-gen)
+                              (sb-thread:condition-broadcast work-cv)
+                              (loop while (> (car wave-remaining) 0)
+                                    do (sb-thread:condition-wait done-cv lock)))
+                            ;; Commit wave results in exact original index order.
+                            (loop for slot below wlen do
+                              (let* ((pair (svref wave-items slot))
+                                     (idx (car pair))
+                                     (d (cdr pair))
+                                     (res (svref wave-results slot))
+                                     (v (car res))
+                                     (staging (cdr res)))
+                                (cond
+                                  (*image-tainted*
+                                   (run-serial idx))
+                                  ((and (eq (verdict-status v) :unknown)
+                                        (eq (verdict-category v) :resource))
+                                   ;; Retry serially so concurrent heap pressure never causes spurious UNKNOWN.
+                                   (run-serial idx))
+                                  (t
+                                   (%commit-staging env staging)
+                                   (unless (eq (verdict-status v) :accepted)
+                                     (if (eq (verdict-category v) :axiom-policy)
+                                         (dolist (nm (item-names d)) (setf (gethash nm failed) :policy))
+                                         (mark-failed d failed)))
+                                   (setf (svref verdicts idx) v
+                                         (sbit done idx) 1)))))
+                            (advance-head)))))))))
+        (sb-thread:with-mutex (lock)
+          (setf shutdown t)
+          (sb-thread:condition-broadcast work-cv))
+        (dolist (th threads)
+          (sb-thread:join-thread th :default nil))
+        (setf (sb-ext:bytes-consed-between-gcs) saved-gc-bytes)))
+    (coerce verdicts 'list)))
+
+(defun %check-items (decls env policy fuel engine &optional on-verdict (jobs 1))
   "Check DECLS in order and return their verdicts.  ON-VERDICT, if non-NIL,
 is called with a detached snapshot of each verdict as soon as it is decided
 (incremental output).  It only observes a verdict; it cannot change one."
-  (let ((failed (make-hash-table :test 'eq))
-        (engine (if (eq engine :cl) :cl (make-kc-session engine))))
-    (mapcar (lambda (d)
-              (let ((v (if (pending-item-p d)
-                           (%pending-verdict d failed)
-                           (check-one env d :policy policy :failed failed :fuel fuel
-                                            :engine engine))))
-                (when on-verdict (funcall on-verdict (%copy-verdict v)))
-                v))
-            decls)))
+  (let ((njobs (if (eql jobs 0) (min 16 (%cpu-count)) jobs)))
+    (if (and (eq engine :cl) (> njobs 1) (>= (length decls) 8))
+        (%check-items-parallel decls env policy fuel njobs on-verdict)
+        (let ((failed (make-hash-table :test 'eq))
+              (engine (if (eq engine :cl) :cl (make-kc-session engine))))
+          (mapcar (lambda (d)
+                    (let ((v (if (pending-item-p d)
+                                 (%pending-verdict d failed)
+                                 (check-one env d :policy policy :failed failed :fuel fuel
+                                                  :engine engine))))
+                      (when on-verdict (funcall on-verdict (%copy-verdict v)))
+                      v))
+                  decls)))))
 
 (defun check-all (decls &key (env (make-empty-environment)) (policy (make-axiom-policy))
                              (fuel +default-fuel+) (engine :cl) certify
-                             (nat-extension *nat-extension*) on-verdict)
+                             (nat-extension *nat-extension*) on-verdict (jobs 1))
   "Check DECLS in order.  Return the list of verdicts and the environment.
 ENGINE is :CL, :KC (compiled KC kernel) or :KC-REF (KC kernel on the
 reference interpreter).  ENV is the CL environment; a KC engine starts from
@@ -441,10 +660,11 @@ declarations that the reference interpreter checked (pending items are not
 checked).  NAT-EXTENSION is the trust mode of the accelerated Nat
 operations (:VALIDATED, :ASSUME or :OFF; doc/design/literals.md §4).
 ON-VERDICT, if non-NIL, is called with each verdict of the engine run as soon
-as it is decided."
+as it is decided.  JOBS is the number of worker threads for the CL engine
+(1 = serial, 0 = auto-detect)."
   (check-type nat-extension (member :validated :assume :off))
   (let* ((*nat-extension* nat-extension)
-         (verdicts (%check-items decls env policy fuel engine on-verdict)))
+         (verdicts (%check-items decls env policy fuel engine on-verdict jobs)))
     (if certify
         (values verdicts env
                 (certify-report verdicts (%check-items decls (make-empty-environment)
@@ -508,7 +728,7 @@ input if reading fails (SPECIFICATION.md §8.6)."
 
 (defun check-input (read-items &key (env (make-empty-environment)) (policy (make-axiom-policy))
                                     (fuel +default-fuel+) (engine :cl) certify reference-read
-                                    (nat-extension *nat-extension*) on-verdict)
+                                    (nat-extension *nat-extension*) on-verdict (jobs 1))
   "Call READ-ITEMS, a function of no arguments that returns the items of one
 input, then check the items with CHECK-ALL.  Return the verdicts and ENV.
 If reading fails, return one verdict for the whole input and check nothing.
@@ -528,7 +748,7 @@ checked."
        (let ((verdicts (if whole
                            (list whole)
                            (check-all items :env env :policy policy :fuel fuel :engine engine
-                                            :nat-extension nat-extension :on-verdict on-verdict))))
+                                            :nat-extension nat-extension :on-verdict on-verdict :jobs jobs))))
          (multiple-value-bind (ref-items ref-whole) (%read-items reference-read)
            (let ((reference (if ref-whole
                                 (list ref-whole)
@@ -538,7 +758,7 @@ checked."
                      (if ref-whole 0 (count-if-not #'pending-item-p ref-items)))))))
       (whole (values (list whole) env))
       (t (check-all items :env env :policy policy :fuel fuel :engine engine :certify certify
-                          :nat-extension nat-extension :on-verdict on-verdict)))))
+                          :nat-extension nat-extension :on-verdict on-verdict :jobs jobs)))))
 
 (defun aggregate-status (verdicts)
   "One status for a whole input: REJECTED if any declaration is rejected,

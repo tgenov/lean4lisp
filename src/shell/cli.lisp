@@ -12,7 +12,9 @@
 ;;;;     --nat-extension M   trust mode of the accelerated Nat operations:
 ;;;;                         validated (default), assume or off
 ;;;;                         (doc/design/literals.md §4)
-;;;;     --fuel N            reduction fuel per declaration (CL kernel steps,
+;;;;     --fuel N            reduction fuel per declaration
+;;;;     --jobs N            worker threads for the CL engine (1 = serial,
+;;;;                         0 = auto-detect online CPUs; default 1) (CL kernel steps,
 ;;;;                         default +DEFAULT-FUEL+ = 10^8, ADR-034; a
 ;;;;                         KC engine gets N * *KC-FUEL-PER-CL-TICK* KC steps)
 ;;;;     --engine E          the kernel: cl (CL kernel, default), kc (KC kernel,
@@ -249,7 +251,7 @@ axioms, and extensions.  Return (VALUES report count)."
 
 (defun check-file (path &key format (policy (make-axiom-policy)) (engine :cl) certify certify-c certify-c-native
                              (fuel +default-fuel+) quiet (stream *standard-output*)
-                             (nat-extension :validated) (reader :cl))
+                             (nat-extension :validated) (reader :cl) (jobs 1))
   "Check PATH (\"-\" means standard input).  Return the exit code.
 FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
 .ndjson selects ndjson, and any other path selects sexp."
@@ -283,7 +285,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                   (give-up :input "cannot parse ~A: ~A" path c)))))
                    (multiple-value-bind (vs env rep n)
                        (check-all decls :policy policy :fuel fuel :engine engine :certify certify
-                                        :nat-extension nat-extension :on-verdict on-verdict)
+                                        :nat-extension nat-extension :on-verdict on-verdict :jobs jobs)
                      (declare (ignore env))
                      (setf report rep certified-count (or n 0))
                      vs)))
@@ -303,7 +305,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                         (stream-error (c) (give-up :input "cannot read ~A: ~A" path c))))
                                     :policy policy :fuel fuel :engine engine
                                     :nat-extension nat-extension
-                                    :on-verdict on-verdict))))
+                                    :on-verdict on-verdict :jobs jobs))))
                        (setf report (third items) certified-count (or (fourth items) 0))
                        (first items))
                      ;; Otherwise read the bytes once so the engine reader and
@@ -321,7 +323,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                                  :reference-read (when certify
                                                                    (lambda () (kc-read-export octets :kc-ref)))
                                                  :nat-extension nat-extension
-                                                 :on-verdict on-verdict))))
+                                                 :on-verdict on-verdict :jobs jobs))))
                        (setf ndjson-octets octets
                              report (third items) certified-count (or (fourth items) 0))
                        (first items))))
@@ -386,7 +388,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--quiet] FILE~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--jobs N] [--quiet] FILE~%       lean4lisp rules~%"))
 
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
@@ -398,7 +400,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
            (let ((format nil) (allowed :any) (extensions :any) (standard-axioms nil)
                  (fuel +default-fuel+)
                  (quiet nil) (file nil) (nat-extension :validated) (engine :cl) (certify nil)
-                 (certify-c nil) (certify-c-native nil) (reader :cl))
+                 (certify-c nil) (certify-c-native nil) (reader :cl) (jobs 1))
              (loop while args
                    do (let ((a (pop args)))
                         (cond ((equal a "--format") (setf format (pop args)))
@@ -425,6 +427,11 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                              ((equal m "off") :off)
                                              (t (usage *error-output*) (return-from main 4))))))
                               ((equal a "--fuel") (setf fuel (parse-integer (pop args))))
+                              ((equal a "--jobs")
+                               (let ((n (parse-integer (or (pop args) "") :junk-allowed t)))
+                                 (unless (and n (>= n 0))
+                                   (usage *error-output*) (return-from main 4))
+                                 (setf jobs n)))
                               ((equal a "--quiet") (setf quiet t))
                               ((equal a "--no-infer-cache") (setf *use-infer-cache* nil))
                               ((equal a "--no-hints") (setf *use-hints* nil))
@@ -455,7 +462,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                   :policy (make-axiom-policy :allowed allowed :extensions extensions
                                                              :standard-axioms standard-axioms)
                                   :nat-extension nat-extension :engine engine :certify certify
-                                  :certify-c certify-c :certify-c-native certify-c-native)
+                                  :certify-c certify-c :certify-c-native certify-c-native :jobs jobs)
                  (progn (usage *error-output*) 4))))
           (t (usage *error-output*) 4)))
     (serious-condition (c)
