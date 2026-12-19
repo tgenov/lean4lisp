@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -22,6 +22,9 @@ build:
 
 test:
 	$(SBCL) --script scripts/test.lisp
+
+comprehension-test: exe
+	python3 -I scripts/test-comprehension.py
 
 exe: kc-c kc-native
 	# The saved image keeps this heap size (Init needs more than 4 GiB).

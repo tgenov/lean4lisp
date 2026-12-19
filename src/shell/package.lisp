@@ -32,5 +32,9 @@
    #:kc-prepare-kernel #:certify-report #:*kc-kernel-files* #:kc-kernel-pathnames
    #:kc-read-export #:kc-item #:kc-item-p #:kc-item-value #:kc-item-kc-name #:kc-item-name
    #:kc-item-names #:kc-item-constants
+   ;; show / statement inspection (CP-1 / IP-1)
+   #:sanitize-display-string #:name-hygiene-issues #:canonical-name-string
+   #:sha256-octets #:sha256-utf8-hex #:canonical-constant-string
+   #:collect-type-closure #:show-declaration
    ;; cli
    #:main #:check-file #:call-with-large-stack))

@@ -41,7 +41,9 @@
 #define DEFAULT_FUEL 10000000000LL
 #define HC_LIMIT     2000000U
 #define MEMO_LIMIT   2000000U
+#ifndef GC_THRESHOLD
 #define GC_THRESHOLD (256ULL << 20)
+#endif
 #define READ_CHUNK   20000U
 
 static jmp_buf g_err_jmp;
@@ -79,6 +81,8 @@ typedef struct ArenaChunk {
 } ArenaChunk;
 
 static ArenaChunk *g_arena = NULL;
+static ArenaChunk *g_lasting = NULL;
+static size_t g_lasting_bytes = 0;
 static _Thread_local ArenaChunk *g_varena = NULL;
 static _Thread_local size_t g_vbytes = 0;
 static _Thread_local size_t g_gc_threshold = GC_THRESHOLD;
@@ -138,6 +142,7 @@ typedef struct {
     size_t len;
     uint64_t hash;
     uint64_t con0;
+    bool no_hc;
 } SymEntry;
 
 static SymEntry *g_syms = NULL;
@@ -190,6 +195,7 @@ static uint32_t intern_n(const char *s, size_t len) {
     g_syms[id].len = len;
     g_syms[id].hash = h;
     g_syms[id].con0 = 0;
+    g_syms[id].no_hc = false;
     g_sym_ht[slot] = id;
     return id;
 }
@@ -228,10 +234,12 @@ typedef uint64_t Val;
 enum { OBJ_BIGINT = 1, OBJ_CON = 2, OBJ_CLOSURE = 3, OBJ_FWD = 4 };
 
 typedef struct {
-    uint32_t kind;
-    uint32_t tag;   /* OBJ_CON: ctor sym; OBJ_BIGINT: neg flag (0/1); OBJ_CLOSURE: arity */
-    uint32_t len;   /* OBJ_CON: arity; OBJ_BIGINT: nlimbs; OBJ_CLOSURE: 0 */
-    uint32_t pad;
+    uint8_t  kind;       /* OBJ_BIGINT..OBJ_FWD */
+    uint8_t  pad;        /* 0 = parent, 1 = permanent, 2 = worker */
+    uint16_t expr_flags; /* 1 = inline Expr bvar_range/fvar_bound valid */
+    uint32_t tag;        /* OBJ_CON: ctor sym; OBJ_BIGINT: neg flag (0/1); OBJ_CLOSURE: arity */
+    uint32_t len;        /* OBJ_CON: arity; OBJ_BIGINT: nlimbs; OBJ_CLOSURE: ncaps */
+    uint32_t meta;       /* low 16 bits = bvar_range, high 16 bits = fvar_bound */
     uint64_t info;
 } Obj;
 
@@ -646,6 +654,264 @@ static void hc_init(void) {
 
 static Val mk_perm_con(uint32_t sym);
 
+#ifdef KC_NATIVE_GENERATED
+static uint32_t S_EX_BVAR, S_EX_FVAR, S_EX_SORT, S_EX_CONST, S_EX_APP, S_EX_LAM, S_EX_PI, S_EX_LET, S_EX_NATLIT, S_EX_STRLIT, S_EX_PROJ;
+static uint32_t S_NM_ANON, S_NM_STR, S_NM_NUM, S_NM_EXT;
+static uint32_t S_ORD_LT, S_ORD_EQ, S_ORD_GT;
+static uint32_t S_TR_LEAF, S_TR_NODE, S_OPT_NONE, S_OPT_SOME;
+static Val g_val_lt, g_val_eq, g_val_gt, g_val_none;
+static bool g_ex_syms_init = false;
+static inline void init_expr_meta_syms(void) {
+    S_EX_BVAR = intern("BVar"); S_EX_FVAR = intern("FVar");
+    S_EX_SORT = intern("Sort"); S_EX_CONST = intern("Const");
+    S_EX_APP  = intern("App");  S_EX_LAM   = intern("Lam");
+    S_EX_PI   = intern("Pi");   S_EX_LET   = intern("Let");
+    S_EX_NATLIT = intern("NatLit"); S_EX_STRLIT = intern("StrLit");
+    S_EX_PROJ = intern("Proj");
+    S_NM_ANON = intern("Anon"); S_NM_STR = intern("Str");
+    S_NM_NUM  = intern("Num");  S_NM_EXT = intern("Ext");
+    S_ORD_LT  = intern("LT");   S_ORD_EQ = intern("EQ"); S_ORD_GT = intern("GT");
+    S_TR_LEAF = intern("Leaf"); S_TR_NODE = intern("Node");
+    S_OPT_NONE = intern("None"); S_OPT_SOME = intern("Some");
+    g_val_lt = mk_perm_con(S_ORD_LT);
+    g_val_eq = mk_perm_con(S_ORD_EQ);
+    g_val_gt = mk_perm_con(S_ORD_GT);
+    g_val_none = mk_perm_con(S_OPT_NONE);
+    const char *no_hc_names[] = {
+        "Node", "JObj", "JArr", "Ok", "RdState",
+        "Constant", "Declaration", "Check", "Pending", "LocalDecl", "LocalDef",
+        "IndType", "IndCtor", "TypeInfo", "CtorInfo", "Block", "GenRec"
+    };
+    for (size_t i = 0; i < sizeof(no_hc_names) / sizeof(no_hc_names[0]); i++) {
+        g_syms[intern(no_hc_names[i])].no_hc = true;
+    }
+    g_ex_syms_init = true;
+}
+
+static inline bool kc_fast_length(Val xs, Val *out) {
+    int64_t n = 0;
+    for (;;) {
+        if (!val_is_con(xs)) return false;
+        Obj *o = VAL_TO_OBJ(xs);
+        if (o->tag == S_NIL && o->len == 0) { *out = VAL_SMALL(n); return true; }
+        if (o->tag != S_CONS || o->len != 2) return false;
+        n++;
+        xs = ((ConObj *)o)->fields[1];
+    }
+}
+
+static inline bool kc_fast_nth(Val xs, Val iv, Val *out) {
+    if (!VAL_IS_SMALL(iv)) return false;
+    int64_t i = VAL_TO_SMALL(iv);
+    if (i < 0) return false;
+    for (;;) {
+        if (!val_is_con(xs)) return false;
+        Obj *o = VAL_TO_OBJ(xs);
+        if (o->tag != S_CONS || o->len != 2) return false;
+        if (i == 0) { *out = ((ConObj *)o)->fields[0]; return true; }
+        i--;
+        xs = ((ConObj *)o)->fields[1];
+    }
+}
+
+static inline bool kc_fast_drop(Val nv, Val xs, Val *out) {
+    if (!VAL_IS_SMALL(nv)) return false;
+    int64_t n = VAL_TO_SMALL(nv);
+    if (n < 0) return false;
+    while (n > 0) {
+        if (!val_is_con(xs)) return false;
+        Obj *o = VAL_TO_OBJ(xs);
+        if (o->tag == S_NIL && o->len == 0) { *out = xs; return true; }
+        if (o->tag != S_CONS || o->len != 2) return false;
+        n--;
+        xs = ((ConObj *)o)->fields[1];
+    }
+    *out = xs;
+    return true;
+}
+
+static Val mk_con(uint32_t sym, uint32_t n, const Val *fields);
+static inline bool kc_fast_apply_args(Val f, Val args, Val *out) {
+    if (!g_ex_syms_init) return false;
+    for (;;) {
+        if (!val_is_con(args)) return false;
+        Obj *o = VAL_TO_OBJ(args);
+        if (o->tag == S_NIL && o->len == 0) { *out = f; return true; }
+        if (o->tag != S_CONS || o->len != 2) return false;
+        Val pair[2] = { f, ((ConObj *)o)->fields[0] };
+        f = mk_con(S_EX_APP, 2, pair);
+        args = ((ConObj *)o)->fields[1];
+    }
+}
+
+static inline Val kc_ord_val(int c) {
+    return c < 0 ? g_val_lt : (c > 0 ? g_val_gt : g_val_eq);
+}
+
+static inline int kc_name_rank_fast(Val v) {
+    if (!val_is_con(v)) return -1;
+    Obj *o = VAL_TO_OBJ(v);
+    if (o->tag == S_NM_ANON && o->len == 0) return 0;
+    if (o->tag == S_NM_STR  && o->len == 2) return 1;
+    if (o->tag == S_NM_NUM  && o->len == 2) return 2;
+    if (o->tag == S_NM_EXT  && o->len == 1) return 3;
+    return -1;
+}
+
+static inline bool kc_fast_codepoints_cmp(Val a, Val b, int *out) {
+    for (;;) {
+        if (a == b && val_is_con(a) && (VAL_TO_OBJ(a)->tag == S_NIL || VAL_TO_OBJ(a)->tag == S_CONS)) {
+            *out = 0; return true;
+        }
+        if (!val_is_con(a) || !val_is_con(b)) return false;
+        Obj *oa = VAL_TO_OBJ(a), *ob = VAL_TO_OBJ(b);
+        bool anil = (oa->tag == S_NIL && oa->len == 0);
+        bool bnil = (ob->tag == S_NIL && ob->len == 0);
+        if (anil && bnil) { *out = 0; return true; }
+        if (anil) { *out = -1; return true; }
+        if (bnil) { *out = 1; return true; }
+        if (oa->tag != S_CONS || oa->len != 2 || ob->tag != S_CONS || ob->len != 2) return false;
+        ConObj *ca = (ConObj *)oa, *cb = (ConObj *)ob;
+        Val x = ca->fields[0], y = cb->fields[0];
+        if (x != y) {
+            if (!val_is_int(x) || !val_is_int(y)) return false;
+            int c = int_cmp(x, y);
+            if (c != 0) { *out = c; return true; }
+        }
+        a = ca->fields[1];
+        b = cb->fields[1];
+    }
+}
+
+static inline bool kc_fast_name_cmp(Val a, Val b, int *out) {
+    for (;;) {
+        int ra = kc_name_rank_fast(a);
+        if (ra < 0) return false;
+        if (a == b) { *out = 0; return true; }
+        int rb = kc_name_rank_fast(b);
+        if (rb < 0) return false;
+        if (ra != rb) { *out = (ra < rb) ? -1 : 1; return true; }
+        if (ra == 0) { *out = 0; return true; }
+        ConObj *ca = (ConObj *)VAL_TO_OBJ(a), *cb = (ConObj *)VAL_TO_OBJ(b);
+        if (ra == 3) { /* Ext */
+            a = ca->fields[0]; b = cb->fields[0];
+            continue;
+        }
+        if (ra == 2) { /* Num: compare k vs m first, then prefix */
+            Val k = ca->fields[1], m = cb->fields[1];
+            if (k != m) {
+                if (!val_is_int(k) || !val_is_int(m)) return false;
+                int c = int_cmp(k, m);
+                if (c != 0) { *out = c; return true; }
+            }
+            a = ca->fields[0]; b = cb->fields[0];
+            continue;
+        }
+        /* Str: compare codepoints first, then prefix */
+        int c = 0;
+        if (!kc_fast_codepoints_cmp(ca->fields[1], cb->fields[1], &c)) return false;
+        if (c != 0) { *out = c; return true; }
+        a = ca->fields[0]; b = cb->fields[0];
+    }
+}
+
+static inline bool kc_fast_tree_lookup(Val t, Val name, Val *out) {
+    if (!g_ex_syms_init) return false;
+    for (;;) {
+        if (!val_is_con(t)) return false;
+        Obj *o = VAL_TO_OBJ(t);
+        if (o->tag == S_TR_LEAF && o->len == 0) { *out = g_val_none; return true; }
+        if (o->tag != S_TR_NODE || o->len != 5) return false;
+        ConObj *nd = (ConObj *)o;
+        int c = 0;
+        if (!kc_fast_name_cmp(name, nd->fields[2], &c)) return false;
+        if (c < 0) { t = nd->fields[1]; }
+        else if (c > 0) { t = nd->fields[4]; }
+        else { *out = mk_con(S_OPT_SOME, 1, &nd->fields[3]); return true; }
+    }
+}
+static inline void fill_expr_meta(ConObj *c, uint32_t sym, uint32_t n, const Val *fields) {
+    c->hdr.expr_flags = 0;
+    c->hdr.meta = 0;
+    if (!g_ex_syms_init) return;
+    if (sym == S_EX_SORT || sym == S_EX_CONST || sym == S_EX_NATLIT || sym == S_EX_STRLIT) {
+        c->hdr.expr_flags = 1;
+        return;
+    }
+    if (sym == S_EX_BVAR && n == 1) {
+        if (VAL_IS_SMALL(fields[0])) {
+            int64_t i = VAL_TO_SMALL(fields[0]);
+            if (i >= 0 && i < 65534) {
+                c->hdr.meta = (uint32_t)(i + 1);
+                c->hdr.expr_flags = 1;
+            }
+        }
+        return;
+    }
+    if (sym == S_EX_FVAR && n == 1) {
+        if (VAL_IS_SMALL(fields[0])) {
+            int64_t k = VAL_TO_SMALL(fields[0]);
+            if (k >= 0 && k < 65534) {
+                c->hdr.meta = ((uint32_t)(k + 1)) << 16;
+                c->hdr.expr_flags = 1;
+            }
+        }
+        return;
+    }
+    if (sym == S_EX_APP && n == 2) {
+        if (val_is_con(fields[0]) && val_is_con(fields[1])) {
+            Obj *o0 = VAL_TO_OBJ(fields[0]), *o1 = VAL_TO_OBJ(fields[1]);
+            if (o0->expr_flags == 1 && o1->expr_flags == 1) {
+                uint32_t bv0 = o0->meta & 0xFFFFU, bv1 = o1->meta & 0xFFFFU;
+                uint32_t fv0 = o0->meta >> 16,     fv1 = o1->meta >> 16;
+                c->hdr.meta = (bv0 > bv1 ? bv0 : bv1) | ((fv0 > fv1 ? fv0 : fv1) << 16);
+                c->hdr.expr_flags = 1;
+            }
+        }
+        return;
+    }
+    if ((sym == S_EX_LAM || sym == S_EX_PI) && n == 2) {
+        if (val_is_con(fields[0]) && val_is_con(fields[1])) {
+            Obj *o0 = VAL_TO_OBJ(fields[0]), *o1 = VAL_TO_OBJ(fields[1]);
+            if (o0->expr_flags == 1 && o1->expr_flags == 1) {
+                uint32_t bv0 = o0->meta & 0xFFFFU, bv1 = o1->meta & 0xFFFFU;
+                if (bv1 > 0) bv1--;
+                uint32_t fv0 = o0->meta >> 16, fv1 = o1->meta >> 16;
+                c->hdr.meta = (bv0 > bv1 ? bv0 : bv1) | ((fv0 > fv1 ? fv0 : fv1) << 16);
+                c->hdr.expr_flags = 1;
+            }
+        }
+        return;
+    }
+    if (sym == S_EX_LET && n == 3) {
+        if (val_is_con(fields[0]) && val_is_con(fields[1]) && val_is_con(fields[2])) {
+            Obj *o0 = VAL_TO_OBJ(fields[0]), *o1 = VAL_TO_OBJ(fields[1]), *o2 = VAL_TO_OBJ(fields[2]);
+            if (o0->expr_flags == 1 && o1->expr_flags == 1 && o2->expr_flags == 1) {
+                uint32_t bv0 = o0->meta & 0xFFFFU, bv1 = o1->meta & 0xFFFFU, bv2 = o2->meta & 0xFFFFU;
+                if (bv2 > 0) bv2--;
+                uint32_t bv = bv0 > bv1 ? bv0 : bv1;
+                if (bv2 > bv) bv = bv2;
+                uint32_t fv0 = o0->meta >> 16, fv1 = o1->meta >> 16, fv2 = o2->meta >> 16;
+                uint32_t fv = fv0 > fv1 ? fv0 : fv1;
+                if (fv2 > fv) fv = fv2;
+                c->hdr.meta = bv | (fv << 16);
+                c->hdr.expr_flags = 1;
+            }
+        }
+        return;
+    }
+    if (sym == S_EX_PROJ && n == 3) {
+        if (val_is_con(fields[2])) {
+            Obj *o2 = VAL_TO_OBJ(fields[2]);
+            if (o2->expr_flags == 1) {
+                c->hdr.meta = o2->meta;
+                c->hdr.expr_flags = 1;
+            }
+        }
+    }
+}
+#endif
+
 static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
     if (n == 0) {
         Val v = g_syms[sym].con0;
@@ -662,6 +928,18 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
         cbit |= (fi & INFO_CLOSURE_BIT);
     }
     uint64_t info = (h & ~INFO_CLOSURE_BIT) | cbit;
+    if (g_syms[sym].no_hc) {
+        ConObj *c = (ConObj *)valloc(sizeof(ConObj) + (size_t)n * sizeof(Val));
+        c->hdr.kind = OBJ_CON;
+        c->hdr.tag = sym;
+        c->hdr.len = n;
+        c->hdr.pad = (uint8_t)g_alloc_pad;
+        c->hdr.info = info;
+        c->hdr.expr_flags = 0;
+        c->hdr.meta = 0;
+        for (uint32_t i = 0; i < n; i++) c->fields[i] = fields[i];
+        return VAL_OBJ(c);
+    }
     uint32_t slot = (uint32_t)info & (HC_CAP - 1);
     HcEntry *e = &g_hc_tab[slot];
     if (e->gen == g_hc_gen) {
@@ -678,8 +956,14 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
     c->hdr.kind = OBJ_CON;
     c->hdr.tag = sym;
     c->hdr.len = n;
-    c->hdr.pad = g_alloc_pad;
+    c->hdr.pad = (uint8_t)g_alloc_pad;
     c->hdr.info = info;
+#ifdef KC_NATIVE_GENERATED
+    fill_expr_meta(c, sym, n, fields);
+#else
+    c->hdr.expr_flags = 0;
+    c->hdr.meta = 0;
+#endif
     for (uint32_t i = 0; i < n; i++) c->fields[i] = fields[i];
     e->c = c;
     e->gen = g_hc_gen;
@@ -695,6 +979,8 @@ static Val mk_perm_con(uint32_t sym) {
     c->hdr.tag = sym;
     c->hdr.len = 0;
     c->hdr.pad = 1; /* permanent: never moved by gc_collect */
+    c->hdr.expr_flags = 0;
+    c->hdr.meta = 0;
     c->hdr.info = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash) & ~INFO_CLOSURE_BIT;
     Val v = VAL_OBJ(c);
     g_syms[sym].con0 = v;
@@ -724,6 +1010,7 @@ static void memo_clear(void);
 typedef struct {
     ArenaChunk *new_arena;
     size_t new_bytes;
+    uint8_t dest_pad;
     ConObj **con_wk; size_t con_len, con_cap;
     ClosureObj **cl_wk; size_t cl_len, cl_cap;
     Env **env_wk; size_t env_len, env_cap;
@@ -738,6 +1025,7 @@ static Val gc_copy_one(Val v, GcState *gs) {
         size_t sz = sizeof(BigInt) + (size_t)o->len * sizeof(uint32_t);
         BigInt *nb = (BigInt *)arena_alloc(&gs->new_arena, sz, &gs->new_bytes);
         memcpy(nb, o, sz);
+        nb->hdr.pad = gs->dest_pad;
         Val nv = VAL_OBJ(nb);
         o->kind = OBJ_FWD;
         o->info = nv;
@@ -747,6 +1035,7 @@ static Val gc_copy_one(Val v, GcState *gs) {
         size_t sz = sizeof(ConObj) + (size_t)o->len * sizeof(Val);
         ConObj *nc = (ConObj *)arena_alloc(&gs->new_arena, sz, &gs->new_bytes);
         memcpy(nc, o, sz);
+        nc->hdr.pad = gs->dest_pad;
         Val nv = VAL_OBJ(nc);
         o->kind = OBJ_FWD;
         o->info = nv;
@@ -766,6 +1055,7 @@ static Val gc_copy_one(Val v, GcState *gs) {
         ClosureObj *ncl = (ClosureObj *)arena_alloc(&gs->new_arena, sizeof(ClosureObj), &gs->new_bytes);
         memcpy(ncl, o, sizeof(ClosureObj));
 #endif
+        ncl->hdr.pad = gs->dest_pad;
         Val nv = VAL_OBJ(ncl);
         o->kind = OBJ_FWD;
         o->info = nv;
@@ -844,11 +1134,35 @@ static void gc_finish(GcState *gs) {
 
 static void gc_collect(Val *roots, size_t nroots) {
     GcState gs = { 0 };
+    gs.dest_pad = (uint8_t)g_alloc_pad;
     memo_clear();
     hc_reseed_builtins();
     for (size_t i = 0; i < nroots; i++) roots[i] = gc_copy_one(roots[i], &gs);
     gc_drain(&gs);
     gc_finish(&gs);
+}
+
+/* IP-6: Two-generation collection — promote newly created draft nodes reachable
+ * from *lasting_root (committed Env) into g_lasting (pad = 1, never scanned again),
+ * then compact remaining draft_roots into a fresh draft arena g_varena (pad = 0). */
+static void gc_collect_promote(Val *lasting_root, Val *draft_roots, size_t n_draft) {
+    memo_clear();
+    hc_reseed_builtins();
+    GcState gl = { 0 };
+    gl.new_arena = g_lasting;
+    gl.new_bytes = g_lasting_bytes;
+    gl.dest_pad = 1;
+    *lasting_root = gc_copy_one(*lasting_root, &gl);
+    gc_drain(&gl);
+    free(gl.con_wk); free(gl.cl_wk); free(gl.env_wk);
+    g_lasting = gl.new_arena;
+    g_lasting_bytes = gl.new_bytes;
+
+    GcState gd = { 0 };
+    gd.dest_pad = (uint8_t)g_alloc_pad;
+    for (size_t i = 0; i < n_draft; i++) draft_roots[i] = gc_copy_one(draft_roots[i], &gd);
+    gc_drain(&gd);
+    gc_finish(&gd);
 }
 
 /* External root pointers active during a kc_run (for mid-run GC). */
@@ -1570,6 +1884,9 @@ static void init_builtins(void) {
     g_val_matchfail = mk_perm_con(S_MATCHFAIL);
     g_val_oof = mk_perm_con(S_OOF);
     hc_reseed_builtins();
+#ifdef KC_NATIVE_GENERATED
+    init_expr_meta_syms();
+#endif
 
     uint32_t kws[] = { S_DATA, S_DEFINE, S_DEF_MEMO, S_LAMBDA, S_CALL, S_LET, S_MATCH, S_ABORT,
                        S_IF, S_LETSTAR, S_AND, S_OR, S_COND, S_ELSE, S_LIST, S_UNDER };
@@ -1877,6 +2194,7 @@ static inline Val env_lookup(Env *e, uint32_t depth, uint32_t slot) {
 
 static void gc_collect_midrun(Env **env_p, Frame *stk, size_t sp, Val *vstk) {
     GcState gs = { 0 };
+    gs.dest_pad = (uint8_t)g_alloc_pad;
     hc_reseed_builtins();
     for (size_t i = 0; i < g_next_roots; i++) *g_ext_roots[i] = gc_copy_one(*g_ext_roots[i], &gs);
     *env_p = gc_copy_env(*env_p, &gs);
@@ -2932,7 +3250,799 @@ static Val kc_reverse_list(Val xs) {
     return acc;
 }
 
-static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv, bool no_axioms, int jobs) {
+/* =====================================================================
+ * Certified statement inspection (--show NAME, --hashes, --strict-names)
+ * and axiom allowlist policy (--allow-axioms, --allow-standard-axioms).
+ * Only reads already-checked Constant entries from the verified KC Env.
+ * ===================================================================== */
+typedef struct { char *data; size_t len, cap; } StrBuf;
+static void sb_put(StrBuf *sb, char ch) {
+    if (sb->len + 2 > sb->cap) {
+        sb->cap = sb->cap ? sb->cap * 2 : 128;
+        sb->data = (char *)xrealloc(sb->data, sb->cap);
+    }
+    sb->data[sb->len++] = ch;
+    sb->data[sb->len] = '\0';
+}
+static void sb_puts(StrBuf *sb, const char *s) {
+    size_t n = strlen(s);
+    while (sb->len + n + 1 > sb->cap) {
+        sb->cap = sb->cap ? sb->cap * 2 : 128;
+        sb->data = (char *)xrealloc(sb->data, sb->cap);
+    }
+    memcpy(sb->data + sb->len, s, n);
+    sb->len += n;
+    sb->data[sb->len] = '\0';
+}
+static void sb_put_utf8(StrBuf *sb, uint32_t cp) {
+    if (cp < 0x80) sb_put(sb, (char)cp);
+    else if (cp < 0x800) {
+        sb_put(sb, (char)(0xC0 | (cp >> 6)));
+        sb_put(sb, (char)(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        sb_put(sb, (char)(0xE0 | (cp >> 12)));
+        sb_put(sb, (char)(0x80 | ((cp >> 6) & 0x3F)));
+        sb_put(sb, (char)(0x80 | (cp & 0x3F)));
+    } else {
+        sb_put(sb, (char)(0xF0 | (cp >> 18)));
+        sb_put(sb, (char)(0x80 | ((cp >> 12) & 0x3F)));
+        sb_put(sb, (char)(0x80 | ((cp >> 6) & 0x3F)));
+        sb_put(sb, (char)(0x80 | (cp & 0x3F)));
+    }
+}
+static void sb_put_intval(StrBuf *sb, Val v) {
+    if (VAL_IS_SMALL(v)) {
+        char tmp[32];
+        snprintf(tmp, sizeof(tmp), "%" PRId64, VAL_TO_SMALL(v));
+        sb_puts(sb, tmp);
+    } else if (!VAL_IS_SMALL(v) && VAL_TO_OBJ(v)->kind == OBJ_BIGINT) {
+        BigInt *b = (BigInt *)VAL_TO_OBJ(v);
+        if (b->hdr.len == 0) { sb_put(sb, '0'); return; }
+        if (b->hdr.tag) sb_put(sb, '-');
+        uint32_t n = b->hdr.len;
+        uint32_t *tmp = (uint32_t *)xmalloc(n * sizeof(uint32_t));
+        memcpy(tmp, b->limbs, n * sizeof(uint32_t));
+        size_t dcap = (size_t)n * 2 + 4, dn = 0;
+        uint32_t *chunks = (uint32_t *)xmalloc(dcap * sizeof(uint32_t));
+        while (n > 0) {
+            uint64_t rem = 0;
+            for (uint32_t i = n; i > 0; i--) {
+                uint64_t cur = (rem << 32) | tmp[i - 1];
+                tmp[i - 1] = (uint32_t)(cur / 1000000000ULL);
+                rem = cur % 1000000000ULL;
+            }
+            if (dn == dcap) { dcap *= 2; chunks = (uint32_t *)xrealloc(chunks, dcap * sizeof(uint32_t)); }
+            chunks[dn++] = (uint32_t)rem;
+            while (n > 0 && tmp[n - 1] == 0) n--;
+        }
+        if (dn == 0) {
+            sb_put(sb, '0');
+        } else {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%" PRIu32, chunks[dn - 1]);
+            sb_puts(sb, buf);
+            for (size_t i = dn - 1; i > 0; i--) {
+                snprintf(buf, sizeof(buf), "%09" PRIu32, chunks[i - 1]);
+                sb_puts(sb, buf);
+            }
+        }
+        free(chunks); free(tmp);
+    } else {
+        sb_put(sb, '?');
+    }
+}
+
+static bool cp_is_suspicious(uint32_t cp) {
+    return (cp <= 0x1F) || (cp >= 0x7F && cp <= 0x9F) ||
+           cp == 0x00AD || cp == 0x034F || cp == 0x061C ||
+           (cp >= 0x115F && cp <= 0x1160) || (cp >= 0x17B4 && cp <= 0x17B5) || cp == 0x180E ||
+           (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+           (cp >= 0x2060 && cp <= 0x2064) || (cp >= 0x2066 && cp <= 0x2069) ||
+           cp == 0x2800 || cp == 0x3164 || cp == 0xFEFF || cp == 0xFFA0 || cp == 0xFFFC ||
+           (cp >= 0xE000 && cp <= 0xF8FF) || (cp >= 0xF0000 && cp <= 0xFFFFD) ||
+           (cp >= 0x100000 && cp <= 0x10FFFD);
+}
+
+static void kc_canon_name_buf(Val v, StrBuf *sb) {
+    uint32_t S_ANON = intern("Anon"), S_STR = intern("Str"), S_NUM = intern("Num");
+    if (!val_is_con(v)) { sb_put(sb, '?'); return; }
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    if (c->hdr.tag == S_ANON) { sb_puts(sb, "[anonymous]"); return; }
+    if (c->hdr.tag == S_STR && c->hdr.len == 2) {
+        Val p = c->fields[0], cs = c->fields[1];
+        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
+            kc_canon_name_buf(p, sb);
+            sb_put(sb, '.');
+        }
+        bool quote = false;
+        for (Val scan = cs; val_is_con(scan) && VAL_TO_OBJ(scan)->tag == S_CONS; ) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(scan);
+            if (VAL_IS_SMALL(cell->fields[0])) {
+                uint32_t cp = (uint32_t)VAL_TO_SMALL(cell->fields[0]);
+                if (cp == '.' || cp == ',' || cp == 0xAB || cp == 0xBB || cp <= 0x20 || cp == 0x7F) {
+                    quote = true; break;
+                }
+            }
+            scan = cell->fields[1];
+        }
+        if (quote) sb_put_utf8(sb, 0xAB);
+        for (Val scan = cs; val_is_con(scan) && VAL_TO_OBJ(scan)->tag == S_CONS; ) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(scan);
+            if (VAL_IS_SMALL(cell->fields[0])) {
+                uint32_t cp = (uint32_t)VAL_TO_SMALL(cell->fields[0]);
+                if (cp <= 0x1F || cp == 0x7F) {
+                    char tmp[8];
+                    snprintf(tmp, sizeof(tmp), "\\x%02X", cp);
+                    sb_puts(sb, tmp);
+                } else {
+                    sb_put_utf8(sb, cp);
+                }
+            }
+            scan = cell->fields[1];
+        }
+        if (quote) sb_put_utf8(sb, 0xBB);
+        return;
+    }
+    if (c->hdr.tag == S_NUM && c->hdr.len == 2) {
+        Val p = c->fields[0], k = c->fields[1];
+        if (!val_is_con(p) || VAL_TO_OBJ(p)->tag != S_ANON) {
+            kc_canon_name_buf(p, sb);
+            sb_put(sb, '.');
+        }
+        sb_put_intval(sb, k);
+        return;
+    }
+    sb_put(sb, '?');
+}
+
+static char *kc_canon_name(Val v) {
+    StrBuf sb = { NULL, 0, 0 };
+    kc_canon_name_buf(v, &sb);
+    return sb.data ? sb.data : xstrdup("");
+}
+
+static void kc_name_collect_hygiene(Val v, uint32_t **out, size_t *n, size_t *cap) {
+    uint32_t S_STR = intern("Str"), S_NUM = intern("Num");
+    if (!val_is_con(v)) return;
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    if ((c->hdr.tag == S_STR || c->hdr.tag == S_NUM) && c->hdr.len == 2) {
+        kc_name_collect_hygiene(c->fields[0], out, n, cap);
+        if (c->hdr.tag == S_STR) {
+            for (Val scan = c->fields[1]; val_is_con(scan) && VAL_TO_OBJ(scan)->tag == S_CONS; ) {
+                ConObj *cell = (ConObj *)VAL_TO_OBJ(scan);
+                if (VAL_IS_SMALL(cell->fields[0])) {
+                    uint32_t cp = (uint32_t)VAL_TO_SMALL(cell->fields[0]);
+                    if (cp_is_suspicious(cp)) {
+                        bool dup = false;
+                        for (size_t i = 0; i < *n; i++) if ((*out)[i] == cp) { dup = true; break; }
+                        if (!dup) {
+                            if (*n == *cap) { *cap = *cap ? *cap * 2 : 8; *out = (uint32_t *)xrealloc(*out, *cap * sizeof(uint32_t)); }
+                            (*out)[(*n)++] = cp;
+                        }
+                    }
+                }
+                scan = cell->fields[1];
+            }
+        }
+    }
+}
+
+/* FIPS 180-4 SHA-256 (zero external dependencies) */
+static const uint32_t SHA256_K[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+};
+static inline uint32_t rotr32(uint32_t x, uint32_t n) { return (x >> n) | (x << (32u - n)); }
+static void sha256_hex(const uint8_t *data, size_t len, char out[65]) {
+    uint64_t bit_len = (uint64_t)len * 8ULL;
+    size_t rem = (len + 9) % 64;
+    size_t pad_len = len + 9 + (rem == 0 ? 0 : (64 - rem));
+    uint8_t *buf = (uint8_t *)xcalloc(pad_len, 1);
+    if (len > 0) memcpy(buf, data, len);
+    buf[len] = 0x80;
+    for (int i = 0; i < 8; i++) buf[pad_len - 1 - i] = (uint8_t)((bit_len >> (8 * i)) & 0xFFu);
+    uint32_t h[8] = { 0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+                      0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u };
+    uint32_t w[64];
+    for (size_t off = 0; off < pad_len; off += 64) {
+        for (int i = 0; i < 16; i++) {
+            size_t p = off + (size_t)i * 4;
+            w[i] = ((uint32_t)buf[p] << 24) | ((uint32_t)buf[p+1] << 16) |
+                   ((uint32_t)buf[p+2] << 8) | (uint32_t)buf[p+3];
+        }
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = rotr32(w[i-15], 7) ^ rotr32(w[i-15], 18) ^ (w[i-15] >> 3);
+            uint32_t s1 = rotr32(w[i-2], 17) ^ rotr32(w[i-2], 19) ^ (w[i-2] >> 10);
+            w[i] = w[i-16] + s0 + w[i-7] + s1;
+        }
+        uint32_t a=h[0], b=h[1], c=h[2], d=h[3], e=h[4], f=h[5], g=h[6], hh=h[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+            uint32_t ch = (e & f) ^ ((~e) & g);
+            uint32_t t1 = hh + s1 + ch + SHA256_K[i] + w[i];
+            uint32_t s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+            uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            uint32_t t2 = s0 + maj;
+            hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+        }
+        h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
+    }
+    free(buf);
+    for (int i = 0; i < 8; i++) snprintf(out + i * 8, 9, "%08x", h[i]);
+    out[64] = '\0';
+}
+
+typedef struct {
+    uint32_t zero, succ, lmax, limax, lparam;
+    uint32_t bvar, fvar, sort, cnst, app, lam, pi, letx, natlit, strlit, proj;
+    uint32_t axiomk, defk, thmk, opaquek, indk, ctork, reck, quotk;
+    uint32_t env, node, some, constant, ext;
+} ShowSyms;
+
+static ShowSyms make_show_syms(void) {
+    ShowSyms s;
+    s.zero = intern("Zero"); s.succ = intern("Succ"); s.lmax = intern("Max");
+    s.limax = intern("IMax"); s.lparam = intern("Param");
+    s.bvar = intern("BVar"); s.fvar = intern("FVar"); s.sort = intern("Sort");
+    s.cnst = intern("Const"); s.app = intern("App"); s.lam = intern("Lam");
+    s.pi = intern("Pi"); s.letx = intern("Let"); s.natlit = intern("NatLit");
+    s.strlit = intern("StrLit"); s.proj = intern("Proj");
+    s.axiomk = intern("AxiomK"); s.defk = intern("DefK"); s.thmk = intern("ThmK");
+    s.opaquek = intern("OpaqueK"); s.indk = intern("InductiveK");
+    s.ctork = intern("CtorK"); s.reck = intern("RecK"); s.quotk = intern("QuotK");
+    s.env = intern("Env"); s.node = intern("Node"); s.some = intern("Some");
+    s.constant = intern("Constant"); s.ext = intern("Ext");
+    return s;
+}
+
+static void kc_canon_level(Val v, const ShowSyms *s, StrBuf *sb) {
+    if (!val_is_con(v)) { sb_put(sb, '?'); return; }
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    if (c->hdr.tag == s->zero) sb_put(sb, '0');
+    else if (c->hdr.tag == s->succ) { sb_puts(sb, "(S "); kc_canon_level(c->fields[0], s, sb); sb_put(sb, ')'); }
+    else if (c->hdr.tag == s->lmax) { sb_puts(sb, "(max "); kc_canon_level(c->fields[0], s, sb); sb_put(sb, ' '); kc_canon_level(c->fields[1], s, sb); sb_put(sb, ')'); }
+    else if (c->hdr.tag == s->limax) { sb_puts(sb, "(imax "); kc_canon_level(c->fields[0], s, sb); sb_put(sb, ' '); kc_canon_level(c->fields[1], s, sb); sb_put(sb, ')'); }
+    else if (c->hdr.tag == s->lparam) { sb_puts(sb, "(param "); kc_canon_name_buf(c->fields[0], sb); sb_put(sb, ')'); }
+    else sb_put(sb, '?');
+}
+
+static void kc_canon_expr(Val v, const ShowSyms *s, StrBuf *sb) {
+    if (!val_is_con(v)) { sb_put(sb, '?'); return; }
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    uint32_t t = c->hdr.tag;
+    if (t == s->bvar) { sb_put(sb, '#'); sb_put_intval(sb, c->fields[0]); }
+    else if (t == s->fvar) { sb_put(sb, '$'); sb_put_intval(sb, c->fields[0]); }
+    else if (t == s->sort) { sb_puts(sb, "(Sort "); kc_canon_level(c->fields[0], s, sb); sb_put(sb, ')'); }
+    else if (t == s->cnst) {
+        sb_puts(sb, "(const "); kc_canon_name_buf(c->fields[0], sb);
+        for (Val ls = c->fields[1]; val_is_con(ls) && VAL_TO_OBJ(ls)->tag == S_CONS; ) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(ls);
+            sb_put(sb, ' '); kc_canon_level(cell->fields[0], s, sb);
+            ls = cell->fields[1];
+        }
+        sb_put(sb, ')');
+    } else if (t == s->app) {
+        sb_put(sb, '('); kc_canon_expr(c->fields[0], s, sb); sb_put(sb, ' '); kc_canon_expr(c->fields[1], s, sb); sb_put(sb, ')');
+    } else if (t == s->lam) {
+        sb_puts(sb, "(lam "); kc_canon_expr(c->fields[0], s, sb); sb_put(sb, ' '); kc_canon_expr(c->fields[1], s, sb); sb_put(sb, ')');
+    } else if (t == s->pi) {
+        sb_puts(sb, "(pi "); kc_canon_expr(c->fields[0], s, sb); sb_put(sb, ' '); kc_canon_expr(c->fields[1], s, sb); sb_put(sb, ')');
+    } else if (t == s->letx) {
+        sb_puts(sb, "(let "); kc_canon_expr(c->fields[0], s, sb); sb_put(sb, ' '); kc_canon_expr(c->fields[1], s, sb);
+        sb_put(sb, ' '); kc_canon_expr(c->fields[2], s, sb); sb_put(sb, ')');
+    } else if (t == s->natlit) {
+        sb_puts(sb, "(nat "); sb_put_intval(sb, c->fields[0]); sb_put(sb, ')');
+    } else if (t == s->strlit) {
+        sb_puts(sb, "(str \"");
+        for (Val cs = c->fields[0]; val_is_con(cs) && VAL_TO_OBJ(cs)->tag == S_CONS; ) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(cs);
+            uint32_t cp = VAL_IS_SMALL(cell->fields[0]) ? (uint32_t)VAL_TO_SMALL(cell->fields[0]) : 0;
+            if (cp >= 0x20 && cp <= 0x7E && cp != '"' && cp != '\\') sb_put(sb, (char)cp);
+            else { char tmp[24]; snprintf(tmp, sizeof(tmp), "\\u{%x}", cp); sb_puts(sb, tmp); }
+            cs = cell->fields[1];
+        }
+        sb_puts(sb, "\")");
+    } else if (t == s->proj) {
+        sb_puts(sb, "(proj "); kc_canon_name_buf(c->fields[0], sb); sb_put(sb, ' ');
+        sb_put_intval(sb, c->fields[1]); sb_put(sb, ' '); kc_canon_expr(c->fields[2], s, sb); sb_put(sb, ')');
+    } else sb_put(sb, '?');
+}
+
+static char *kc_canon_constant(Val cval, const ShowSyms *s) {
+    ConObj *co = (ConObj *)VAL_TO_OBJ(cval);
+    Val name = co->fields[0], kind = co->fields[1], ups = co->fields[2], ty = co->fields[3], val = co->fields[4];
+    ConObj *ko = (ConObj *)VAL_TO_OBJ(kind);
+    uint32_t kt = ko->hdr.tag;
+    StrBuf sb = { NULL, 0, 0 };
+    if (kt == s->axiomk) sb_puts(&sb, "axiom");
+    else if (kt == s->thmk) sb_puts(&sb, "theorem");
+    else if (kt == s->opaquek) sb_puts(&sb, "opaque");
+    else if (kt == s->defk) sb_puts(&sb, "def");
+    else if (kt == s->indk) sb_puts(&sb, "inductive");
+    else if (kt == s->ctork) sb_puts(&sb, "ctor");
+    else if (kt == s->reck) sb_puts(&sb, "recursor");
+    else if (kt == s->quotk) sb_puts(&sb, "quot");
+    else sb_puts(&sb, "?");
+    sb_put(&sb, ' ');
+    kc_canon_name_buf(name, &sb);
+    if (val_is_con(ups) && VAL_TO_OBJ(ups)->tag == S_CONS) {
+        sb_puts(&sb, " [");
+        bool first = true;
+        for (Val u = ups; val_is_con(u) && VAL_TO_OBJ(u)->tag == S_CONS; ) {
+            ConObj *cell = (ConObj *)VAL_TO_OBJ(u);
+            if (!first) sb_put(&sb, ' ');
+            first = false;
+            kc_canon_name_buf(cell->fields[0], &sb);
+            u = cell->fields[1];
+        }
+        sb_put(&sb, ']');
+    }
+    if (kt == s->indk && ko->hdr.len >= 2) {
+        sb_puts(&sb, " (params="); sb_put_intval(&sb, ko->fields[0]);
+        sb_puts(&sb, " indices="); sb_put_intval(&sb, ko->fields[1]); sb_put(&sb, ')');
+    } else if (kt == s->ctork && ko->hdr.len >= 4) {
+        sb_puts(&sb, " (induct="); kc_canon_name_buf(ko->fields[0], &sb);
+        sb_puts(&sb, " cidx="); sb_put_intval(&sb, ko->fields[1]);
+        sb_puts(&sb, " params="); sb_put_intval(&sb, ko->fields[2]);
+        sb_puts(&sb, " fields="); sb_put_intval(&sb, ko->fields[3]); sb_put(&sb, ')');
+    } else if (kt == s->reck && ko->hdr.len >= 1) {
+        sb_puts(&sb, " (induct="); kc_canon_name_buf(ko->fields[0], &sb); sb_put(&sb, ')');
+    }
+    sb_puts(&sb, " : ");
+    kc_canon_expr(ty, s, &sb);
+    if (kt == s->defk && val_is_con(val) && VAL_TO_OBJ(val)->tag == s->some) {
+        sb_puts(&sb, " := ");
+        kc_canon_expr(((ConObj *)VAL_TO_OBJ(val))->fields[0], s, &sb);
+    }
+    return sb.data ? sb.data : xstrdup("");
+}
+
+static Val kc_tree_find_by_str(Val tree, const char *target, uint32_t S_NODE) {
+    if (!val_is_con(tree) || VAL_TO_OBJ(tree)->tag != S_NODE) return 0;
+    ConObj *n = (ConObj *)VAL_TO_OBJ(tree);
+    Val left = kc_tree_find_by_str(n->fields[1], target, S_NODE);
+    if (left) return left;
+    char *s1 = kc_name_to_str(n->fields[2]);
+    char *s2 = kc_canon_name(n->fields[2]);
+    bool hit = (strcmp(s1, target) == 0 || strcmp(s2, target) == 0);
+    free(s1); free(s2);
+    if (hit) return n->fields[3];
+    return kc_tree_find_by_str(n->fields[4], target, S_NODE);
+}
+
+typedef struct { char *key; Val cval; } EnvSlot;
+typedef struct { EnvSlot *tab; size_t cap, len; } EnvIndex;
+
+static void env_index_grow(EnvIndex *ei) {
+    size_t ncap = ei->cap ? ei->cap * 2 : 1024;
+    EnvSlot *nt = (EnvSlot *)xcalloc(ncap, sizeof(EnvSlot));
+    for (size_t i = 0; i < ei->cap; i++) {
+        if (!ei->tab[i].key) continue;
+        uint64_t h = 1469598103934665603ULL;
+        for (const char *p = ei->tab[i].key; *p; p++) { h ^= (uint8_t)*p; h *= 1099511628211ULL; }
+        size_t idx = (size_t)(h & (ncap - 1));
+        while (nt[idx].key) idx = (idx + 1) & (ncap - 1);
+        nt[idx] = ei->tab[i];
+    }
+    free(ei->tab);
+    ei->tab = nt; ei->cap = ncap;
+}
+
+static void env_index_put(EnvIndex *ei, char *key, Val cval) {
+    if (ei->len * 2 >= ei->cap) env_index_grow(ei);
+    uint64_t h = 1469598103934665603ULL;
+    for (const char *p = key; *p; p++) { h ^= (uint8_t)*p; h *= 1099511628211ULL; }
+    size_t idx = (size_t)(h & (ei->cap - 1));
+    while (ei->tab[idx].key) {
+        if (strcmp(ei->tab[idx].key, key) == 0) { free(key); ei->tab[idx].cval = cval; return; }
+        idx = (idx + 1) & (ei->cap - 1);
+    }
+    ei->tab[idx].key = key;
+    ei->tab[idx].cval = cval;
+    ei->len++;
+}
+
+static Val env_index_get(const EnvIndex *ei, const char *key) {
+    if (!ei->cap) return 0;
+    uint64_t h = 1469598103934665603ULL;
+    for (const char *p = key; *p; p++) { h ^= (uint8_t)*p; h *= 1099511628211ULL; }
+    size_t idx = (size_t)(h & (ei->cap - 1));
+    while (ei->tab[idx].key) {
+        if (strcmp(ei->tab[idx].key, key) == 0) return ei->tab[idx].cval;
+        idx = (idx + 1) & (ei->cap - 1);
+    }
+    return 0;
+}
+
+static void env_index_free(EnvIndex *ei) {
+    for (size_t i = 0; i < ei->cap; i++) free(ei->tab[i].key);
+    free(ei->tab);
+    ei->tab = NULL; ei->cap = ei->len = 0;
+}
+
+static void env_index_build(EnvIndex *ei, Val tree, uint32_t S_NODE) {
+    if (!val_is_con(tree) || VAL_TO_OBJ(tree)->tag != S_NODE) return;
+    ConObj *n = (ConObj *)VAL_TO_OBJ(tree);
+    env_index_build(ei, n->fields[1], S_NODE);
+    env_index_put(ei, kc_name_key(n->fields[2]), n->fields[3]);
+    env_index_build(ei, n->fields[4], S_NODE);
+}
+
+typedef struct {
+    const EnvIndex *ei;
+    const ShowSyms *s;
+    FailSet visited;
+    Val *order;
+    size_t len, cap;
+} ShowClosure;
+
+static void sc_visit(ShowClosure *sc, Val name);
+static void sc_walk_expr(ShowClosure *sc, Val e) {
+    if (!val_is_con(e)) return;
+    ConObj *c = (ConObj *)VAL_TO_OBJ(e);
+    uint32_t t = c->hdr.tag;
+    if (t == sc->s->cnst) sc_visit(sc, c->fields[0]);
+    else if (t == sc->s->app || t == sc->s->lam || t == sc->s->pi) {
+        sc_walk_expr(sc, c->fields[0]);
+        sc_walk_expr(sc, c->fields[1]);
+    } else if (t == sc->s->letx) {
+        sc_walk_expr(sc, c->fields[0]);
+        sc_walk_expr(sc, c->fields[1]);
+        sc_walk_expr(sc, c->fields[2]);
+    } else if (t == sc->s->proj) {
+        sc_visit(sc, c->fields[0]);
+        sc_walk_expr(sc, c->fields[2]);
+    }
+}
+static void sc_visit(ShowClosure *sc, Val name) {
+    char *k = kc_name_key(name);
+    if (failset_get(&sc->visited, k)) { free(k); return; }
+    failset_put(&sc->visited, k, 1);
+    Val cval = env_index_get(sc->ei, k);
+    free(k);
+    if (!cval) return;
+    ConObj *co = (ConObj *)VAL_TO_OBJ(cval);
+    sc_walk_expr(sc, co->fields[3]); /* type */
+    ConObj *ko = (ConObj *)VAL_TO_OBJ(co->fields[1]);
+    uint32_t kt = ko->hdr.tag;
+    if (kt == sc->s->defk && val_is_con(co->fields[4]) && VAL_TO_OBJ(co->fields[4])->tag == sc->s->some) {
+        sc_walk_expr(sc, ((ConObj *)VAL_TO_OBJ(co->fields[4]))->fields[0]);
+    } else if (kt == sc->s->indk && ko->hdr.len >= 4) {
+        for (Val xs = ko->fields[2]; val_is_con(xs) && VAL_TO_OBJ(xs)->tag == S_CONS; xs = ((ConObj *)VAL_TO_OBJ(xs))->fields[1])
+            sc_visit(sc, ((ConObj *)VAL_TO_OBJ(xs))->fields[0]);
+        for (Val xs = ko->fields[3]; val_is_con(xs) && VAL_TO_OBJ(xs)->tag == S_CONS; xs = ((ConObj *)VAL_TO_OBJ(xs))->fields[1])
+            sc_visit(sc, ((ConObj *)VAL_TO_OBJ(xs))->fields[0]);
+    } else if ((kt == sc->s->ctork || kt == sc->s->reck) && ko->hdr.len >= 1) {
+        sc_visit(sc, ko->fields[0]);
+    }
+    if (sc->len == sc->cap) { sc->cap = sc->cap ? sc->cap * 2 : 32; sc->order = (Val *)xrealloc(sc->order, sc->cap * sizeof(Val)); }
+    sc->order[sc->len++] = cval;
+}
+
+typedef struct { char *sort_key; Val cval; } AxEntry;
+static int cmp_ax_entry(const void *a, const void *b) {
+    return strcmp(((const AxEntry *)a)->sort_key, ((const AxEntry *)b)->sort_key);
+}
+
+static bool is_std_axiom_name(const char *s) {
+    return strcmp(s, "propext") == 0 || strcmp(s, "Quot.sound") == 0 || strcmp(s, "Classical.choice") == 0;
+}
+
+static int kc_show_declaration(Val env, const char *target_str, int64_t fuel, bool hashes, bool strict_names) {
+    (void)fuel;
+    ShowSyms s = make_show_syms();
+    if (!val_is_con(env) || VAL_TO_OBJ(env)->tag != s.env) {
+        fprintf(stderr, "error: invalid environment\n");
+        return 3;
+    }
+    Val tree = ((ConObj *)VAL_TO_OBJ(env))->fields[0];
+    Val tval = kc_tree_find_by_str(tree, target_str, s.node);
+    if (!tval) {
+        fprintf(stderr, "error: declaration %s not found in checked environment\n", target_str);
+        return 1;
+    }
+    EnvIndex ei = { NULL, 0, 0 };
+    env_index_build(&ei, tree, s.node);
+    Val tname = ((ConObj *)VAL_TO_OBJ(tval))->fields[0];
+    ShowClosure sc = { &ei, &s, { NULL, 0, 0 }, NULL, 0, 0 };
+    sc_visit(&sc, tname);
+    size_t n_closure = (sc.len > 0) ? (sc.len - 1) : 0;
+
+    bool hygiene_hit = false;
+    StrBuf block = { NULL, 0, 0 };
+    #define CHECK_HYGIENE(v_name) do { \
+        uint32_t *_bad = NULL; size_t _nb = 0, _cb = 0; \
+        kc_name_collect_hygiene((v_name), &_bad, &_nb, &_cb); \
+        if (_nb > 0) { \
+            hygiene_hit = true; \
+            char *_cn = kc_canon_name((v_name)); \
+            fprintf(stderr, "WARNING [name-hygiene]: suspicious character%s", _nb == 1 ? "" : "s"); \
+            for (size_t _i = 0; _i < _nb; _i++) fprintf(stderr, " U+%04X", _bad[_i]); \
+            fprintf(stderr, " in name %s\n", _cn); \
+            free(_cn); \
+        } \
+        free(_bad); \
+    } while (0)
+
+    printf("=== CLOSURE (%zu declarations) ===\n", n_closure);
+    for (size_t i = 0; i < sc.len; i++) {
+        if (sc.order[i] == tval) continue;
+        CHECK_HYGIENE(((ConObj *)VAL_TO_OBJ(sc.order[i]))->fields[0]);
+        char *line = kc_canon_constant(sc.order[i], &s);
+        sb_puts(&block, line); sb_put(&block, '\n');
+        printf("%s\n", line);
+        if (hashes) {
+            char hex[65];
+            sha256_hex((const uint8_t *)line, strlen(line), hex);
+            printf("  sha256: %s\n", hex);
+        }
+        free(line);
+    }
+    printf("=== TARGET ===\n");
+    CHECK_HYGIENE(tname);
+    {
+        char *tline = kc_canon_constant(tval, &s);
+        sb_puts(&block, tline); sb_put(&block, '\n');
+        printf("%s\n", tline);
+        if (hashes) {
+            char hex[65];
+            sha256_hex((const uint8_t *)tline, strlen(tline), hex);
+            printf("  sha256: %s\n", hex);
+        }
+        free(tline);
+    }
+    AxEntry *axs = NULL; size_t n_ax = 0, cap_ax = 0;
+    for (Val ax = ((ConObj *)VAL_TO_OBJ(tval))->fields[7]; val_is_con(ax) && VAL_TO_OBJ(ax)->tag == S_CONS; ax = ((ConObj *)VAL_TO_OBJ(ax))->fields[1]) {
+        Val an = ((ConObj *)VAL_TO_OBJ(ax))->fields[0];
+        if (val_is_con(an) && VAL_TO_OBJ(an)->tag == s.ext) continue;
+        char *ak = kc_name_key(an);
+        Val acval = env_index_get(&ei, ak);
+        free(ak);
+        if (acval) {
+            if (n_ax == cap_ax) { cap_ax = cap_ax ? cap_ax * 2 : 8; axs = (AxEntry *)xrealloc(axs, cap_ax * sizeof(AxEntry)); }
+            axs[n_ax].sort_key = kc_canon_name(an);
+            axs[n_ax].cval = acval;
+            n_ax++;
+        }
+    }
+    if (n_ax > 1) qsort(axs, n_ax, sizeof(AxEntry), cmp_ax_entry);
+    printf("=== AXIOMS (%zu) ===\n", n_ax);
+    for (size_t i = 0; i < n_ax; i++) {
+        Val an = ((ConObj *)VAL_TO_OBJ(axs[i].cval))->fields[0];
+        CHECK_HYGIENE(an);
+        char *aline = kc_canon_constant(axs[i].cval, &s);
+        char *raw = kc_name_to_str(an);
+        sb_puts(&block, aline); sb_put(&block, '\n');
+        printf("%s [%s]\n", aline, is_std_axiom_name(raw) ? "standard" : "non-standard");
+        if (hashes) {
+            char hex[65];
+            sha256_hex((const uint8_t *)aline, strlen(aline), hex);
+            printf("  sha256: %s\n", hex);
+        }
+        free(raw); free(aline); free(axs[i].sort_key);
+    }
+    free(axs);
+    if (hashes) {
+        char hex[65];
+        sha256_hex((const uint8_t *)(block.data ? block.data : ""), block.len, hex);
+        printf("STATEMENT_SHA256: %s\n", hex);
+    }
+    #undef CHECK_HYGIENE
+    free(block.data);
+    free(sc.order);
+    failset_free(&sc.visited);
+    env_index_free(&ei);
+    return (strict_names && hygiene_hit) ? 1 : 0;
+}
+
+/* Build a KC String (list of codepoint small-ints) from an ASCII C string. */
+static Val kc_ascii_str(const char *s) {
+    size_t n = strlen(s);
+    Val sbuf[64];
+    Val *arr = (n <= 64) ? sbuf : (Val *)xmalloc(n * sizeof(Val));
+    for (size_t i = 0; i < n; i++) arr[i] = VAL_SMALL((uint8_t)s[i]);
+    Val r = kc_list(arr, n);
+    if (arr != sbuf) free(arr);
+    return r;
+}
+
+/* Parse a dotted ASCII Lean name ("Classical.choice") into structured KC Name
+ * (Str (Str (Anon) "Classical") "choice"), matching CL's name-from-string. */
+static Val kc_parse_name_str(const char *s) {
+    uint32_t S_ANON = intern("Anon"), S_STR = intern("Str");
+    Val cur = mk_con(S_ANON, 0, NULL);
+    const char *p = s;
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t len = dot ? (size_t)(dot - p) : strlen(p);
+        char sbuf[64];
+        char *comp = (len < sizeof(sbuf)) ? sbuf : (char *)xmalloc(len + 1);
+        memcpy(comp, p, len); comp[len] = '\0';
+        Val cs = kc_ascii_str(comp);
+        if (comp != sbuf) free(comp);
+        Val pair[2] = { cur, cs };
+        cur = mk_con(S_STR, 2, pair);
+        if (!dot) break;
+        p = dot + 1;
+    }
+    return cur;
+}
+
+/* Helpers for canonical standard-axiom validation (--allow-standard-axioms).
+ * Mirrors src/shell/verdict.lisp (%std-axiom-type, %std-inductive-types,
+ * %kc-inductive-shape-p, %standard-axiom-prereqs-p). */
+static Val kc_mk_sort(Val lvl) { return mk_con(intern("Sort"), 1, &lvl); }
+static Val kc_mk_bvar(int64_t i) { Val iv = VAL_SMALL(i); return mk_con(intern("BVar"), 1, &iv); }
+static Val kc_mk_pi(Val d, Val b) { Val p[2] = { d, b }; return mk_con(intern("Pi"), 2, p); }
+static Val kc_mk_app(Val f, Val a) { Val p[2] = { f, a }; return mk_con(intern("App"), 2, p); }
+static Val kc_mk_const(const char *name, Val lvls) {
+    Val p[2] = { kc_parse_name_str(name), lvls };
+    return mk_con(intern("Const"), 2, p);
+}
+static Val kc_mk_param(Val uname) { return mk_con(intern("Param"), 1, &uname); }
+
+static bool kc_list_len1(Val xs, Val *out0) {
+    if (!val_is_con(xs) || VAL_TO_OBJ(xs)->tag != S_CONS) return false;
+    ConObj *c = (ConObj *)VAL_TO_OBJ(xs);
+    if (!val_is_con(c->fields[1]) || VAL_TO_OBJ(c->fields[1])->tag != S_NIL) return false;
+    *out0 = c->fields[0];
+    return true;
+}
+
+static bool kc_env_lookup_cval(Val env, const char *name, int64_t fuel, Val *out) {
+    Val args[2] = { env, kc_parse_name_str(name) };
+    Result r = kc_run("env-lookup", args, 2, fuel);
+    uint32_t S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
+    if (r.is_abort || !val_is_con(r.v1) || VAL_TO_OBJ(r.v1)->tag != S_SOME) return false;
+    Val cv = ((ConObj *)VAL_TO_OBJ(r.v1))->fields[0];
+    if (!val_is_con(cv) || VAL_TO_OBJ(cv)->tag != S_CONSTANT || VAL_TO_OBJ(cv)->len < 8) return false;
+    *out = cv;
+    return true;
+}
+
+static bool kc_std_inductive_shape_ok(Val env, const char *name, int64_t np, int64_t ni,
+                                      const char *ctor_name, int64_t fuel) {
+    Val c = 0, ct = 0;
+    if (!kc_env_lookup_cval(env, name, fuel, &c)) return false;
+    if (!kc_env_lookup_cval(env, ctor_name, fuel, &ct)) return false;
+    ConObj *co = (ConObj *)VAL_TO_OBJ(c), *cto = (ConObj *)VAL_TO_OBJ(ct);
+    uint32_t S_INDK = intern("InductiveK"), S_CTORK = intern("CtorK");
+    if (!val_is_con(co->fields[1]) || VAL_TO_OBJ(co->fields[1])->tag != S_INDK || VAL_TO_OBJ(co->fields[1])->len < 4) return false;
+    if (!val_is_con(cto->fields[1]) || VAL_TO_OBJ(cto->fields[1])->tag != S_CTORK) return false;
+    ConObj *ik = (ConObj *)VAL_TO_OBJ(co->fields[1]);
+    if (ik->fields[0] != VAL_SMALL(np) || ik->fields[1] != VAL_SMALL(ni)) return false;
+    Val all0 = 0, ct0 = 0;
+    if (!kc_list_len1(ik->fields[2], &all0) || !kc_equal(all0, kc_parse_name_str(name))) return false;
+    if (!kc_list_len1(ik->fields[3], &ct0) || !kc_equal(ct0, kc_parse_name_str(ctor_name))) return false;
+
+    Val zero = mk_con(intern("Zero"), 0, NULL);
+    Val prop = kc_mk_sort(zero);
+    Val ind_ty = 0, ctor_ty = 0;
+    if (strcmp(name, "Eq") == 0) {
+        Val u1 = 0, u2 = 0;
+        if (!kc_list_len1(co->fields[2], &u1) || !kc_list_len1(cto->fields[2], &u2)) return false;
+        Val w = kc_mk_param(u1), w2 = kc_mk_param(u2);
+        Val w2l = kc_list(&w2, 1);
+        ind_ty = kc_mk_pi(kc_mk_sort(w), kc_mk_pi(kc_mk_bvar(0), kc_mk_pi(kc_mk_bvar(1), prop)));
+        ctor_ty = kc_mk_pi(kc_mk_sort(w2),
+                    kc_mk_pi(kc_mk_bvar(0),
+                      kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Eq", w2l), kc_mk_bvar(1)),
+                                          kc_mk_bvar(0)),
+                                kc_mk_bvar(0))));
+    } else if (strcmp(name, "Nonempty") == 0) {
+        Val u1 = 0, u2 = 0;
+        if (!kc_list_len1(co->fields[2], &u1) || !kc_list_len1(cto->fields[2], &u2)) return false;
+        Val w = kc_mk_param(u1), w2 = kc_mk_param(u2);
+        Val w2l = kc_list(&w2, 1);
+        ind_ty = kc_mk_pi(kc_mk_sort(w), prop);
+        ctor_ty = kc_mk_pi(kc_mk_sort(w2),
+                    kc_mk_pi(kc_mk_bvar(0),
+                      kc_mk_app(kc_mk_const("Nonempty", w2l), kc_mk_bvar(1))));
+    } else if (strcmp(name, "Iff") == 0) {
+        if (!val_is_con(co->fields[2]) || VAL_TO_OBJ(co->fields[2])->tag != S_NIL) return false;
+        if (!val_is_con(cto->fields[2]) || VAL_TO_OBJ(cto->fields[2])->tag != S_NIL) return false;
+        ind_ty = kc_mk_pi(prop, kc_mk_pi(prop, prop));
+        ctor_ty = kc_mk_pi(prop,
+                    kc_mk_pi(prop,
+                      kc_mk_pi(kc_mk_pi(kc_mk_bvar(1), kc_mk_bvar(1)),
+                        kc_mk_pi(kc_mk_pi(kc_mk_bvar(1), kc_mk_bvar(3)),
+                          kc_mk_app(kc_mk_app(kc_mk_const("Iff", g_val_nil), kc_mk_bvar(3)),
+                                    kc_mk_bvar(2))))));
+    } else {
+        return false;
+    }
+    return kc_equal(co->fields[3], ind_ty) && kc_equal(cto->fields[3], ctor_ty);
+}
+
+static bool kc_std_quot_kind_ok(Val env, const char *name, const char *qtag, int64_t fuel) {
+    Val c = 0;
+    if (!kc_env_lookup_cval(env, name, fuel, &c)) return false;
+    ConObj *co = (ConObj *)VAL_TO_OBJ(c);
+    if (!val_is_con(co->fields[1]) || VAL_TO_OBJ(co->fields[1])->tag != intern("QuotK") || VAL_TO_OBJ(co->fields[1])->len < 1)
+        return false;
+    Val qk = ((ConObj *)VAL_TO_OBJ(co->fields[1]))->fields[0];
+    return val_is_con(qk) && VAL_TO_OBJ(qk)->tag == intern(qtag);
+}
+
+/* Validate that an AxiomK constant matches one of the three canonical Lean 4
+ * standard axioms (propext, Classical.choice, Quot.sound) and its prerequisite
+ * inductive/quotient shapes in env. */
+static bool kc_std_axiom_valid(Val env, Val cval, int64_t fuel) {
+    ConObj *co = (ConObj *)VAL_TO_OBJ(cval);
+    Val name = co->fields[0], us = co->fields[2], ty = co->fields[3];
+    Val zero = mk_con(intern("Zero"), 0, NULL);
+    Val one = mk_con(intern("Succ"), 1, &zero);
+    Val prop = kc_mk_sort(zero);
+
+    if (kc_equal(name, kc_parse_name_str("propext"))) {
+        if (!val_is_con(us) || VAL_TO_OBJ(us)->tag != S_NIL) return false;
+        Val onel = kc_list(&one, 1);
+        Val expected = kc_mk_pi(prop,
+                         kc_mk_pi(prop,
+                           kc_mk_pi(kc_mk_app(kc_mk_app(kc_mk_const("Iff", g_val_nil), kc_mk_bvar(1)), kc_mk_bvar(0)),
+                             kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Eq", onel), prop), kc_mk_bvar(2)), kc_mk_bvar(1)))));
+        return kc_equal(ty, expected) &&
+               kc_std_inductive_shape_ok(env, "Eq", 2, 1, "Eq.refl", fuel) &&
+               kc_std_inductive_shape_ok(env, "Iff", 2, 0, "Iff.intro", fuel);
+    }
+    if (kc_equal(name, kc_parse_name_str("Classical.choice"))) {
+        Val u0 = 0;
+        if (!kc_list_len1(us, &u0)) return false;
+        Val u = kc_mk_param(u0);
+        Val ul = kc_list(&u, 1);
+        Val expected = kc_mk_pi(kc_mk_sort(u),
+                         kc_mk_pi(kc_mk_app(kc_mk_const("Nonempty", ul), kc_mk_bvar(0)),
+                           kc_mk_bvar(1)));
+        return kc_equal(ty, expected) &&
+               kc_std_inductive_shape_ok(env, "Nonempty", 1, 0, "Nonempty.intro", fuel);
+    }
+    if (kc_equal(name, kc_parse_name_str("Quot.sound"))) {
+        Val u0 = 0;
+        if (!kc_list_len1(us, &u0)) return false;
+        Val u = kc_mk_param(u0);
+        Val ul = kc_list(&u, 1);
+        Val q = kc_mk_app(kc_mk_app(kc_mk_const("Quot", ul), kc_mk_bvar(4)), kc_mk_bvar(3));
+        Val qmk_a = kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Quot.mk", ul), kc_mk_bvar(4)), kc_mk_bvar(3)), kc_mk_bvar(2));
+        Val qmk_b = kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Quot.mk", ul), kc_mk_bvar(4)), kc_mk_bvar(3)), kc_mk_bvar(1));
+        Val expected = kc_mk_pi(kc_mk_sort(u),
+                         kc_mk_pi(kc_mk_pi(kc_mk_bvar(0), kc_mk_pi(kc_mk_bvar(1), prop)),
+                           kc_mk_pi(kc_mk_bvar(1),
+                             kc_mk_pi(kc_mk_bvar(2),
+                               kc_mk_pi(kc_mk_app(kc_mk_app(kc_mk_bvar(2), kc_mk_bvar(1)), kc_mk_bvar(0)),
+                                 kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Eq", ul), q), qmk_a), qmk_b))))));
+        return kc_equal(ty, expected) &&
+               kc_std_inductive_shape_ok(env, "Eq", 2, 1, "Eq.refl", fuel) &&
+               kc_std_quot_kind_ok(env, "Quot", "QType", fuel) &&
+               kc_std_quot_kind_ok(env, "Quot.mk", "QCtor", fuel);
+    }
+    return false;
+}
+
+static bool axiom_is_allowed(Val a, bool restrict_axioms, char **allowed_keys, size_t n_allowed,
+                             const FailSet *bad_std_axioms, uint32_t S_EXT) {
+    if (!restrict_axioms) return true;
+    if (val_is_con(a) && VAL_TO_OBJ(a)->tag == S_EXT) return false;
+    char *key = kc_name_key(a);
+    bool ok = false;
+    if (!bad_std_axioms || failset_get(bad_std_axioms, key) == 0) {
+        for (size_t i = 0; i < n_allowed; i++) {
+            if (strcmp(key, allowed_keys[i]) == 0) { ok = true; break; }
+        }
+    }
+    free(key);
+    return ok;
+}
+
+static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv,
+                            bool restrict_axioms, bool standard_axioms, char **allowed_axioms, size_t n_allowed,
+                            int jobs, const char *show_name, bool hashes, bool strict_names,
+                            const char *advice_path) {
     double t_start = now_sec();
     FILE *f = fopen(path, "rb");
     if (!f) fail("cannot open %s", path);
@@ -2942,8 +4052,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
     uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
     uint32_t S_DECL = intern("Declaration"), S_THMK = intern("ThmK"), S_DEFK = intern("DefK"), S_OPAQUEK = intern("OpaqueK");
+    uint32_t S_AXIOMK = intern("AxiomK");
     uint32_t S_APP_EX = intern("App"), S_LAM_EX = intern("Lam"), S_PI_EX = intern("Pi"), S_LET_EX = intern("Let"), S_PROJ_EX = intern("Proj");
-    uint32_t S_CONST_EX = intern("Const");
+    uint32_t S_CONST_EX = intern("Const"), S_EXT = intern("Ext");
     if (jobs < 1) {
         long nc = sysconf(_SC_NPROCESSORS_ONLN);
         jobs = (nc > 1) ? (int)nc : 1;
@@ -3058,15 +4169,35 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     }
     Val env = re.v1;
     if (read_done) {
-        Val roots[2] = { env, items };
-        gc_collect(roots, 2);
-        env = roots[0]; items = roots[1];
+        gc_collect_promote(&env, &items, 1);
     }
 
     double t_check_start = now_sec();
     uint64_t n_acc = 0, n_rej = 0, n_unk = 0, n_total = 0;
     char **seen_axioms = NULL; size_t n_axioms = 0, cap_axioms = 0;
     FailSet failed = { NULL, 0, 0 };
+    FailSet bad_std_axioms = { NULL, 0, 0 };
+    uint32_t *adv_weights = NULL;
+    uint32_t adv_n = 0;
+    if (advice_path) {
+        FILE *af = fopen(advice_path, "rb");
+        if (af) {
+            uint32_t hdr[2] = {0, 0};
+            if (fread(hdr, sizeof(uint32_t), 2, af) == 2 && hdr[0] == 0x4C344C41U && hdr[1] <= 10000000U) {
+                adv_weights = (uint32_t *)xmalloc((size_t)(hdr[1] ? hdr[1] : 1) * sizeof(uint32_t));
+                if (fread(adv_weights, sizeof(uint32_t), hdr[1], af) == hdr[1]) {
+                    adv_n = hdr[1];
+                } else {
+                    free(adv_weights); adv_weights = NULL;
+                }
+            }
+            fclose(af);
+        }
+    }
+    char **allowed_keys = n_allowed ? (char **)xmalloc(n_allowed * sizeof(char *)) : NULL;
+    for (size_t i = 0; i < n_allowed; i++) {
+        allowed_keys[i] = kc_name_key(kc_parse_name_str(allowed_axioms[i]));
+    }
     Val vname = g_val_nil, inames = g_val_nil, items_cur = g_val_nil, cur_cval = g_val_nil;
     ParJob *active = (ParJob *)xcalloc(MAX_ACTIVE, sizeof(ParJob));
     ParJob stage;
@@ -3269,9 +4400,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                     }
                     if (rb) continue;
                     double t4 = now_sec();
-                    Val r4[4] = { env, items, st, unread_chunks };
-                    gc_collect(r4, 4);
-                    env = r4[0]; items = r4[1]; st = r4[2]; unread_chunks = r4[3];
+                    Val r3[3] = { items, st, unread_chunks };
+                    gc_collect_promote(&env, r3, 3);
+                    items = r3[0]; st = r3[1]; unread_chunks = r3[2];
                     n_chunks = 0; cur_chunk = 0;
                     t_rgc += now_sec() - t4;
                 }
@@ -3355,7 +4486,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                      VAL_TO_OBJ(dkind)->tag == S_OPAQUEK) &&
                     !failset_any_in_list(&failed, inames) &&
                     decl_failed_dep(&failed, decl, S_CONST_EX) == 0) {
-                    bool heavy = expr_is_heavy(dc->fields[4], 4096, S_APP_EX, S_LAM_EX, S_PI_EX, S_LET_EX, S_PROJ_EX, S_SOME);
+                    bool heavy = (cur_idx < (uint64_t)adv_n)
+                        ? (adv_weights[cur_idx] >= 4096U)
+                        : expr_is_heavy(dc->fields[4], 4096, S_APP_EX, S_LAM_EX, S_PI_EX, S_LET_EX, S_PROJ_EX, S_SOME);
                     if (heavy && stage.count > 0) {
                         bool rb = false;
                         FLUSH_STAGE(rb);
@@ -3386,7 +4519,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                                 axiom_set_add(&decl_ax, &n_dax, &cap_dax, akey);
                                 free(akey);
                             }
-                            if (no_axioms) policy_fail = true;
+                            if (!axiom_is_allowed(ac->fields[0], restrict_axioms, allowed_keys, n_allowed, &bad_std_axioms, S_EXT)) policy_fail = true;
                             ax = ac->fields[1];
                         }
                         char *tsv_line = emit_tsv
@@ -3425,9 +4558,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                                 if (rb) break;
                             }
                             if (rb) continue;
-                            Val r4[4] = { env, items, st, unread_chunks };
-                            gc_collect(r4, 4);
-                            env = r4[0]; items = r4[1]; st = r4[2]; unread_chunks = r4[3];
+                            Val r3[3] = { items, st, unread_chunks };
+                            gc_collect_promote(&env, r3, 3);
+                            items = r3[0]; st = r3[1]; unread_chunks = r3[2];
                             if (n_chunks > 0) { n_chunks = 1; cur_chunk = 0; chunks[0] = items; }
                         }
                         if (progress && (n_total % 5000 == 0)) {
@@ -3516,6 +4649,15 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                             n_unk++; st_str = "UNKNOWN"; cat_str = "INTERNAL";
                         } else {
                             bool policy_fail = false;
+                            if (standard_axioms && val_is_con(((ConObj *)VAL_TO_OBJ(cval))->fields[1]) &&
+                                VAL_TO_OBJ(((ConObj *)VAL_TO_OBJ(cval))->fields[1])->tag == S_AXIOMK) {
+                                if (!kc_std_axiom_valid(env, cval, fuel)) {
+                                    char *bkey = kc_name_key(((ConObj *)VAL_TO_OBJ(cval))->fields[0]);
+                                    failset_put(&bad_std_axioms, bkey, 1);
+                                    free(bkey);
+                                    policy_fail = true;
+                                }
+                            }
                             Val ax = ((ConObj *)VAL_TO_OBJ(cval))->fields[7];
                             while (val_is_con(ax) && VAL_TO_OBJ(ax)->tag == S_CONS) {
                                 ConObj *ac = (ConObj *)VAL_TO_OBJ(ax);
@@ -3527,7 +4669,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                                     axiom_set_add(&decl_ax, &n_dax, &cap_dax, akey);
                                     free(akey);
                                 }
-                                if (no_axioms) policy_fail = true;
+                                if (!axiom_is_allowed(ac->fields[0], restrict_axioms, allowed_keys, n_allowed, &bad_std_axioms, S_EXT)) policy_fail = true;
                                 ax = ac->fields[1];
                             }
                             if (policy_fail) {
@@ -3561,9 +4703,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             if (emit_tsv) tsv_emit(&tsv_buf, xstrdup("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n"), read_done);
         }
         if (N_ACTIVE() == 0 && g_vbytes > g_gc_threshold) {
-            Val r4[4] = { env, items, st, unread_chunks };
-            gc_collect(r4, 4);
-            env = r4[0]; items = r4[1]; st = r4[2]; unread_chunks = r4[3];
+            Val r3[3] = { items, st, unread_chunks };
+            gc_collect_promote(&env, r3, 3);
+            items = r3[0]; st = r3[1]; unread_chunks = r3[2];
             if (n_chunks > 0) { n_chunks = 1; cur_chunk = 0; chunks[0] = items; }
         }
         if (progress && (n_total % 5000 == 0)) {
@@ -3603,6 +4745,10 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     free(cbuf);
     if (f) fclose(f);
     failset_free(&failed);
+    failset_free(&bad_std_axioms);
+    free(adv_weights);
+    for (size_t i = 0; i < n_allowed; i++) free(allowed_keys[i]);
+    free(allowed_keys);
 
     if (read_failed) {
         tsv_discard(&tsv_buf);
@@ -3644,22 +4790,32 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     const char *verdict = (n_total == 0) ? "UNKNOWN" : ((n_rej > 0) ? "REJECTED" : ((n_unk > 0) ? "UNKNOWN" : "ACCEPTED"));
     printf("RESULT %s (%" PRIu64 " accepted, %" PRIu64 " rejected, %" PRIu64 " unknown) in %.2fs (read %.2fs, check %.2fs)\n",
            verdict, n_acc, n_rej, n_unk, t_all, t_read, t_check);
-    return (n_total == 0) ? 2 : ((n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0));
+    int rc = (n_total == 0) ? 2 : ((n_rej > 0) ? 1 : ((n_unk > 0) ? 2 : 0));
+    if (show_name && rc == 0) {
+        rc = kc_show_declaration(env, show_name, fuel, hashes, strict_names);
+    }
+    arena_free(g_lasting); g_lasting = NULL; g_lasting_bytes = 0;
+    return rc;
 }
 
 /* =====================================================================
  * (h) Command line
  *   kc-interp PROGRAM.kc... --call FN [--args TEXT | --args-file PATH]
  *             [--json-file PATH] [--fuel N] [--time]
- *   kc-interp KERNEL_FILES... --check-export FILE.ndjson [--fuel N] [--progress] [--no-axioms]
+ *   kc-interp KERNEL_FILES... --check-export FILE.ndjson [--fuel N] [--progress]
+ *             [--no-axioms | --allow-axioms A,B | --allow-standard-axioms]
+ *             [--show NAME [--hashes] [--strict-names]] [--jobs N]
  * ===================================================================== */
 int main(int argc, char **argv) {
     char **files = (char **)xmalloc((size_t)(argc + 1) * sizeof(char *));
     int nfiles = 0;
     const char *call_fn = NULL, *args_text = "", *args_file = NULL, *json_file = NULL, *check_export = NULL;
+    const char *show_name = NULL, *advice_path = NULL;
+    char **allowed_axioms = NULL; size_t n_allowed = 0, cap_allowed = 0;
     int64_t fuel = DEFAULT_FUEL;
     int jobs = 1;
-    bool show_time = false, progress = false, emit_tsv = false, no_axioms = false;
+    bool show_time = false, progress = false, emit_tsv = false, restrict_axioms = false, standard_axioms = false;
+    bool hashes = false, strict_names = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--call") == 0 && i + 1 < argc) call_fn = argv[++i];
@@ -3668,15 +4824,41 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--json-file") == 0 && i + 1 < argc) json_file = argv[++i];
         else if (strcmp(argv[i], "--check-export") == 0 && i + 1 < argc) check_export = argv[++i];
         else if (strcmp(argv[i], "--certify-export") == 0 && i + 1 < argc) { check_export = argv[++i]; emit_tsv = true; }
+        else if (strcmp(argv[i], "--show") == 0 && i + 1 < argc) show_name = argv[++i];
+        else if (strcmp(argv[i], "--advice") == 0 && i + 1 < argc) advice_path = argv[++i];
+        else if (strcmp(argv[i], "--hashes") == 0) hashes = true;
+        else if (strcmp(argv[i], "--strict-names") == 0) strict_names = true;
         else if (strcmp(argv[i], "--fuel") == 0 && i + 1 < argc) fuel = strtoll(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--jobs") == 0 && i + 1 < argc) jobs = atoi(argv[++i]);
         else if (strcmp(argv[i], "--time") == 0) show_time = true;
         else if (strcmp(argv[i], "--progress") == 0) progress = true;
-        else if (strcmp(argv[i], "--no-axioms") == 0) no_axioms = true;
+        else if (strcmp(argv[i], "--no-axioms") == 0) { restrict_axioms = true; }
+        else if (strcmp(argv[i], "--allow-standard-axioms") == 0) {
+            restrict_axioms = true;
+            standard_axioms = true;
+            axiom_set_add(&allowed_axioms, &n_allowed, &cap_allowed, "propext");
+            axiom_set_add(&allowed_axioms, &n_allowed, &cap_allowed, "Quot.sound");
+            axiom_set_add(&allowed_axioms, &n_allowed, &cap_allowed, "Classical.choice");
+        } else if (strcmp(argv[i], "--allow-axioms") == 0 && i + 1 < argc) {
+            restrict_axioms = true;
+            const char *p = argv[++i];
+            while (*p) {
+                const char *comma = strchr(p, ',');
+                size_t slen = comma ? (size_t)(comma - p) : strlen(p);
+                if (slen > 0) {
+                    char *tok = (char *)xmalloc(slen + 1);
+                    memcpy(tok, p, slen); tok[slen] = '\0';
+                    axiom_set_add(&allowed_axioms, &n_allowed, &cap_allowed, tok);
+                    free(tok);
+                }
+                if (!comma) break;
+                p = comma + 1;
+            }
+        }
         else files[nfiles++] = argv[i];
     }
     if (!call_fn && !check_export) {
-        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson [--no-axioms] [--jobs N] | --certify-export FILE.ndjson [--jobs N])\n");
+        fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson [--no-axioms | --allow-axioms A,B | --allow-standard-axioms] [--show NAME [--hashes] [--strict-names]] [--jobs N] | --certify-export FILE.ndjson [--jobs N])\n");
         return 1;
     }
 
@@ -3702,7 +4884,9 @@ int main(int argc, char **argv) {
 #endif
 
     if (check_export) {
-        return run_check_export(check_export, fuel, progress, emit_tsv, no_axioms, jobs);
+        return run_check_export(check_export, fuel, progress, emit_tsv,
+                                restrict_axioms, standard_axioms, allowed_axioms, n_allowed,
+                                jobs, show_name, hashes, strict_names, advice_path);
     }
 
     Val *args = NULL;

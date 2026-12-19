@@ -58,6 +58,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "kc-driver")
                (:file "kc-bridge")
                (:file "verdict")
+               (:file "show")
                (:file "cli"))
   :in-order-to ((test-op (test-op "lean4lisp/test"))))
 
@@ -106,6 +107,7 @@ which can turn into silent false acceptance.  See SOUNDNESS.md, R-CL-1."
                (:file "test-typing")
                (:file "test-decl")
                (:file "test-verdict")
+               (:file "test-show")
                (:file "test-json")
                (:file "test-export")
                (:file "test-inductive")
