@@ -985,6 +985,325 @@ def LevelInstModel (l sub r : Val) : Prop :=
     r = O_LVL_2.encodeLevel (ml.subst σ) ∧
     ∀ V : Val → Nat, (ml.subst σ).eval V = ml.eval (fun n => (σ n).eval V)
 
+/-- Declarative allowed-assumptions specification (O-LIT-1, A-EXT):
+    in `NatAssume xs` mode, every existing assumption in `axs` is preserved in `r`
+    and every assumption in `r` comes from `xs` or `axs`; in any other mode, `r = axs`. -/
+def AxiomsOfModel (E axs r : Val) : Prop :=
+  ∀ (t m : Val), E = Val.con "Env" [t, m] →
+    (∃ xs, m = Val.con "NatAssume" [xs] ∧
+      (∀ y, O_IND.MemKC y axs → O_IND.MemKC y r) ∧
+      (∀ y, O_IND.MemKC y r → O_IND.MemKC y xs ∨ O_IND.MemKC y axs)) ∨
+    ((∀ xs, m ≠ Val.con "NatAssume" [xs]) ∧ r = axs)
+
+/-- Declarative well-formedness of inductive block names (all type & ctor names are `IsNameModel`). -/
+def BlockNamesOkModel (tsL : List Val) : Prop :=
+  ∀ t ∈ tsL, ∀ tn tty cs, t = Val.con "IndType" [tn, tty, cs] →
+    IsNameModel tn ∧ ∀ csL, cs = O_IND.encodeList csL → ∀ c ∈ csL, ∀ cn cty, c = Val.con "IndCtor" [cn, cty] → IsNameModel cn
+
+/-- Declarative nested-inductive translation specification (O-NEST-1):
+    `none` marks a non-nested block; `some tr` guarantees `tr` is a `Translation`
+    with non-empty auxiliary types `auxes` whose translated types preserve `BlockNamesOkModel`. -/
+def NestedTranslateModel (_E _us _np types : Val) (opt : Option Val) : Prop :=
+  match opt with
+  | none => True
+  | some tr =>
+      ∀ tsL : List Val, types = O_IND.encodeList tsL →
+        ∃ sp origs auxes ttypes bodies : Val,
+          tr = Val.con "Translation" [sp, origs, auxes, ttypes, bodies] ∧
+          auxes ≠ Val.con "Nil" [] ∧
+          (∀ tsL' : List Val, ttypes = O_IND.encodeList tsL' →
+            BlockNamesOkModel tsL → BlockNamesOkModel tsL')
+
+private theorem memKC_nil {y : Val} (h : O_IND.MemKC y (Val.con "Nil" [])) : False := by
+  generalize heq : Val.con "Nil" [] = v at h
+  cases h <;> (injection heq with htag; exact absurd htag (by decide))
+
+private def kcListLen : Val → Nat
+  | Val.con "Cons" [_, tl] => kcListLen tl + 1
+  | _ => 0
+
+private theorem eval_name_insert_mem {n xs r : Val}
+    (h : Eval prog [("n", n), ("xs", xs)] fn_name_insert.body (Result.val r)) :
+    (∀ y, O_IND.MemKC y xs → O_IND.MemKC y r) ∧
+    (∀ y, O_IND.MemKC y r → y = n ∨ O_IND.MemKC y xs) := by
+  have aux : ∀ k {xs0 r0 : Val}, kcListLen xs0 = k →
+      Eval prog [("n", n), ("xs", xs0)] fn_name_insert.body (Result.val r0) →
+      (∀ y, O_IND.MemKC y xs0 → O_IND.MemKC y r0) ∧
+      (∀ y, O_IND.MemKC y r0 → y = n ∨ O_IND.MemKC y xs0) := by
+    intro k; induction k with
+    | zero =>
+      intro xs0 r0 hlen0 hk
+      unfold fn_name_insert at hk; dsimp only at hk
+      cases hk with
+      | matchE _ _ _ vx _ hvx hmx =>
+        cases hvx with
+        | var _ _ _ hl =>
+          simp only [lookupEnv, beq_iff_eq] at hl; injection hl with hl'; subst hl'
+          cases hmx with
+          | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
+            cases vargs with
+            | cons _ _ => cases hlen
+            | nil =>
+              subst heq
+              cases hb with
+              | con _ _ _ vns hvns =>
+                cases hvns with
+                | cons _ _ _ vn _ hvn hr1 =>
+                  cases hvn with
+                  | var _ _ _ hln =>
+                    simp [lookupEnv] at hln; subst hln
+                    cases hr1 with
+                    | cons _ _ _ vnil _ hvnil hr2 =>
+                      cases hr2
+                      cases hvnil with
+                      | con _ _ _ v0 hv0 =>
+                        cases hv0
+                        refine ⟨fun y hy => False.elim (memKC_nil hy), fun y hy => ?_⟩
+                        cases hy with
+                        | head => exact Or.inl rfl
+                        | tail _ _ hnil' => exact False.elim (memKC_nil hnil')
+          | conMiss _ _ _ _ _ _ _ _ hmx2 =>
+            cases hmx2 with
+            | conHit _ _ _ _ _ _ vargs _ heq hlen _ =>
+              cases vargs with
+              | nil => cases hlen
+              | cons x rest1 =>
+                cases rest1 with
+                | nil => cases hlen
+                | cons rest rest2 =>
+                  cases rest2 with
+                  | cons _ _ => cases hlen
+                  | nil => subst heq; simp [kcListLen] at hlen0
+            | conMiss _ _ _ _ _ _ _ _ hmx3 =>
+              cases hmx3
+    | succ k ih =>
+      intro xs0 r0 hlen0 hk
+      unfold fn_name_insert at hk; dsimp only at hk
+      cases hk with
+      | matchE _ _ _ vx _ hvx hmx =>
+        cases hvx with
+        | var _ _ _ hl =>
+          simp only [lookupEnv, beq_iff_eq] at hl; injection hl with hl'; subst hl'
+          cases hmx with
+          | conHit _ _ _ _ _ _ vargs _ heq hlen _ =>
+            cases vargs with
+            | cons _ _ => cases hlen
+            | nil => subst heq; simp [kcListLen] at hlen0
+          | conMiss _ _ _ _ _ _ _ _ hmx2 =>
+            cases hmx2 with
+            | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
+              cases vargs with
+              | nil => cases hlen
+              | cons x rest1 =>
+                cases rest1 with
+                | nil => cases hlen
+                | cons rest rest2 =>
+                  cases rest2 with
+                  | cons _ _ => cases hlen
+                  | nil =>
+                    subst heq
+                    simp only [kcListLen, Nat.add_right_cancel_iff] at hlen0
+                    cases hb with
+                    | matchE _ _ _ vc _ _ hmc =>
+                      cases hmc with
+                      | conHit _ _ _ _ _ _ _ _ _ _ hlt =>
+                        cases hlt with
+                        | con _ _ _ vcs hvcs =>
+                          cases hvcs with
+                          | cons _ _ _ vn' _ hvn' hr1 =>
+                            cases hvn' with
+                            | var _ _ _ hln' =>
+                              simp [lookupEnv] at hln'; subst hln'
+                              cases hr1 with
+                              | cons _ _ _ vxs' _ hvxs' hr2 =>
+                                cases hr2
+                                cases hvxs' with
+                                | var _ _ _ hlxs' =>
+                                  simp [lookupEnv] at hlxs'; subst hlxs'
+                                  refine ⟨fun y hy => O_IND.MemKC.tail _ _ hy, fun y hy => ?_⟩
+                                  cases hy with
+                                  | head => exact Or.inl rfl
+                                  | tail _ _ hy' => exact Or.inr hy'
+                      | conMiss _ _ _ _ _ _ _ _ hmc2 =>
+                        cases hmc2 with
+                        | conHit _ _ _ _ _ _ _ _ _ _ heqb =>
+                          cases heqb with
+                          | var _ _ _ hlxs =>
+                            simp [lookupEnv] at hlxs; subst hlxs
+                            exact ⟨fun y hy => hy, fun y hy => Or.inr hy⟩
+                        | conMiss _ _ _ _ _ _ _ _ hmc3 =>
+                          cases hmc3 with
+                          | conHit _ _ _ _ _ _ _ _ _ _ hgt =>
+                            cases hgt with
+                            | con _ _ _ vcs hvcs =>
+                              cases hvcs with
+                              | cons _ _ _ vx' _ hvx' hr1 =>
+                                cases hvx' with
+                                | var _ _ _ hlx' =>
+                                  simp [lookupEnv] at hlx'; subst hlx'
+                                  cases hr1 with
+                                  | cons _ _ _ vr' _ hvr' hr2 =>
+                                    cases hr2
+                                    cases hvr' with
+                                    | global _ _ _ rvs rd _ hrvs hrlook _ hrb =>
+                                      have hnl : lookupProg prog "name-insert" = some fn_name_insert := rfl
+                                      rw [hnl] at hrlook; injection hrlook with hrd; subst hrd
+                                      cases hrvs with
+                                      | cons _ _ _ vn2 _ hvn2 hrr1 =>
+                                        cases hvn2 with
+                                        | var _ _ _ hln2 =>
+                                          simp [lookupEnv] at hln2; subst hln2
+                                          cases hrr1 with
+                                          | cons _ _ _ vrest2 _ hvrest2 hrr2 =>
+                                            cases hrr2
+                                            cases hvrest2 with
+                                            | var _ _ _ hlr2 =>
+                                              simp [lookupEnv] at hlr2; subst hlr2
+                                              rcases ih hlen0 hrb with ⟨ih_keep, ih_from⟩
+                                              refine ⟨fun y hy => ?_, fun y hy => ?_⟩
+                                              · cases hy with
+                                                | head => exact O_IND.MemKC.head _
+                                                | tail _ _ hy' => exact O_IND.MemKC.tail _ _ (ih_keep y hy')
+                                              · cases hy with
+                                                | head => exact Or.inr (O_IND.MemKC.head _)
+                                                | tail _ _ hy' =>
+                                                  rcases ih_from y hy' with rfl | hy''
+                                                  · exact Or.inl rfl
+                                                  · exact Or.inr (O_IND.MemKC.tail _ _ hy'')
+                          | conMiss _ _ _ _ _ _ _ _ hmc4 =>
+                            cases hmc4
+            | conMiss _ _ _ _ _ _ _ _ hmx3 =>
+              cases hmx3
+  exact aux (kcListLen xs) rfl h
+
+private theorem eval_insert_all_mem {xs acc r : Val}
+    (h : Eval prog [("xs", xs), ("acc", acc)] fn_insert_all.body (Result.val r)) :
+    (∀ y, O_IND.MemKC y acc → O_IND.MemKC y r) ∧
+    (∀ y, O_IND.MemKC y r → O_IND.MemKC y xs ∨ O_IND.MemKC y acc) := by
+  have aux : ∀ k {xs0 acc0 r0 : Val}, kcListLen xs0 = k →
+      Eval prog [("xs", xs0), ("acc", acc0)] fn_insert_all.body (Result.val r0) →
+      (∀ y, O_IND.MemKC y acc0 → O_IND.MemKC y r0) ∧
+      (∀ y, O_IND.MemKC y r0 → O_IND.MemKC y xs0 ∨ O_IND.MemKC y acc0) := by
+    intro k; induction k with
+    | zero =>
+      intro xs0 acc0 r0 hlen0 hk
+      unfold fn_insert_all at hk; dsimp only at hk
+      cases hk with
+      | matchE _ _ _ vx _ hvx hmx =>
+        cases hvx with
+        | var _ _ _ hl =>
+          simp only [lookupEnv, beq_iff_eq] at hl; injection hl with hl'; subst hl'
+          cases hmx with
+          | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
+            cases vargs with
+            | cons _ _ => cases hlen
+            | nil =>
+              subst heq
+              cases hb with
+              | var _ _ _ hla =>
+                simp [lookupEnv] at hla; subst hla
+                exact ⟨fun y hy => hy, fun y hy => Or.inr hy⟩
+          | conMiss _ _ _ _ _ _ _ _ hmx2 =>
+            cases hmx2 with
+            | conHit _ _ _ _ _ _ vargs _ heq hlen _ =>
+              cases vargs with
+              | nil => cases hlen
+              | cons x rest1 =>
+                cases rest1 with
+                | nil => cases hlen
+                | cons rest rest2 =>
+                  cases rest2 with
+                  | cons _ _ => cases hlen
+                  | nil => subst heq; simp [kcListLen] at hlen0
+            | conMiss _ _ _ _ _ _ _ _ hmx3 =>
+              cases hmx3
+    | succ k ih =>
+      intro xs0 acc0 r0 hlen0 hk
+      unfold fn_insert_all at hk; dsimp only at hk
+      cases hk with
+      | matchE _ _ _ vx _ hvx hmx =>
+        cases hvx with
+        | var _ _ _ hl =>
+          simp only [lookupEnv, beq_iff_eq] at hl; injection hl with hl'; subst hl'
+          cases hmx with
+          | conHit _ _ _ _ _ _ vargs _ heq hlen _ =>
+            cases vargs with
+            | cons _ _ => cases hlen
+            | nil => subst heq; simp [kcListLen] at hlen0
+          | conMiss _ _ _ _ _ _ _ _ hmx2 =>
+            cases hmx2 with
+            | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
+              cases vargs with
+              | nil => cases hlen
+              | cons x rest1 =>
+                cases rest1 with
+                | nil => cases hlen
+                | cons rest rest2 =>
+                  cases rest2 with
+                  | cons _ _ => cases hlen
+                  | nil =>
+                    subst heq
+                    simp only [kcListLen, Nat.add_right_cancel_iff] at hlen0
+                    cases hb with
+                    | global _ _ _ ivs id_ _ hivs hilook _ hib =>
+                      have hl : lookupProg prog "insert-all" = some fn_insert_all := rfl
+                      rw [hl] at hilook; injection hilook with hid; subst hid
+                      cases hivs with
+                      | cons _ _ _ vrest _ hvrest hr1 =>
+                        cases hvrest with
+                        | var _ _ _ hlr =>
+                          simp [lookupEnv] at hlr; subst hlr
+                          cases hr1 with
+                          | cons _ _ _ vacc1 _ hvacc1 hr2 =>
+                            cases hr2
+                            cases hvacc1 with
+                            | global _ _ _ nvs nd _ hnvs hnlook _ hnb =>
+                              have hnl : lookupProg prog "name-insert" = some fn_name_insert := rfl
+                              rw [hnl] at hnlook; injection hnlook with hnd; subst hnd
+                              cases hnvs with
+                              | cons _ _ _ vx' _ hvx' hnr1 =>
+                                cases hvx' with
+                                | var _ _ _ hlx' =>
+                                  simp [lookupEnv] at hlx'; subst hlx'
+                                  cases hnr1 with
+                                  | cons _ _ _ vacc' _ hvacc' hnr2 =>
+                                    cases hnr2
+                                    cases hvacc' with
+                                    | var _ _ _ hla' =>
+                                      simp [lookupEnv] at hla'; subst hla'
+                                      rcases eval_name_insert_mem hnb with ⟨hni_keep, hni_from⟩
+                                      rcases ih hlen0 hib with ⟨ih_keep, ih_from⟩
+                                      refine ⟨fun y hy => ih_keep y (hni_keep y hy), fun y hy => ?_⟩
+                                      rcases ih_from y hy with hrest | hacc1
+                                      · exact Or.inl (O_IND.MemKC.tail _ _ hrest)
+                                      · rcases hni_from y hacc1 with rfl | hacc0
+                                        · exact Or.inl (O_IND.MemKC.head _)
+                                        · exact Or.inr hacc0
+            | conMiss _ _ _ _ _ _ _ _ hmx3 =>
+              cases hmx3
+  exact aux (kcListLen xs) rfl h
+
+private theorem allowedAssumptionsSound_model {E axs r : Val}
+    (h : Eval prog [("env", E), ("acc", axs)] fn_allowed_assumptions.body (Result.val r)) :
+    AxiomsOfModel E axs r := by
+  intro t m hE; subst hE
+  have hmode : Eval prog [("env", Val.con "Env" [t, m])] fn_env_mode.body (Result.val m) := by
+    unfold fn_env_mode; dsimp only
+    apply Eval.matchE (v := Val.con "Env" [t, m]); · exact Eval.var _ _ _ rfl
+    apply MatchClause.conHit (vargs := [t, m])
+    · rfl
+    · rfl
+    · exact Eval.var _ _ _ rfl
+  rcases (O_LIT_1_2.O_LIT_1_expr_dependencies_sound litProg_KCModel).2 (Val.con "Env" [t, m]) axs r h with
+    ⟨xs, hm_eval, hins⟩ | ⟨hnot, rfl⟩
+  · have hm_eq := eval_det hmode hm_eval
+    injection hm_eq with hm_val
+    rcases eval_insert_all_mem hins with ⟨hkeep, hfrom⟩
+    exact Or.inl ⟨xs, hm_val, hkeep, hfrom⟩
+  · refine Or.inr ⟨?_, rfl⟩
+    intro xs hmeq; subst hmeq
+    exact hnot xs hmode
+
 private theorem envInsertSound_model {E n c E' : Val}
     (hok : EnvOkModel E) (hn : IsNameModel n)
     (h : Eval prog [("env", E), ("name", n), ("c", c)] fn_env_insert.body (Result.val E')) :
@@ -1580,12 +1899,16 @@ def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.I
   EnvInsert := EnvInsertModel
   UparamsOk := O_DECL_1.UParamsOk
   Closed := fun e => ∀ me : O_SUB_1_2.MExpr, e = O_SUB_1_2.encodeExpr me → O_DECL_1.ExprClosed me
-  AxiomsOf := fun E axs r => Eval prog (List.zip fn_allowed_assumptions.params [E, axs]) fn_allowed_assumptions.body (Result.val r)
-  NestedTranslate := fun E us np types opt =>
+  AxiomsOf := AxiomsOfModel
+  NestedTranslate := fun _ _ _ types opt =>
     match opt with
     | none => True
-    | some tr => Eval prog [("env", E), ("us", us), ("p", np), ("types", types)]
-        fn_nested_translate.body (Result.val (Val.con "Some" [tr]))
+    | some tr =>
+        ∀ tsL sp origs auxes ttypes bodies tsL',
+          types = O_IND.encodeList tsL →
+          tr = Val.con "Translation" [sp, origs, auxes, ttypes, bodies] →
+          ttypes = O_IND.encodeList tsL' →
+          BlockNamesOkModel tsL → BlockNamesOkModel tsL'
   NestedFresh := fun _ _ _ _ => True
   FinishNested := fun _ _ _ _ _ _ _ _ _ => True
   levelEquivSound := fun h al bl ha hb => by subst ha; subst hb; exact level_equiv_sound_model al bl h
@@ -1595,7 +1918,7 @@ def indSemStageWF (TT : O_CORE.TypeTheory prog) (WFVal : Val → Prop) : O_IND.I
   envLookupSome := envLookup_of_some
   envInsertSound := envInsertSound_model
   recNameIsName := fun ⟨nm, h⟩ => ⟨.str nm [114, 101, 99], by subst h; rfl⟩
-  nestedTranslateNames := fun hts h htt => eval_nested_translate_names_ok_model hts h htt
+  nestedTranslateNames := fun hts hnt htt => hnt _ _ _ _ _ _ _ rfl rfl htt hts
 
 private theorem eval_seq_eq {a b r : Val}
     (h : Eval prog [("a", a), ("b", b)] fn_seq.body (Result.val r)) : r = b := by
@@ -1762,13 +2085,15 @@ theorem indProg_stage_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     intro E axs r d hl _ h
     have h0 : lookupProg prog "allowed-assumptions" = some fn_allowed_assumptions := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact h
+    exact allowedAssumptionsSound_model h
   nestedTranslateNone := fun _ _ _ => trivial
   nestedTranslateSome := by
     intro E us np types tr d hl _ h
     have h0 : lookupProg prog "nested-translate" = some fn_nested_translate := rfl
     rw [h0] at hl; injection hl with hd; subst hd
-    exact h
+    intro tsL sp origs auxes ttypes bodies tsL' htsL htr htt hnames
+    subst htsL; subst htr
+    exact eval_nested_translate_names_ok_model hnames h htt
   checkNestedFreshSound := fun _ _ _ => trivial
   finishNestedSound := fun _ _ _ => trivial
 
@@ -1845,15 +2170,8 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
   EnvInsert := EnvInsertModel
   UparamsOk := O_DECL_1.UParamsOk
   Closed := fun e => ∀ me : O_SUB_1_2.MExpr, e = O_SUB_1_2.encodeExpr me → O_DECL_1.ExprClosed me
-  AxiomsOf := fun E axs r => Eval prog (List.zip fn_allowed_assumptions.params [E, axs]) fn_allowed_assumptions.body (Result.val r)
-  NestedTranslate := fun E us np types opt =>
-    match opt with
-    | none =>
-        Eval prog [("env", E), ("us", us), ("p", np), ("types", types)]
-          fn_nested_translate.body (Result.val (Val.con "None" []))
-    | some tr =>
-        Eval prog [("env", E), ("us", us), ("p", np), ("types", types)]
-          fn_nested_translate.body (Result.val (Val.con "Some" [tr]))
+  AxiomsOf := AxiomsOfModel
+  NestedTranslate := NestedTranslateModel
   NestedFresh := NestedFreshModel
   FinishNested := fun E tr blk gens isRec isRefl k claims res =>
     ∀ sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5,
@@ -1877,7 +2195,14 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
   envLookupSome := envLookup_of_some
   envInsertSound := envInsertSound_model
   recNameIsName := fun ⟨nm, h⟩ => ⟨.str nm [114, 101, 99], by subst h; rfl⟩
-  nestedTranslateNames := fun hts h htt => eval_nested_translate_names_ok_model hts h htt
+  nestedTranslateNames := by
+    intro E us np tsL sp origs auxes ttypes bodies tsL' hts hnt htt
+    rcases hnt tsL rfl with ⟨sp', origs', auxes', ttypes', bodies', htr, _, hpres⟩
+    injection htr with _ hargs
+    injection hargs with _ hargs2; injection hargs2 with _ hargs3
+    injection hargs3 with _ hargs4; injection hargs4 with htt_eq _
+    subst htt_eq
+    exact hpres tsL' htt hts
 
 def indSemModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) : O_IND.IndSem prog :=
   indSemModelWF (coreProg_KCModel TT LT)
@@ -2008,16 +2333,22 @@ theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     checkUparamsSound := hp.checkUparamsSound
     checkClosedSound := hp.checkClosedSound
     allowedAssumptionsSound := hp.allowedAssumptionsSound
-    nestedTranslateNone := by
-      intro E us np types d hl _ h
-      have h0 : lookupProg prog "nested-translate" = some fn_nested_translate := rfl
-      rw [h0] at hl; injection hl with hd; subst hd
-      exact h
+    nestedTranslateNone := fun _ _ _ => trivial
     nestedTranslateSome := by
       intro E us np types tr d hl _ h
       have h0 : lookupProg prog "nested-translate" = some fn_nested_translate := rfl
       rw [h0] at hl; injection hl with hd; subst hd
-      exact h
+      intro tsL htsL; subst htsL
+      have h' : Eval prog [("env", E), ("us", us), ("p", np), ("types", O_NEST_1.encodeList tsL)]
+          fn_nested_translate.body (Result.val (Val.con "Some" [tr])) := by
+        rw [← encodeList_ind_eq_nest tsL]; exact h
+      rcases O_NEST_1.O_NEST_1_translate_sound (nestProg_KCModel_wf hcore) h' with
+        ⟨_, _, _, _, sp, _, _, _, _, _, auxes, _, _, _, ttypes, bodies,
+         _, _, _, _, _, _, _, haux_ne, _, _, _, _, htr_eq⟩
+      refine ⟨sp, O_NEST_1.encodeList tsL, auxes, ttypes, bodies, htr_eq, haux_ne, ?_⟩
+      intro tsL' htt hnames
+      rw [htr_eq] at h
+      exact eval_nested_translate_names_ok_model hnames h htt
     checkNestedFreshSound := by
       intro E tr allNames k r d hl _ h
       have h0 : lookupProg prog "check-nested-fresh" = some fn_check_nested_fresh := rfl
