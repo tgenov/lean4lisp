@@ -31,6 +31,7 @@
 #include <unistd.h>
 
 #define MAX_JOBS     64
+#define MAX_ACTIVE   256
 #define BATCH_SIZE   32
 
 #define DEFAULT_FUEL 10000000000LL
@@ -2509,12 +2510,36 @@ typedef struct {
 typedef struct {
     pid_t pid;
     int fd;
+    int state; /* 0 = running, 1 = done Ok, 2 = done fail */
     uint64_t idx;
     Val env_before;
     Val items_at;
     int count;
     BatchEntry entries[BATCH_SIZE];
 } ParJob;
+
+/* Bounded DFS over Expr structure (ignoring Name/Level payloads inside Const/Sort)
+ * to detect genuinely large proof terms so they get their own worker instead of
+ * sharing a batch with other heavy proofs. */
+static bool expr_is_heavy(Val root, int limit, uint32_t s_app, uint32_t s_lam,
+                          uint32_t s_pi, uint32_t s_let, uint32_t s_proj, uint32_t s_some) {
+    Val stk[512];
+    int sp = 0, seen = 0;
+    if (val_is_con(root) && VAL_TO_OBJ(root)->tag == s_some && VAL_TO_OBJ(root)->len == 1)
+        root = ((ConObj *)VAL_TO_OBJ(root))->fields[0];
+    stk[sp++] = root;
+    while (sp > 0) {
+        Val cur = stk[--sp];
+        if (!val_is_con(cur)) continue;
+        ConObj *c = (ConObj *)VAL_TO_OBJ(cur);
+        uint32_t t = c->hdr.tag;
+        if (t == s_app || t == s_lam || t == s_pi || t == s_let || t == s_proj) {
+            if (++seen >= limit) return true;
+            for (uint32_t i = 0; i < c->hdr.len && sp < 512; i++) stk[sp++] = c->fields[i];
+        }
+    }
+    return false;
+}
 
 static char *format_tsv_line(Val vname, const char *st_str, const char *cat_str,
                              char **decl_ax, size_t n_dax) {
@@ -2547,6 +2572,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     uint32_t S_OK = intern("Ok"), S_REJECT = intern("Reject"), S_MALFORMED = intern("Malformed");
     uint32_t S_UNSUP = intern("Unsupported"), S_SOME = intern("Some"), S_CONSTANT = intern("Constant");
     uint32_t S_DECL = intern("Declaration"), S_THMK = intern("ThmK"), S_DEFK = intern("DefK"), S_OPAQUEK = intern("OpaqueK");
+    uint32_t S_APP_EX = intern("App"), S_LAM_EX = intern("Lam"), S_PI_EX = intern("Pi"), S_LET_EX = intern("Let"), S_PROJ_EX = intern("Proj");
     uint32_t S_CONST_EX = intern("Const");
     if (jobs < 1) {
         long nc = sysconf(_SC_NPROCESSORS_ONLN);
@@ -2638,13 +2664,14 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     char **seen_axioms = NULL; size_t n_axioms = 0, cap_axioms = 0;
     FailSet failed = { NULL, 0, 0 };
     Val vname = g_val_nil, inames = g_val_nil, items_cur = g_val_nil, cur_cval = g_val_nil;
-    ParJob active[MAX_JOBS];
+    ParJob *active = (ParJob *)xcalloc(MAX_ACTIVE, sizeof(ParJob));
     ParJob stage;
     memset(&stage, 0, sizeof(stage));
     stage.env_before = g_val_nil; stage.items_at = g_val_nil;
-    int n_active = 0;
+    int n_active = 0, n_running = 0;
     bool skip_par_once = false;
-    Val *chk_roots[8 + 3 * BATCH_SIZE + (2 + BATCH_SIZE) * MAX_JOBS];
+    const size_t base_roots = 8 + 3 * BATCH_SIZE;
+    Val **chk_roots = (Val **)xmalloc((base_roots + (2 + BATCH_SIZE) * MAX_ACTIVE) * sizeof(Val *));
     chk_roots[0] = &env; chk_roots[1] = &items; chk_roots[2] = &vname; chk_roots[3] = &inames;
     chk_roots[4] = &items_cur; chk_roots[5] = &cur_cval;
     chk_roots[6] = &stage.env_before; chk_roots[7] = &stage.items_at;
@@ -2656,8 +2683,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         chk_roots[8 + 3 * j + 1] = &stage.entries[j].decl;
         chk_roots[8 + 3 * j + 2] = &stage.entries[j].cval;
     }
-    const size_t base_roots = 8 + 3 * BATCH_SIZE;
-    for (int i = 0; i < MAX_JOBS; i++) {
+    for (int i = 0; i < MAX_ACTIVE; i++) {
         chk_roots[base_roots + (2 + BATCH_SIZE) * i + 0] = &active[i].env_before;
         chk_roots[base_roots + (2 + BATCH_SIZE) * i + 1] = &active[i].items_at;
         for (int j = 0; j < BATCH_SIZE; j++)
@@ -2678,14 +2704,45 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         stage.items_at = g_val_nil; \
     } while (0)
 
-    #define REAP_OLDEST(rolled_back_out) do { \
-        uint8_t _ok = 0; \
-        ssize_t _nr = read(active[0].fd, &_ok, 1); \
-        close(active[0].fd); \
-        int _wst = 0; \
-        waitpid(active[0].pid, &_wst, 0); \
-        bool _good = (_nr == 1 && _ok == 1 && WIFEXITED(_wst) && WEXITSTATUS(_wst) == 0); \
-        if (_good) { \
+    /* Harvest finished workers out-of-order (waitpid(-1)) so a single slow theorem
+     * never blocks other cores, while still emitting verdicts strictly in order from
+     * active[0] and rolling back cleanly on any failure. */
+    #define REAP_STEP(blocking, rolled_back_out) do { \
+        (rolled_back_out) = false; \
+        if (n_running > 0) { \
+            int _wst = 0; \
+            pid_t _p = waitpid(-1, &_wst, (blocking) ? 0 : WNOHANG); \
+            while (_p > 0) { \
+                for (int _k = 0; _k < n_active; _k++) { \
+                    if (active[_k].state == 0 && active[_k].pid == _p) { \
+                        uint8_t _ok = 0; \
+                        ssize_t _nr = read(active[_k].fd, &_ok, 1); \
+                        close(active[_k].fd); \
+                        active[_k].fd = -1; active[_k].pid = 0; \
+                        n_running--; \
+                        if (_nr == 1 && _ok == 1 && WIFEXITED(_wst) && WEXITSTATUS(_wst) == 0) { \
+                            active[_k].state = 1; \
+                        } else { \
+                            active[_k].state = 2; \
+                            /* Kill later speculative workers immediately so we don't waste CPU. */ \
+                            for (int _m = _k + 1; _m < n_active; _m++) { \
+                                if (active[_m].state == 0) { \
+                                    kill(active[_m].pid, SIGKILL); \
+                                    close(active[_m].fd); \
+                                    waitpid(active[_m].pid, NULL, 0); \
+                                    active[_m].pid = 0; active[_m].fd = -1; \
+                                    active[_m].state = 2; \
+                                    n_running--; \
+                                } \
+                            } \
+                        } \
+                        break; \
+                    } \
+                } \
+                _p = (n_running > 0) ? waitpid(-1, &_wst, WNOHANG) : 0; \
+            } \
+        } \
+        while (n_active > 0 && active[0].state == 1) { \
             for (int _j = 0; _j < active[0].count; _j++) { \
                 Val _ax = ((ConObj *)VAL_TO_OBJ(active[0].entries[_j].cval))->fields[7]; \
                 while (val_is_con(_ax) && VAL_TO_OBJ(_ax)->tag == S_CONS) { \
@@ -2702,20 +2759,22 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             for (int _k = 1; _k < n_active; _k++) active[_k - 1] = active[_k]; \
             n_active--; \
             g_next_roots = base_roots + (size_t)(2 + BATCH_SIZE) * (size_t)n_active; \
-            (rolled_back_out) = false; \
-        } else { \
+        } \
+        if (n_active > 0 && active[0].state == 2) { \
             for (int _j = 0; _j < active[0].count; _j++) free(active[0].entries[_j].tsv_line); \
             for (int _k = 1; _k < n_active; _k++) { \
-                kill(active[_k].pid, SIGKILL); \
-                close(active[_k].fd); \
-                waitpid(active[_k].pid, NULL, 0); \
+                if (active[_k].state == 0) { \
+                    kill(active[_k].pid, SIGKILL); \
+                    close(active[_k].fd); \
+                    waitpid(active[_k].pid, NULL, 0); \
+                } \
                 for (int _j = 0; _j < active[_k].count; _j++) free(active[_k].entries[_j].tsv_line); \
             } \
             FREE_STAGE(); \
             env = active[0].env_before; \
             items = active[0].items_at; \
             n_total = active[0].idx; \
-            n_active = 0; \
+            n_active = 0; n_running = 0; \
             g_next_roots = base_roots; \
             skip_par_once = true; \
             (rolled_back_out) = true; \
@@ -2725,8 +2784,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     #define FLUSH_STAGE(rolled_back_out) do { \
         (rolled_back_out) = false; \
         if (stage.count > 0) { \
-            if (n_active >= jobs) { \
-                REAP_OLDEST(rolled_back_out); \
+            REAP_STEP(false, rolled_back_out); \
+            while (!(rolled_back_out) && (n_running >= jobs || n_active >= MAX_ACTIVE)) { \
+                REAP_STEP(true, rolled_back_out); \
             } \
             if (!(rolled_back_out)) { \
                 int _pfd[2]; \
@@ -2753,8 +2813,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                         active[n_active] = stage; \
                         active[n_active].pid = _pid; \
                         active[n_active].fd = _pfd[0]; \
+                        active[n_active].state = 0; \
                         for (int _j = stage.count; _j < BATCH_SIZE; _j++) active[n_active].entries[_j].cval = g_val_nil; \
-                        n_active++; \
+                        n_active++; n_running++; \
                         g_next_roots = base_roots + (size_t)(2 + BATCH_SIZE) * (size_t)n_active; \
                         for (int _j = 0; _j < stage.count; _j++) { \
                             stage.entries[_j].tsv_line = NULL; \
@@ -2767,7 +2828,6 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                         stage.items_at = g_val_nil; \
                     } else { \
                         close(_pfd[0]); close(_pfd[1]); \
-                        /* fork failed: roll back stage to sequential */ \
                         env = stage.env_before; items = stage.items_at; n_total = stage.idx; \
                         FREE_STAGE(); \
                         skip_par_once = true; \
@@ -2792,7 +2852,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             }
             if (n_active == 0) break;
             bool rb = false;
-            REAP_OLDEST(rb);
+            REAP_STEP(true, rb);
             if (rb) continue;
             continue;
         }
@@ -2803,10 +2863,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         uint64_t cur_idx = n_total;
         n_total++;
 
-        /* Fast speculative parallel path for Declaration(ThmK|DefK|OpaqueK), batched
-         * (BATCH_SIZE per fork) to amortize fork() page-table overhead.
-         * Soundness: child runs the EXACT unmodified check-declaration(env_before, decl)
-         * for every item in the batch; any non-Ok rolls back to sequential. */
+        /* Fast speculative parallel path for Declaration(ThmK|DefK|OpaqueK), with
+         * adaptive batching (heavy proofs get their own worker; tiny decls batch up
+         * to BATCH_SIZE) and out-of-order reaping. */
         if (jobs > 1 && !skip_par_once && val_is_con(item) && VAL_TO_OBJ(item)->tag == S_CHECK) {
             ConObj *it = (ConObj *)VAL_TO_OBJ(item);
             vname = it->fields[0];
@@ -2821,6 +2880,12 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                      VAL_TO_OBJ(dkind)->tag == S_OPAQUEK) &&
                     !failset_any_in_list(&failed, inames) &&
                     decl_failed_dep(&failed, decl, S_CONST_EX) == 0) {
+                    bool heavy = expr_is_heavy(dc->fields[4], 4096, S_APP_EX, S_LAM_EX, S_PI_EX, S_LET_EX, S_PROJ_EX, S_SOME);
+                    if (heavy && stage.count > 0) {
+                        bool rb = false;
+                        FLUSH_STAGE(rb);
+                        if (rb) continue;
+                    }
                     decl = ((ConObj *)VAL_TO_OBJ(((ConObj *)VAL_TO_OBJ(items_cur))->fields[0]))->fields[2];
                     dname = ((ConObj *)VAL_TO_OBJ(decl))->fields[1];
                     Val cf_args[2] = { env, dname };
@@ -2870,14 +2935,14 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                         env = rei.v1;
                         vname = g_val_nil; inames = g_val_nil; cur_cval = g_val_nil;
 
-                        if (stage.count >= BATCH_SIZE) {
+                        if (heavy || stage.count >= BATCH_SIZE) {
                             bool rb = false;
                             FLUSH_STAGE(rb);
                             if (rb) continue;
                         }
                         if (progress && (n_total % 5000 == 0)) {
-                            fprintf(stderr, "[kc-c] %" PRIu64 " decls queued (%" PRIu64 " acc, %d active, %.1fs)\n",
-                                    n_total, n_acc, n_active, now_sec() - t_check_start);
+                            fprintf(stderr, "[kc-c] %" PRIu64 " decls queued (%" PRIu64 " acc, %d running, %.1fs)\n",
+                                    n_total, n_acc, n_running, now_sec() - t_check_start);
                             fflush(stderr);
                         }
                         continue;
@@ -2894,7 +2959,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             FLUSH_STAGE(rb);
             if (rb) continue;
             while (n_active > 0) {
-                REAP_OLDEST(rb);
+                REAP_STEP(true, rb);
                 if (rb) break;
             }
             if (rb) continue;
@@ -3025,10 +3090,12 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             fflush(stderr);
         }
     }
-    #undef REAP_OLDEST
+    #undef REAP_STEP
     #undef FLUSH_STAGE
     #undef FREE_STAGE
     g_ext_roots = NULL; g_next_roots = 0;
+    free(chk_roots);
+    free(active);
     failset_free(&failed);
 
     if (emit_tsv) {
