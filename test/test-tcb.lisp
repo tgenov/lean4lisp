@@ -173,3 +173,61 @@ the contiguous block of ';;' comment lines just above it."
         (check (and strategy (<= 0 strategy 50)) "~A: strategy part has ~A lines (at most 50)" f strategy)
         (check (some (lambda (l) (search claim l)) lines)
                "~A: the header does not say ~S" f claim)))))
+
+;;; ------------------------------------------------------------------
+;;; Declarative type theory (meta/proofs/DeclTT.lean): every judgment
+;;; constructor has a SPEC §… TAG annotation (SOUNDNESS.md R-DECLTT-1).
+
+(defun decltt-judgment-constructors (path)
+  "Return a list of (judgment ctor spec-line-or-nil) for every constructor of
+DeclHasType, DeclReduces, and DeclDefEq in meta/proofs/DeclTT.lean."
+  (let ((current-judgment nil)
+        (last-spec nil)
+        (out '()))
+    (dolist (line (file-lines path))
+      (let ((trimmed (string-left-trim '(#\Space #\Tab) line)))
+        (cond
+          ((some (lambda (j) (eql 0 (search (format nil "inductive ~A " j) trimmed)))
+                 '("DeclHasType" "DeclReduces" "DeclDefEq"))
+           (setf current-judgment (subseq trimmed 10 (position #\Space trimmed :start 10))
+                 last-spec nil))
+          ((and current-judgment
+                (or (string= trimmed "end")
+                    (and (eql 0 (search "inductive " trimmed))
+                         (not (some (lambda (j) (eql 0 (search (format nil "inductive ~A " j) trimmed)))
+                                    '("DeclHasType" "DeclReduces" "DeclDefEq"))))))
+           (setf current-judgment nil last-spec nil))
+          ((and current-judgment (eql 0 (search "-- SPEC " trimmed)))
+           (setf last-spec (string-trim '(#\Space #\Tab) (subseq trimmed 3))))
+          ((and current-judgment (eql 0 (search "| " trimmed)))
+           (let* ((rest (subseq trimmed 2))
+                  (end (or (position-if (lambda (c) (member c '(#\Space #\Tab #\: #\{ #\())) rest)
+                           (length rest)))
+                  (ctor (subseq rest 0 end)))
+             (push (list current-judgment ctor last-spec) out)
+             (setf last-spec nil))))))
+    (nreverse out)))
+
+(deftest tcb-decltt-spec-tags-exist ()
+  ;; Every constructor of DeclHasType, DeclReduces, and DeclDefEq has a
+  ;; `-- SPEC §... TAG` annotation, and every tag occurs in SPECIFICATION.md
+  ;; or CORRECTNESS.md (same discipline as DEFRULE and kernel/*.kc).
+  (let* ((path (asdf:system-relative-pathname "lean4lisp" "meta/proofs/DeclTT.lean"))
+         (entries (decltt-judgment-constructors path))
+         (docs (concatenate 'string
+                            (uiop:read-file-string
+                             (asdf:system-relative-pathname "lean4lisp" "SPECIFICATION.md"))
+                            (uiop:read-file-string
+                             (asdf:system-relative-pathname "lean4lisp" "CORRECTNESS.md")))))
+    (check (>= (length entries) 40) "only ~D DeclTT constructors found" (length entries))
+    (dolist (e entries)
+      (destructuring-bind (j ctor spec) e
+        (check (and (stringp spec) (search "SPEC §" spec))
+               "DeclTT.~A.~A has no `-- SPEC §...` annotation" j ctor)
+        (when (stringp spec)
+          (let ((tags (spec-tags spec)))
+            (check tags "DeclTT.~A.~A: no rule tag in ~S" j ctor spec)
+            (dolist (tag tags)
+              (check (search tag docs)
+                     "DeclTT.~A.~A: tag ~A not found in SPECIFICATION.md / CORRECTNESS.md"
+                     j ctor tag))))))))

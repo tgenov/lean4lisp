@@ -1121,15 +1121,19 @@ mutual
 
   /-- **Declarative Typing Judgment** `E; Δ; Γ ⊢ e : T` (`SPECIFICATION.md §4`). -/
   inductive DeclHasType : Val → Val → CtxData → Val → Val → Prop where
+    -- SPEC §4 O-STR-1
     | weaken {E Δ : Val} {Γ' Γ : CtxData} {e T : Val} :
         CtxPrefix Γ' Γ → DeclHasType E Δ Γ' e T → DeclHasType E Δ Γ e T
+    -- SPEC §4.3 T-VAR
     | t_var {E Δ : Val} {Γ : CtxData} {k : Int} {entry ty : Val} :
         Γ.lookup k = some entry →
         (entry = Val.con "LocalDecl" [ty] ∨ ∃ v, entry = Val.con "LocalDef" [ty, v]) →
         DeclHasType E Δ Γ (Val.con "FVar" [Val.int k]) ty
+    -- SPEC §4.1 T-SORT
     | t_sort {E Δ : Val} {Γ : CtxData} {l : Val} :
         DeclWellScoped Δ l →
         DeclHasType E Δ Γ (Val.con "Sort" [l]) (Val.con "Sort" [Val.con "Succ" [l]])
+    -- SPEC §4.2 T-CONST
     | t_const {E Δ : Val} {Γ : CtxData} {c ls info us ty subst res : Val} {lsL usL : List Val} :
         DeclEnvLookup E c (some info) →
         DeclConstUParams info us →
@@ -1139,23 +1143,27 @@ mutual
         DeclZipPairs us ls subst →
         DeclInstantiateLevels ty subst res →
         DeclHasType E Δ Γ (Val.con "Const" [c, ls]) res
+    -- SPEC §4.4 T-PI
     | t_pi {E Δ : Val} {Γ : CtxData} {d b dt u ob bt v : Val} :
         DeclHasType E Δ Γ d dt → DeclDefEq E Δ Γ dt (Val.con "Sort" [u]) →
         DeclOpenBody b Γ.depth ob →
         DeclHasType E Δ (Γ.push (Val.con "LocalDecl" [d])) ob bt →
         DeclDefEq E Δ (Γ.push (Val.con "LocalDecl" [d])) bt (Val.con "Sort" [v]) →
         DeclHasType E Δ Γ (Val.con "Pi" [d, b]) (Val.con "Sort" [Val.con "IMax" [u, v]])
+    -- SPEC §4.5 T-LAM
     | t_lam {E Δ : Val} {Γ : CtxData} {d b dt u ob bodyType absBT : Val} :
         DeclHasType E Δ Γ d dt → DeclDefEq E Δ Γ dt (Val.con "Sort" [u]) →
         DeclOpenBody b Γ.depth ob →
         DeclHasType E Δ (Γ.push (Val.con "LocalDecl" [d])) ob bodyType →
         DeclAbstract bodyType Γ.depth absBT →
         DeclHasType E Δ Γ (Val.con "Lam" [d, b]) (Val.con "Pi" [d, absBT])
+    -- SPEC §4.6 T-APP
     | t_app {E Δ : Val} {Γ : CtxData} {f a ft dom cod argType res : Val} :
         DeclHasType E Δ Γ f ft → DeclDefEq E Δ Γ ft (Val.con "Pi" [dom, cod]) →
         DeclHasType E Δ Γ a argType → DeclDefEq E Δ Γ dom argType →
         DeclInstantiate cod a res →
         DeclHasType E Δ Γ (Val.con "App" [f, a]) res
+    -- SPEC §4.7 T-LET
     | t_let {E Δ : Val} {Γ : CtxData} {t v b tt u valType ob bodyType absBT res : Val} :
         DeclHasType E Δ Γ t tt → DeclDefEq E Δ Γ tt (Val.con "Sort" [u]) →
         DeclHasType E Δ Γ v valType → DeclDefEq E Δ Γ t valType →
@@ -1164,6 +1172,7 @@ mutual
         DeclAbstract bodyType Γ.depth absBT →
         DeclInstantiate absBT v res →
         DeclHasType E Δ Γ (Val.con "Let" [t, v, b]) res
+    -- SPEC §4.9 T-PROJ
     | t_proj {E Δ : Val} {Γ : CtxData} {sn x xt st ls cinfo ctype ctyInst r0 res : Val}
         {i p0 nf : Int} {nidx all ctors isRec isRefl lvl cus subst : Val}
         {args lsL cusL : List Val} {isProp : Bool} :
@@ -1182,37 +1191,47 @@ mutual
         DeclProjArgsRel E Δ Γ ctyInst args r0 →
         DeclProjFieldsRel E Δ Γ sn x isProp 0 i r0 res →
         DeclHasType E Δ Γ (Val.con "Proj" [sn, Val.int i, x]) res
+    -- SPEC §4.8 T-NATLIT, NAT-SHAPE
     | t_natlit {E Δ : Val} {Γ : CtxData} {n : Val} :
         DeclNatShapeOk E →
         DeclHasType E Δ Γ (Val.con "NatLit" [n]) declNatTypeVal
+    -- SPEC §4.8 T-STRLIT, STR-SHAPE
     | t_strlit {E Δ : Val} {Γ : CtxData} {cs : Val} :
         DeclStrShapeOk E →
         DeclHasType E Δ Γ (Val.con "StrLit" [cs]) declStrTypeVal
+    -- SPEC §4.8 T-STRLIT, STR-SHAPE-32
     | t_strlit32 {E Δ : Val} {Γ : CtxData} {cs : Val} :
         DeclStrShape32Ok E →
         DeclHasType E Δ Γ (Val.con "StrLit" [cs]) declStrTypeVal
+    -- SPEC §4.8 T-BYTEARRAYLIT, BYTEARRAY-SHAPE
     | t_bytearraylit {E Δ : Val} {Γ : CtxData} {bs : Val} :
         DeclByteArrayShapeOk E →
         DeclHasType E Δ Γ (Val.con "ByteArrayLit" [bs]) declByteArrayTypeVal
+    -- SPEC §4 T-CONV
     | t_conv {E Δ : Val} {Γ : CtxData} {e T' T : Val} :
         DeclHasType E Δ Γ e T' → DeclDefEq E Δ Γ T' T → DeclHasType E Δ Γ e T
 
   /-- **Declarative Reduction Judgment** `E; Δ; Γ ⊢ a ⇝ b` (`SPECIFICATION.md §5`). -/
   inductive DeclReduces : Val → Val → CtxData → Val → Val → Prop where
+    -- SPEC §5.1 R-BETA
     | r_beta {E Δ : Val} {Γ : CtxData} {d b a res : Val} :
         DeclInstantiate b a res →
         DeclReduces E Δ Γ (Val.con "App" [Val.con "Lam" [d, b], a]) res
+    -- SPEC §5.1 R-BETA
     | r_beta_many {E Δ : Val} {Γ : CtxData} {ds : List Val} {body : Val} {as : List Val} {res : Val} :
         ds.length = as.length →
         (∀ a ∈ as, DeclBvarsBelow a 0 true) →
         DeclInstantiateMany body as.reverse res →
         DeclReduces E Δ Γ (applyArgs (ds.foldr (fun d b => Val.con "Lam" [d, b]) body) as) res
+    -- SPEC §5.1 R-ZETA
     | r_zeta {E Δ : Val} {Γ : CtxData} {t v b res : Val} :
         DeclInstantiate b v res →
         DeclReduces E Δ Γ (Val.con "Let" [t, v, b]) res
+    -- SPEC §5.1 R-ZETA-FVAR
     | r_zeta_fvar {E Δ : Val} {Γ : CtxData} {k : Int} {t v : Val} :
         Γ.lookup k = some (Val.con "LocalDef" [t, v]) →
         DeclReduces E Δ Γ (Val.con "FVar" [Val.int k]) v
+    -- SPEC §5.1 R-DELTA
     | r_delta {E Δ : Val} {Γ : CtxData} {name ls c us v subst res : Val} {lsL usL : List Val} :
         DeclEnvLookup E name (some c) →
         DeclUnfolds c →
@@ -1222,6 +1241,7 @@ mutual
         DeclZipPairs us ls subst →
         DeclInstantiateLevels v subst res →
         DeclReduces E Δ Γ (Val.con "Const" [name, ls]) res
+    -- SPEC §5.1 R-PROJ
     | r_proj {E Δ : Val} {Γ : CtxData} {sn c ls cidx : Val} {i np nf : Int}
         {wargs : List Val} {r : Val} :
         DeclLookupKind E c (Val.con "CtorK" [sn, cidx, Val.int np, Val.int nf]) →
@@ -1229,6 +1249,7 @@ mutual
         i < nf → 0 ≤ np + i → wargs[(np + i).toNat]? = some r →
         DeclReduces E Δ Γ
           (Val.con "Proj" [sn, Val.int i, applyArgs (Val.con "Const" [c, ls]) wargs]) r
+    -- SPEC §5.1 R-IOTA
     | r_iota {E Δ : Val} {Γ : CtxData} {c ls induct cn cls rules kflag rhs subst rhsInst : Val}
         {np nidx nmot nmin nf cnp : Int} {args margs : List Val} {m : Val} :
         DeclLookupKind E c (Val.con "RecK"
@@ -1248,6 +1269,7 @@ mutual
               (applyArgs rhsInst (takeList (np + (nmot + nmin)) args))
               (dropList cnp margs))
             (dropList (np + (nmot + (nmin + nidx)) + 1) args))
+    -- SPEC §5.1 R-QUOT
     | r_quot {E Δ : Val} {Γ : CtxData} {c ls q qc qls m f a : Val} {pos : Int}
         {args margs : List Val} :
         DeclLookupKind E c (Val.con "QuotK" [q]) →
@@ -1260,31 +1282,38 @@ mutual
         margs.length = 3 → margs[2]? = some a →
         DeclReduces E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args)
           (applyArgs (Val.con "App" [f, a]) (args.drop (pos + 1).toNat))
+    -- SPEC §6.1 C-NATLIT
     | r_natlit_zero {E Δ : Val} {Γ : CtxData} :
         DeclNatShapeOk E →
         DeclReduces E Δ Γ (Val.con "NatLit" [Val.int 0]) declNatZeroVal
+    -- SPEC §6.1 C-NATLIT
     /-- Inverse zero-folding (`whnf-nat-value` in `kernel/literal.kc:267`):
         on well-typed terms `ls = Nil` by `DeclNatShapeOk` + `t_const`. -/
     | r_nat_zero_fold {E Δ : Val} {Γ : CtxData} {ls : Val} :
         DeclNatShapeOk E →
         DeclReduces E Δ Γ (Val.con "Const" [declNameNatZero, ls]) (Val.con "NatLit" [Val.int 0])
+    -- SPEC §6.1 C-NATLIT
     | r_natlit_succ {E Δ : Val} {Γ : CtxData} {n : Nat} :
         DeclNatShapeOk E →
         DeclReduces E Δ Γ (Val.con "NatLit" [Val.int ↑(n + 1)])
           (declNatSuccVal (Val.con "NatLit" [Val.int ↑n]))
+    -- SPEC §6.1 C-STRLIT
     | r_strlit {E Δ : Val} {Γ : CtxData} {cs : List Val} :
         DeclStrShapeOk E →
         DeclReduces E Δ Γ (Val.con "StrLit" [encodeValList cs]) (declStrExpandVal cs)
+    -- SPEC §5.1 R-PROJ, BYTEARRAY-SHAPE
     | r_proj_bytearray {E Δ : Val} {Γ : CtxData} {bs : List Val} :
         DeclByteArrayShapeOk E →
         DeclReduces E Δ Γ
           (Val.con "Proj" [declNameByteArray, Val.int 0, Val.con "ByteArrayLit" [encodeValList bs]])
           (declByteArrayDataExpandVal bs)
+    -- SPEC §5.1 R-PROJ, STR-SHAPE-32
     | r_proj_str32 {E Δ : Val} {Γ : CtxData} {cs : List Int} :
         DeclStrShape32Ok E →
         DeclReduces E Δ Γ
           (Val.con "Proj" [declNameString, Val.int 0, Val.con "StrLit" [declEncodeIntList cs]])
           (Val.con "ByteArrayLit" [declEncodeIntList (declUtf8Encode cs)])
+    -- SPEC §5.3 R-NATOP, NATOP-VALID
     | r_natop {E Δ : Val} {Γ : CtxData} {op : DeclNatOp} {info : Val} {a b : Nat} :
         DeclEnvLookup E (declNatopName op) (some info) →
         DeclNatShapeOk E →
@@ -1300,6 +1329,7 @@ mutual
                Val.con "NatLit" [Val.int ↑a]],
              Val.con "NatLit" [Val.int ↑b]])
           (declNatopExpected op a b)
+    -- SPEC §7.3 BYTEARRAYOP-VALID
     | r_bytearray_size {E Δ : Val} {Γ : CtxData} {info : Val} {bs : List Val} :
         DeclEnvLookup E declNameByteArraySize (some info) →
         DeclByteArrayShapeOk E →
@@ -1311,6 +1341,7 @@ mutual
             [Val.con "Const" [declNameByteArraySize, Val.con "Nil" []],
              Val.con "ByteArrayLit" [encodeValList bs]])
           (Val.con "NatLit" [Val.int ↑bs.length])
+    -- SPEC §7.3 BYTEARRAYOP-VALID
     | r_bytearray_get {E Δ : Val} {Γ : CtxData} {info uinfo : Val} {bs : List Nat} {idx : Nat} :
         DeclEnvLookup E declNameByteArrayGetAsNat (some info) →
         DeclEnvLookup E declNameUInt8OfNat (some uinfo) →
@@ -1329,16 +1360,22 @@ mutual
 
   /-- **Declarative Definitional Equality Judgment** `E; Δ; Γ ⊢ a ≡ b` (`SPECIFICATION.md §6`). -/
   inductive DeclDefEq : Val → Val → CtxData → Val → Val → Prop where
+    -- SPEC §6 O-STR-1
     | weaken {E Δ : Val} {Γ' Γ : CtxData} {a b : Val} :
         CtxPrefix Γ' Γ → DeclDefEq E Δ Γ' a b → DeclDefEq E Δ Γ a b
+    -- SPEC §6.1 C-REFL
     | c_refl {E Δ : Val} {Γ : CtxData} {a : Val} :
         DeclDefEq E Δ Γ a a
+    -- SPEC §6.1 C-SYMM
     | c_symm {E Δ : Val} {Γ : CtxData} {a b : Val} :
         DeclDefEq E Δ Γ a b → DeclDefEq E Δ Γ b a
+    -- SPEC §6.1 C-TRANS
     | c_trans {E Δ : Val} {Γ : CtxData} {a b c : Val} :
         DeclDefEq E Δ Γ a b → DeclDefEq E Δ Γ b c → DeclDefEq E Δ Γ a c
+    -- SPEC §6.1 C-RED
     | c_red {E Δ : Val} {Γ : CtxData} {a b : Val} :
         DeclReduces E Δ Γ a b → DeclDefEq E Δ Γ a b
+    -- SPEC §5.1 R-IOTA-K
     | r_iota_k {E Δ : Val} {Γ : CtxData} {induct c' ls' m mt mtype kterm kt : Val}
         {np p0 nidx all isRec isRefl lvl : Val} {margs : List Val} :
         DeclHasType E Δ Γ m mt →
@@ -1351,6 +1388,7 @@ mutual
         DeclHasType E Δ Γ kterm kt →
         DeclDefEq E Δ Γ kt mtype →
         DeclDefEq E Δ Γ m kterm
+    -- SPEC §5.1 R-IOTA-ETA
     | r_iota_eta {E Δ : Val} {Γ : CtxData} {induct major mt mtype cinfo cname ls' : Val}
         {p0 : Int} {nidx all ctors isRec isRefl lvl : Val} {nf : Int} {ps projs : List Val} :
         DeclStructureLike E induct
@@ -1363,30 +1401,37 @@ mutual
         DeclCtorNumFields cinfo nf →
         DeclProjList induct major 0 nf projs →
         DeclDefEq E Δ Γ major (applyArgs (applyArgs (Val.con "Const" [cname, ls']) ps) projs)
+    -- SPEC §6.1 C-SORT
     | c_sort {E Δ : Val} {Γ : CtxData} {u v : Val} :
         DeclLevelEquiv u v →
         DeclDefEq E Δ Γ (Val.con "Sort" [u]) (Val.con "Sort" [v])
+    -- SPEC §6.1 C-CONST
     | c_const {E Δ : Val} {Γ : CtxData} {n ls ms : Val} :
         DeclLevelsEquiv ls ms →
         DeclDefEq E Δ Γ (Val.con "Const" [n, ls]) (Val.con "Const" [n, ms])
+    -- SPEC §6.1 C-APP
     | c_app {E Δ : Val} {Γ : CtxData} {f g a b : Val} :
         DeclDefEq E Δ Γ f g → DeclDefEq E Δ Γ a b →
         DeclDefEq E Δ Γ (Val.con "App" [f, a]) (Val.con "App" [g, b])
+    -- SPEC §6.1 C-LAM
     | c_lam {E Δ : Val} {Γ : CtxData} {da ba db bb oa ob : Val} :
         DeclDefEq E Δ Γ da db →
         DeclOpenBody ba Γ.depth oa →
         DeclOpenBody bb Γ.depth ob →
         DeclDefEq E Δ (Γ.push (Val.con "LocalDecl" [da])) oa ob →
         DeclDefEq E Δ Γ (Val.con "Lam" [da, ba]) (Val.con "Lam" [db, bb])
+    -- SPEC §6.1 C-PI
     | c_pi {E Δ : Val} {Γ : CtxData} {da ba db bb oa ob : Val} :
         DeclDefEq E Δ Γ da db →
         DeclOpenBody ba Γ.depth oa →
         DeclOpenBody bb Γ.depth ob →
         DeclDefEq E Δ (Γ.push (Val.con "LocalDecl" [da])) oa ob →
         DeclDefEq E Δ Γ (Val.con "Pi" [da, ba]) (Val.con "Pi" [db, bb])
+    -- SPEC §6.1 C-PROJ
     | c_proj {E Δ : Val} {Γ : CtxData} {sn i xa xb : Val} :
         DeclDefEq E Δ Γ xa xb →
         DeclDefEq E Δ Γ (Val.con "Proj" [sn, i, xa]) (Val.con "Proj" [sn, i, xb])
+    -- SPEC §6.1 C-PROOF-IRREL
     | c_proof_irrel {E Δ : Val} {Γ : CtxData} {a b ta tta tb u : Val} :
         DeclHasType E Δ Γ a ta →
         DeclHasType E Δ Γ ta tta →
@@ -1395,6 +1440,7 @@ mutual
         DeclHasType E Δ Γ b tb →
         DeclDefEq E Δ Γ ta tb →
         DeclDefEq E Δ Γ a b
+    -- SPEC §6.1 C-ETA
     | c_eta {E Δ : Val} {Γ : CtxData} {da ba f ft fdom fcod oa ob : Val} :
         DeclHasType E Δ Γ f ft →
         DeclDefEq E Δ Γ ft (Val.con "Pi" [fdom, fcod]) →
@@ -1403,6 +1449,7 @@ mutual
         DeclOpenBody (Val.con "App" [f, Val.con "BVar" [Val.int 0]]) Γ.depth ob →
         DeclDefEq E Δ (Γ.push (Val.con "LocalDecl" [da])) oa ob →
         DeclDefEq E Δ Γ (Val.con "Lam" [da, ba]) f
+    -- SPEC §6.1 C-ETA-STRUCT
     | c_eta_struct {E Δ : Val} {Γ : CtxData} {x t c ls sname cidx k cinfo tt ty tx : Val}
         {np nf : Int} {args : List Val} :
         t = applyArgs (Val.con "Const" [c, ls]) args →
@@ -1414,6 +1461,7 @@ mutual
         (∀ (j : Nat) (b : Val), (dropList np args)[j]? = some b →
           DeclDefEq E Δ Γ (Val.con "Proj" [sname, Val.int (j : Int), x]) b) →
         DeclDefEq E Δ Γ x t
+    -- SPEC §6.1 C-UNIT
     | c_unit {E Δ : Val} {Γ : CtxData} {a b ta0 ta tb n ls ind cinfo : Val} {targs : List Val} :
         DeclHasType E Δ Γ a ta0 → DeclDefEq E Δ Γ ta0 ta →
         ta = applyArgs (Val.con "Const" [n, ls]) targs →
@@ -1421,11 +1469,13 @@ mutual
         DeclCtorNumFields cinfo 0 →
         DeclHasType E Δ Γ b tb → DeclDefEq E Δ Γ ta tb →
         DeclDefEq E Δ Γ a b
+    -- SPEC §6.1 C-ETA
     | c_eta_pi {E Δ : Val} {Γ : CtxData} {f g ft gt : Val} :
         DeclHasType E Δ Γ f ft →
         DeclHasType E Δ Γ g gt →
         DeclPiEtaRel E Δ Γ ft gt f g →
         DeclDefEq E Δ Γ f g
+    -- SPEC §6.1 C-ETA-STRUCT
     | c_eta_struct_partial {E Δ : Val} {Γ : CtxData} {x t c ls sname cidx k cinfo ty tx : Val}
         {np nf : Int} {args : List Val} :
         t = applyArgs (Val.con "Const" [c, ls]) args →
@@ -1436,6 +1486,7 @@ mutual
         DeclHasType E Δ Γ x tx → DeclDefEq E Δ Γ tx ty →
         DeclEtaStructPartialRel E Δ sname c ls np nf Γ ty x args →
         DeclDefEq E Δ Γ x t
+    -- SPEC §6.1 C-UNIT
     | c_unit_like {E Δ : Val} {Γ : CtxData} {a b ta tb : Val} :
         DeclHasType E Δ Γ a ta →
         DeclUnitLikeTypeRel E Δ Γ ta →

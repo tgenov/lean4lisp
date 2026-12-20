@@ -20,14 +20,29 @@ We measure success by:
 
 ## Status
 
-The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`, 4,736 trusted LOC) and the minimal kernel calculus KC (`kernel/*.kc`, 3,560 LOC):
+The full Lean 4 kernel is implemented in both Common Lisp (`src/kernel/`) and the minimal kernel calculus KC (`kernel/*.kc`) — see the generated metrics table below for live TCB sizes and proof/mutant counts:
 
 - sorts with universe polymorphism and a complete level decision procedure (ADR-037 zero-relevant `imax` splitting);
 - dependent functions, lambda, application, let, and locally nameless binding;
-- weak-head reduction (beta, zeta, delta, iota, K-iota, projections, quotients, validated Nat/String literals) with fuel;
+- weak-head reduction (beta, zeta, delta, iota, K-iota, projections, quotients, validated Nat/String/ByteArray literals) with fuel;
 - definitional equality (congruence, lazy delta, eta, structure/unit eta, proof irrelevance) with `expr-equal` term-table caches (ADR-040);
 - axioms, definitions, theorems, opaques, mutual/reflexive/nested inductive types, quotients, and transitive axiom tracking;
-- Lean export format 3.1.0 (NDJSON) reader in both CL (`src/shell/export.lisp`, streaming) and KC (`kernel/export.kc`).
+- Lean export format 3.1.0 & 3.2.0 (NDJSON) reader in both CL (`src/shell/export.lisp`, streaming) and KC (`kernel/export.kc`).
+
+<!-- GENERATED:STATUS:START (do not edit by hand; run `python3 scripts/gen-status.py`) -->
+### Generated Metrics (live from source)
+
+| Metric | Value | Source |
+|---|---:|---|
+| **KC kernel (`kernel/*.kc`, 15 files)** | **4,277 LOC** (583 `;; CONTRACT` functions) | `scripts/tcb-size.sh` |
+| **Minimal certified path (`kernel/*.kc` + `interp.lisp`)** | **4,710 LOC** (`interp.lisp`: 433 LOC; +947 CL driver/verdict = **5,657 LOC**) | `scripts/tcb-size.sh` |
+| **Python reference path (`kernel/*.kc` + `interp.py`)** | **4,728 LOC** (`interp.py`: 451 LOC) | `scripts/tcb-size.sh` |
+| **Standalone C11 path (`kernel/*.kc` + `interp.c`, zero CL)** | **10,066 LOC** (`interp.c`: 5,789 LOC) | `scripts/tcb-size.sh` |
+| **CL prototype TCB (`src/kernel/` + verdict/reader)** | **5,633 LOC** (`src/kernel/`: 4,451 LOC) | `scripts/tcb-size.sh` |
+| **Spec-to-code traceability** | **66 kernel rules**, **51 `DeclTT` constructors** | [doc/TRACEABILITY.md](doc/TRACEABILITY.md) |
+| **Mechanised Lean 4 proofs (`meta/proofs/`)** | **18 modules**, **0 `sorry`** | `meta/proofs/O_*.lean`, `DeclTT*.lean` |
+| **Curated kernel & spec mutants** | **538 kernel** (+4 equiv), **28 `DeclTT` spec** | `scripts/mutants.py`, `scripts/mutate-decltt.py` |
+<!-- GENERATED:STATUS:END -->
 
 ### No-trusted-prelude guarantee
 
@@ -53,11 +68,11 @@ Unlike the official Lean 4 kernel and the Lean Kernel Arena (which assume inputs
 
 The certified kernel is written in KC, a minimal pure first-order calculus specified in [doc/design/calculus.md](doc/design/calculus.md) (ARCHITECTURE.md ADR-015):
 
-- **Kernel (`kernel/*.kc`, 3,560 LOC):** complete Lean 4 kernel (including nested inductives, validated Nat/String literals, and the NDJSON export reader `kernel/export.kc`). Every function has a `CONTRACT` header; all 23 proof obligations in [CORRECTNESS.md](CORRECTNESS.md) are discharged in prose ([doc/proofs/](doc/proofs/)), and all 22 KC obligations have sorry-free Lean 4 mechanisations in [meta/proofs/](meta/proofs/) instantiated against the `KC.Eval`-free declarative type theory [DeclTT.lean](meta/proofs/DeclTT.lean) (`O_END_TO_END_concrete_kernel_sound`).
-- **Three independent reference interpreters** + **untrusted SBCL compiler** (`kc/compile.lisp`), verified byte-for-byte by `make kc-diff` (646 cases including 300 random programs, 0 failures; this defends against *runtime and compiler* bugs, not *specification* bugs, since all four paths execute `kernel/*.kc`):
-  - `kc/ref/interp.lisp` (433 LOC; certified path with CL driver: 4,715 LOC)
-  - `kc/ref/interp.py` (451 LOC; 4,011 LOC with `kernel/*.kc`)
-  - `kc/ref/interp.c` (2,336 LOC, zero-dependency C11 with mid-run copying GC, axiom reporting, and `--no-axioms`; **5,896 LOC total with `kernel/*.kc` and zero SBCL/CL dependency**).
+- **Kernel (`kernel/*.kc`):** complete Lean 4 kernel (including nested inductives, validated Nat/String/ByteArray literals, and the NDJSON export reader `kernel/export.kc`; live LOC in the generated table above). Every function has a `CONTRACT` header; all 23 proof obligations in [CORRECTNESS.md](CORRECTNESS.md) are discharged in prose ([doc/proofs/](doc/proofs/)), and all 22 KC obligations have sorry-free Lean 4 mechanisations in [meta/proofs/](meta/proofs/) instantiated against the `KC.Eval`-free declarative type theory [DeclTT.lean](meta/proofs/DeclTT.lean) (`O_END_TO_END_concrete_kernel_sound`).
+- **Three independent reference interpreters** + **untrusted SBCL compiler** (`kc/compile.lisp`), verified byte-for-byte by `make kc-diff` (this defends against *runtime and compiler* bugs, not *specification* bugs, since all four paths execute `kernel/*.kc`; see live LOC in the generated table above):
+  - `kc/ref/interp.lisp` (minimal Common Lisp reference interpreter, `--certify`)
+  - `kc/ref/interp.py` (minimal Python reference interpreter)
+  - `kc/ref/interp.c` (standalone C11 reference interpreter with mid-run copying GC, axiom reporting, and `--no-axioms`, `--certify-c`, zero SBCL/CL dependency).
 - **Certification:** `--certify` re-reads and re-checks the export on `kc/ref/interp.lisp`; `--certify-c` runs the standalone C11 interpreter (`build/kc-interp`) in a subprocess, removing SBCL from the certified trust chain.
 
 ```sh

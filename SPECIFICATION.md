@@ -201,7 +201,7 @@ Evidence: tests `level-oracle-agreement`, `level-equiv-is-equivalence`, `level-l
 All rules below are [MATH] unless marked otherwise.
 
 - The checker has one inference mode, and that mode always checks every premise [ARCH] (SOUNDNESS.md R-K-4).
-- The checker infers a type; it does not check against an expected type. Checking `e : T` means inferring T' and requiring `T ≡ T'` (`check-expr`).
+- The checker infers a type; it does not check against an expected type. Checking `e : T` means inferring T' and requiring `T ≡ T'` (`check-expr`, declarative rule **T-CONV**: `Γ ⊢ e : T'` and `T' ≡ T` ⟹ `Γ ⊢ e : T`).
 - "whnf" is weak-head normalisation (§5).
 - `Γ ⊢ e : Sort u` written as a premise means: infer T, then whnf T must be `Sort u`. Otherwise REJECT (`ensure-sort`).
 
@@ -463,6 +463,8 @@ The judgment `Γ ⊢ a ≡ b` is the least congruence that contains the rules be
 | Tag | Rule |
 |---|---|
 | C-REFL | `e ≡ e` (alpha-equivalent terms). |
+| C-SYMM | `a ≡ b` ⟹ `b ≡ a` (symmetry closure). |
+| C-TRANS | `a ≡ b`, `b ≡ c` ⟹ `a ≡ c` (transitivity closure). |
 | C-SORT | `u == v  ⟹  Sort u ≡ Sort v` (§3.2). |
 | C-CONST | `|ls| = |ls'|`, `lsᵢ == ls'ᵢ`  ⟹  `c.{ls} ≡ c.{ls'}` |
 | C-PI | `A ≡ A'`, `Γ, x:A ⊢ B[x] ≡ B'[x]`  ⟹  `(Πx:A.B) ≡ (Πx:A'.B')` |
