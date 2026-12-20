@@ -148,7 +148,7 @@ exec python3 -I "$ROOT/scripts/comprehension.py" propose-outline "$@"
         write_wrapper(bin_dir / "l4l-census", """#!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-exec python3 -I "$ROOT/scripts/census.py" --skip-controls "$@"
+exec "$ROOT/bin/ndjson-fast" census --bin-dir "$ROOT/bin" "$@"
 """)
         write_wrapper(bin_dir / "l4l-port-plan", """#!/bin/sh
 set -eu
@@ -185,14 +185,8 @@ case "$CMD" in
     FILE="$1"; NAME="$2"; shift 2
     exec "$ROOT/bin/kc-interp" {kfiles_rel} --check-export "$FILE" --show "$NAME" "$@"
     ;;
-  port-plan)
-    exec "$ROOT/bin/ndjson-fast" port-plan --bin-dir "$ROOT/bin" "$@"
-    ;;
-  badge)
-    exec "$ROOT/bin/ndjson-fast" badge --bin-dir "$ROOT/bin" "$@"
-    ;;
-  census)
-    exec python3 -I "$ROOT/scripts/census.py" --skip-controls "$@"
+  port-plan|badge|census)
+    exec "$ROOT/bin/ndjson-fast" "$CMD" --bin-dir "$ROOT/bin" "$@"
     ;;
   grade|propose-outline|referee-packet|check-outline|check-spec|slice|opaque-slice|opaque-probe|axiom-strata|bottlenecks)
     exec python3 -I "$ROOT/scripts/comprehension.py" "$CMD" "$@"
@@ -430,6 +424,16 @@ def self_test_bundle(tarball: pathlib.Path, bundle_name: str):
             cwd=td_path, env=env_no_py, capture_output=True, text=True,
         )
         assert pbd_bad.returncode == 1 and "SPOOF_DETECTED" in pbd_bad.stderr, pbd_bad.stderr
+
+        # 7. Pure C11 l4l-census test with zero Python in PATH!
+        cn_json = td_path / "census-nopy.json"
+        pcn = subprocess.run(
+            [str(broot / "bin" / "l4l-census"), poly, "-o", str(cn_json), "--jobs", "2"],
+            cwd=td_path, env=env_no_py, capture_output=True, text=True,
+        )
+        assert pcn.returncode == 0, f"zero-Python l4l-census failed:\n{pcn.stdout}\n{pcn.stderr}"
+        cnd = json.loads(cn_json.read_text(encoding="utf-8"))
+        assert cnd["engine"] == "ndjson-fast-c11" and cnd["corpora"][0]["badges"]["predicative_prop"] is True, cnd
 
     print("[dist-certifier] PASS: isolated zero-SBCL / zero-Lean self-test verified all bundled tools.")
 

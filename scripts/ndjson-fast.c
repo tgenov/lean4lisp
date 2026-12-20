@@ -4733,6 +4733,447 @@ static int cmd_badge(int argc, char **argv) {
     return 0;
 }
 
+/* =========================================================================
+ * Pure C11 Foundational Census & Target Opaque-Prune Profiler (census)
+ * ========================================================================= */
+
+typedef struct {
+    const char *name;
+    const char *rule;
+    const char *desc;
+} VariantMeta;
+
+static const VariantMeta CENSUS_VARIANTS[9] = {
+    { "no-proof-irrel",         "C-PROOF-IRREL (SPEC §6.4)", "Definitional proof irrelevance in Prop" },
+    { "no-eta",                 "C-ETA (SPEC §6.3)",         "Function eta conversion (fun x => f x == f)" },
+    { "no-k-iota",              "R-IOTA-K (SPEC §5.1)",      "K-like singleton iota reduction on non-constructor major premises" },
+    { "no-struct-eta",          "C-ETA-STRUCT / R-IOTA-ETA", "Structure eta conversion and recursor major expansion" },
+    { "no-unit-eta",            "C-UNIT (SPEC §6.3)",        "Zero-field structure definitional uniqueness" },
+    { "no-natop",               "R-NATOP (SPEC §5.3)",       "Hardware Bignum Nat.* reduction vs pure unary Nat.rec" },
+    { "no-quot-reduce",         "R-QUOT (SPEC §5.1)",        "Computational Quot.lift beta reduction on Quot.mk" },
+    { "no-impredicative-prop",  "T-PI-IMax / I-UNIV",        "Impredicative Prop quantification & impredicative Prop inductive fields" },
+    { "no-prop-singleton-elim", "I-ELIM (SPEC §7.7)",        "Large elimination from 1-constructor Prop singletons into Type" }
+};
+
+static const char *const BADGE_KEYS[11] = {
+    "choice_free", "axiom_free", "hott_k_free", "proof_irrel_free",
+    "fun_eta_free", "struct_eta_free", "unit_eta_free", "natop_free",
+    "quot_reduce_free", "predicative_prop", "prop_singleton_elim_free"
+};
+
+static void json_write_badges_obj(FILE *f, const bool b[11], const char *indent) {
+    fprintf(f, "{\n");
+    for (int i = 0; i < 11; i++) {
+        fprintf(f, "%s  \"%s\": %s%s\n", indent, BADGE_KEYS[i], b[i] ? "true" : "false", (i < 10) ? "," : "");
+    }
+    fprintf(f, "%s}", indent);
+}
+
+static void file_stem_c(const char *path, char *out, size_t out_sz) {
+    const char *slash = strrchr(path, '/');
+    const char *base = slash ? (slash + 1) : path;
+    const char *dot = strrchr(base, '.');
+    size_t len = dot ? (size_t)(dot - base) : strlen(base);
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(out, base, len);
+    out[len] = '\0';
+}
+
+static void profile_one_corpus_json_c(FILE *jf, const char *label, const char *cpath,
+                                      const char *disp_file, const char *target_name,
+                                      const char *base_bin, char vbins[9][PATH_MAX],
+                                      int jobs, const StrList *interface_axioms,
+                                      const OpaquePruneInfo *sealed_meta,
+                                      bool out_badges[11], uint32_t *out_total) {
+    struct stat st;
+    bool is_large = (stat(cpath, &st) == 0 && st.st_size > 50000000LL);
+    printf("[OP-7] Sweeping corpus %s (%s)...\n", label, disp_file);
+    fflush(stdout);
+
+    SweepResult base_sw;
+    run_tsv_sweep_c(base_bin, cpath, jobs, 0, true, true, &base_sw);
+
+    /* Compute census.py-compatible axiom strata excluding interface_axioms */
+    uint32_t st_ax_free = 0, st_prop_only = 0, st_prop_quot = 0, st_class_std = 0, st_other = 0;
+    StrList nonstd_used = {0};
+    char axname[1024];
+    for (size_t i = 0; i < base_sw.n_rows; i++) {
+        const VerdictRow *vr = &base_sw.rows[i];
+        if (vr->status != V_ACCEPTED) continue;
+        bool hp = false, hq = false, hc = false, ho = false, any = false;
+        if (vr->axioms_csv && *vr->axioms_csv) {
+            char *cp = xstrdup(vr->axioms_csv);
+            for (char *tok = strtok(cp, ","); tok; tok = strtok(NULL, ",")) {
+                if (!*tok || tok[0] == 'E') continue;
+                decode_vkey_c(tok, axname, sizeof(axname));
+                if (interface_axioms && sl_contains(interface_axioms, axname)) continue;
+                any = true;
+                if (strcmp(axname, "propext") == 0) hp = true;
+                else if (strcmp(axname, "Quot.sound") == 0) hq = true;
+                else if (strcmp(axname, "Classical.choice") == 0) hc = true;
+                else { ho = true; sl_push_unique(&nonstd_used, axname); }
+            }
+            free(cp);
+        }
+        if (!any) st_ax_free++;
+        else if (ho) st_other++;
+        else if (hc) st_class_std++;
+        else if (hq) st_prop_quot++;
+        else if (hp) st_prop_only++;
+    }
+    sl_sort(&nonstd_used);
+    printf("  baseline: %u/%u accepted in %.2fs (axiom_free=%u, classical=%u, other=%u)\n",
+           base_sw.accepted, base_sw.total, base_sw.wall_sec, st_ax_free, st_class_std, st_other);
+    fflush(stdout);
+
+    ExportDB dag_db;
+    uint32_t *dag_offs = NULL, *dag_edges = NULL;
+    if (!is_large) {
+        load_export_ex(&dag_db, cpath, false, true);
+        uint8_t *a1 = (uint8_t *)xmalloc(dag_db.n_decls + 1);
+        memset(a1, 1, dag_db.n_decls + 1);
+        uint8_t *z0 = (uint8_t *)xcalloc(dag_db.n_decls + 1, 1);
+        extract_decl_adj(&dag_db, a1, z0, &dag_offs, &dag_edges, NULL, NULL);
+        free(a1); free(z0);
+    }
+
+    SweepResult vsw[9];
+    ChokepointRec *vrk[9] = {0};
+    size_t vnrk[9] = {0};
+    for (int v = 0; v < 9; v++) {
+        int vf = (strcmp(CENSUS_VARIANTS[v].name, "no-natop") == 0 || is_large) ? 2000000 : 0;
+        run_tsv_sweep_c(vbins[v], cpath, jobs, vf, false, !is_large, &vsw[v]);
+        if (!is_large && (vsw[v].direct_rejected > 0 || vsw[v].unknown_resource > 0 || vsw[v].unknown_other > 0)) {
+            vnrk[v] = compute_dag_cascade_c(&dag_db, dag_offs, dag_edges, &vsw[v], target_name, &vrk[v]);
+        }
+        double pct = vsw[v].total ? (100.0 * (double)vsw[v].accepted / (double)vsw[v].total) : 0.0;
+        const char *top_nm = (vnrk[v] > 0) ? vrk[v][0].decl : "none";
+        printf("  %-22s: %6u/%u (%6.2f%%) rej=%4u dep=%5u res=%4u top=%s (%.2fs)\n",
+               CENSUS_VARIANTS[v].name, vsw[v].accepted, vsw[v].total, pct,
+               vsw[v].direct_rejected, vsw[v].unknown_dependency, vsw[v].unknown_resource,
+               top_nm, vsw[v].wall_sec);
+        fflush(stdout);
+    }
+
+    out_badges[0]  = (st_class_std == 0 && st_other == 0);                     /* choice_free */
+    out_badges[1]  = (base_sw.accepted == st_ax_free);                         /* axiom_free */
+    out_badges[2]  = (vsw[2].direct_rejected == 0);                            /* hott_k_free */
+    out_badges[3]  = (vsw[0].direct_rejected == 0);                            /* proof_irrel_free */
+    out_badges[4]  = (vsw[1].direct_rejected == 0);                            /* fun_eta_free */
+    out_badges[5]  = (vsw[3].direct_rejected == 0);                            /* struct_eta_free */
+    out_badges[6]  = (vsw[4].direct_rejected == 0);                            /* unit_eta_free */
+    out_badges[7]  = (vsw[5].direct_rejected == 0 && vsw[5].unknown_resource == 0); /* natop_free */
+    out_badges[8]  = (vsw[6].direct_rejected == 0);                            /* quot_reduce_free */
+    out_badges[9]  = (vsw[7].direct_rejected == 0);                            /* predicative_prop */
+    out_badges[10] = (vsw[8].direct_rejected == 0);                            /* prop_singleton_elim_free */
+    if (out_total) *out_total = base_sw.total;
+
+    if (jf) {
+        double bpct = base_sw.total ? (100.0 * (double)base_sw.accepted / (double)base_sw.total) : 0.0;
+        fprintf(jf, "    {\n");
+        fprintf(jf, "      \"corpus\": "); json_write_str(jf, label); fprintf(jf, ",\n");
+        fprintf(jf, "      \"file\": "); json_write_str(jf, disp_file); fprintf(jf, ",\n");
+        if (target_name && *target_name) {
+            fprintf(jf, "      \"target\": "); json_write_str(jf, target_name); fprintf(jf, ",\n");
+        }
+        if (sealed_meta && sealed_meta->active) {
+            fprintf(jf, "      \"provider_slice_decls\": %u,\n", sealed_meta->provider_slice_decls);
+            fprintf(jf, "      \"sealed_defs\": [");
+            for (size_t i = 0; i < sealed_meta->n_sealed_defs; i++) {
+                fprintf(jf, "%s{\"name\": ", i ? ", " : "");
+                json_write_str(jf, sealed_meta->sealed_defs[i].name);
+                fputs(", \"type_sha256\": ", jf);
+                json_write_str(jf, sealed_meta->sealed_defs[i].type_sha256);
+                fputc('}', jf);
+            }
+            fprintf(jf, "],\n");
+        }
+        fprintf(jf, "      \"badges\": ");
+        json_write_badges_obj(jf, out_badges, "      ");
+        fprintf(jf, ",\n      \"baseline\": {\n");
+        fprintf(jf, "        \"exit_code\": %d,\n", base_sw.exit_code);
+        fprintf(jf, "        \"wall_sec\": %.3f,\n", base_sw.wall_sec);
+        fprintf(jf, "        \"total\": %u,\n", base_sw.total);
+        fprintf(jf, "        \"accepted\": %u,\n", base_sw.accepted);
+        fprintf(jf, "        \"accepted_pct\": %.2f,\n", bpct);
+        fprintf(jf, "        \"direct_rejected\": %u,\n", base_sw.direct_rejected);
+        fprintf(jf, "        \"unknown_dependency\": %u,\n", base_sw.unknown_dependency);
+        fprintf(jf, "        \"unknown_resource\": %u,\n", base_sw.unknown_resource);
+        fprintf(jf, "        \"unknown_other\": %u,\n", base_sw.unknown_other);
+        fprintf(jf, "        \"axiom_strata\": {\n");
+        fprintf(jf, "          \"axiom_free\": %u,\n", st_ax_free);
+        fprintf(jf, "          \"propext_only\": %u,\n", st_prop_only);
+        fprintf(jf, "          \"propext_quot\": %u,\n", st_prop_quot);
+        fprintf(jf, "          \"classical_std\": %u,\n", st_class_std);
+        fprintf(jf, "          \"other_axioms\": %u\n", st_other);
+        fprintf(jf, "        },\n");
+        fprintf(jf, "        \"non_standard_axioms_used\": [");
+        for (size_t i = 0; i < nonstd_used.len; i++) {
+            if (i > 0) fputs(", ", jf);
+            json_write_str(jf, nonstd_used.items[i]);
+        }
+        fprintf(jf, "]\n      },\n");
+        fprintf(jf, "      \"variants\": {\n");
+        for (int v = 0; v < 9; v++) {
+            double vpct = vsw[v].total ? (100.0 * (double)vsw[v].accepted / (double)vsw[v].total) : 0.0;
+            fprintf(jf, "        \"%s\": {\n", CENSUS_VARIANTS[v].name);
+            fprintf(jf, "          \"rule\": "); json_write_str(jf, CENSUS_VARIANTS[v].rule); fprintf(jf, ",\n");
+            fprintf(jf, "          \"description\": "); json_write_str(jf, CENSUS_VARIANTS[v].desc); fprintf(jf, ",\n");
+            fprintf(jf, "          \"exit_code\": %d,\n", vsw[v].exit_code);
+            fprintf(jf, "          \"wall_sec\": %.3f,\n", vsw[v].wall_sec);
+            fprintf(jf, "          \"total\": %u,\n", vsw[v].total);
+            fprintf(jf, "          \"accepted\": %u,\n", vsw[v].accepted);
+            fprintf(jf, "          \"accepted_pct\": %.2f,\n", vpct);
+            fprintf(jf, "          \"direct_rejected\": %u,\n", vsw[v].direct_rejected);
+            fprintf(jf, "          \"unknown_dependency\": %u,\n", vsw[v].unknown_dependency);
+            fprintf(jf, "          \"unknown_resource\": %u,\n", vsw[v].unknown_resource);
+            fprintf(jf, "          \"unknown_other\": %u,\n", vsw[v].unknown_other);
+            fprintf(jf, "          \"total_root_chokepoints\": %zu,\n", vnrk[v]);
+            size_t lim = vnrk[v] < 32 ? vnrk[v] : 32;
+            fprintf(jf, "          \"root_chokepoints\": [");
+            for (size_t i = 0; i < lim; i++) {
+                if (i > 0) fputs(", ", jf);
+                json_write_str(jf, vrk[v][i].decl);
+            }
+            fprintf(jf, "],\n          \"ranked_chokepoints\": [");
+            for (size_t i = 0; i < lim; i++) {
+                fprintf(jf, "%s\n            ", i ? "," : "");
+                json_write_chokepoint(jf, &vrk[v][i], "            ");
+            }
+            fprintf(jf, "%s]\n        }%s\n", lim ? "\n          " : "", (v < 8) ? "," : "");
+        }
+        fprintf(jf, "      }\n    }");
+    }
+
+    for (int v = 0; v < 9; v++) {
+        for (size_t i = 0; i < vnrk[v]; i++) free_chokepoint(&vrk[v][i]);
+        free(vrk[v]);
+        free_sweep_result(&vsw[v]);
+    }
+    if (!is_large) {
+        free(dag_edges); free(dag_offs);
+        free_export(&dag_db);
+    }
+    sl_free(&nonstd_used);
+    free_sweep_result(&base_sw);
+}
+
+static int cmd_census(int argc, char **argv) {
+    StrList files = {0};
+    const char *target_name = NULL;
+    bool opaque_prune = false;
+    int max_opaque_cands = 64;
+    const char *opaque_prefix = NULL;
+    bool quick = false;
+    const char *json_out = NULL;
+    const char *bin_dir_opt = NULL;
+    int jobs = 16;
+
+    for (int i = 2; i < argc; i++) {
+        const char *a = argv[i];
+        if (strcmp(a, "--target") == 0 && i + 1 < argc) target_name = argv[++i];
+        else if (strcmp(a, "--opaque-prune") == 0) opaque_prune = true;
+        else if (strcmp(a, "--max-opaque-candidates") == 0 && i + 1 < argc) max_opaque_cands = atoi(argv[++i]);
+        else if (strcmp(a, "--opaque-prefix") == 0 && i + 1 < argc) opaque_prefix = argv[++i];
+        else if (strcmp(a, "--skip-controls") == 0) { /* pure C11 mode skips Python control builder */ }
+        else if (strcmp(a, "--quick") == 0) quick = true;
+        else if ((strcmp(a, "-o") == 0 || strcmp(a, "--out") == 0) && i + 1 < argc) json_out = argv[++i];
+        else if (strcmp(a, "--jobs") == 0 && i + 1 < argc) jobs = atoi(argv[++i]);
+        else if (strcmp(a, "--bin-dir") == 0 && i + 1 < argc) bin_dir_opt = argv[++i];
+        else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
+            printf("usage: ndjson-fast census [FILE.ndjson ...] [--target THM [--opaque-prune]] [-o OUT.json] [--quick] [--jobs N]\n");
+            sl_free(&files);
+            return 0;
+        } else if (a[0] == '-') {
+            fprintf(stderr, "error: unknown flag: %s\n", a);
+            sl_free(&files);
+            return 4;
+        } else {
+            sl_push_unique(&files, a);
+        }
+    }
+
+    if (opaque_prune && (!target_name || !*target_name)) {
+        fprintf(stderr, "error: --opaque-prune requires --target THM\n");
+        sl_free(&files);
+        return 4;
+    }
+    if (target_name && *target_name && files.len != 1) {
+        fprintf(stderr, "error: --target THM requires exactly one input NDJSON file\n");
+        sl_free(&files);
+        return 4;
+    }
+
+    if (files.len == 0) {
+        const char *defs[4] = {
+            "test/data/export/poly-id.ndjson",
+            "corpus/arena/good/init-prelude.ndjson",
+            "build/O_LVL_2.ndjson",
+            quick ? NULL : "corpus/modules/Init.ndjson"
+        };
+        for (int i = 0; i < 4; i++) {
+            struct stat st;
+            if (defs[i] && stat(defs[i], &st) == 0 && S_ISREG(st.st_mode))
+                sl_push_unique(&files, defs[i]);
+        }
+        if (!json_out) json_out = "build/census-report.json";
+    }
+
+    for (size_t i = 0; i < files.len; i++) {
+        struct stat st;
+        if (stat(files.items[i], &st) != 0 || !S_ISREG(st.st_mode)) {
+            fprintf(stderr, "error: file not found: %s\n", files.items[i]);
+            sl_free(&files);
+            return 4;
+        }
+    }
+
+    L4LPaths lp;
+    init_l4l_paths(&lp, argv[0], bin_dir_opt);
+    char base_bin[PATH_MAX], vbins[9][PATH_MAX];
+    ensure_kc_native_c(&lp, base_bin, sizeof(base_bin));
+    for (int v = 0; v < 9; v++)
+        ensure_variant_bin_c(&lp, CENSUS_VARIANTS[v].name, vbins[v], sizeof(vbins[v]));
+
+    FILE *jf = NULL;
+    if (json_out && *json_out) {
+        ensure_parent_dir(json_out);
+        jf = fopen(json_out, "w");
+        if (!jf) { perror(json_out); sl_free(&files); return 1; }
+        fprintf(jf, "{\n  \"engine\": \"ndjson-fast-c11\",\n  \"variants\": [\n");
+        for (int v = 0; v < 9; v++) {
+            fprintf(jf, "    {\"name\": "); json_write_str(jf, CENSUS_VARIANTS[v].name);
+            fputs(", \"rule\": ", jf); json_write_str(jf, CENSUS_VARIANTS[v].rule);
+            fputs(", \"description\": ", jf); json_write_str(jf, CENSUS_VARIANTS[v].desc);
+            fprintf(jf, "}%s\n", (v < 8) ? "," : "");
+        }
+        fprintf(jf, "  ],\n  \"target\": ");
+        json_write_str(jf, target_name);
+        fprintf(jf, ",\n  \"corpora\": [\n");
+    }
+
+    if (target_name && *target_name) {
+        const char *src_path = files.items[0];
+        const char *tmp_base = getenv("TMPDIR");
+        if (!tmp_base || !*tmp_base) tmp_base = "/tmp";
+        char td_dir[PATH_MAX];
+        snprintf(td_dir, sizeof(td_dir), "%s/l4l-census-XXXXXX", tmp_base);
+        if (!mkdtemp(td_dir)) { perror("mkdtemp"); if (jf) fclose(jf); sl_free(&files); return 1; }
+
+        char tslice[PATH_MAX];
+        path_join_c(tslice, sizeof(tslice), td_dir, "target.slice.ndjson");
+        {
+            ExportDB raw_db;
+            load_export_ex(&raw_db, src_path, true, true);
+            uint32_t td1 = find_decl_by_str(&raw_db, target_name);
+            if (!td1) {
+                fprintf(stderr, "error: target '%s' not found in %s\n", target_name, src_path);
+                free_export(&raw_db);
+                (void)rmdir(td_dir);
+                if (jf) fclose(jf);
+                sl_free(&files);
+                return 1;
+            }
+            uint32_t root = td1 - 1;
+            uint64_t sdecls = emit_slice_from_masks(&raw_db, tslice, &root, 1, NULL, NULL, NULL, true);
+            free_export(&raw_db);
+            printf("[OP-7] Target slice %s: %" PRIu64 " reachable declarations.\n", target_name, sdecls);
+        }
+
+        char stem[256], lbl1[512], lbl2[560];
+        file_stem_c(src_path, stem, sizeof(stem));
+        snprintf(lbl1, sizeof(lbl1), "%s:%s", stem, target_name);
+
+        bool b_before[11] = {0}, b_after[11] = {0};
+        uint32_t tot_before = 0, tot_after = 0;
+        profile_one_corpus_json_c(jf, lbl1, tslice, src_path, target_name,
+                                  base_bin, vbins, jobs, NULL, NULL, b_before, &tot_before);
+
+        OpaquePruneInfo op_info = {0};
+        if (opaque_prune) {
+            ExportDB bdb;
+            load_export_ex(&bdb, tslice, true, true);
+            char upper_nd[PATH_MAX];
+            int rc_op = run_opaque_pre_prune_c(&bdb, target_name, opaque_prefix, max_opaque_cands,
+                                               base_bin, jobs, td_dir, upper_nd, sizeof(upper_nd), &op_info);
+            free_export(&bdb);
+            if (rc_op != 0) {
+                (void)unlink(tslice); (void)rmdir(td_dir);
+                if (jf) fclose(jf);
+                sl_free(&files);
+                return rc_op;
+            }
+            StrList iface_axs = {0};
+            for (size_t i = 0; i < op_info.n_sealed_defs; i++)
+                sl_push_unique(&iface_axs, op_info.sealed_defs[i].name);
+            if (jf) fputs(",\n", jf);
+            snprintf(lbl2, sizeof(lbl2), "%s:%s:opaque-pruned", stem, target_name);
+            profile_one_corpus_json_c(jf, lbl2, upper_nd, src_path, target_name,
+                                      base_bin, vbins, jobs, &iface_axs, &op_info, b_after, &tot_after);
+            sl_free(&iface_axs);
+            (void)unlink(upper_nd);
+        }
+
+        if (jf) {
+            fputs("\n  ]", jf);
+            if (opaque_prune) {
+                fprintf(jf, ",\n  \"opaque_prune_comparison\": {\n");
+                fprintf(jf, "    \"target\": "); json_write_str(jf, target_name); fprintf(jf, ",\n");
+                fprintf(jf, "    \"base_slice_decls\": %u,\n", tot_before);
+                fprintf(jf, "    \"opaque_upper_decls\": %u,\n", tot_after);
+                fprintf(jf, "    \"provider_slice_decls\": %u,\n", op_info.provider_slice_decls);
+                fprintf(jf, "    \"sealed_def_count\": %zu,\n", op_info.n_sealed_defs);
+                fprintf(jf, "    \"sealed_defs\": [");
+                for (size_t i = 0; i < op_info.n_sealed_defs; i++) {
+                    fprintf(jf, "%s{\"name\": ", i ? ", " : "");
+                    json_write_str(jf, op_info.sealed_defs[i].name);
+                    fputs(", \"type_sha256\": ", jf);
+                    json_write_str(jf, op_info.sealed_defs[i].type_sha256);
+                    fputc('}', jf);
+                }
+                fprintf(jf, "],\n    \"badges_before\": ");
+                json_write_badges_obj(jf, b_before, "    ");
+                fprintf(jf, ",\n    \"badges_after_opaque_prune\": ");
+                json_write_badges_obj(jf, b_after, "    ");
+                fprintf(jf, ",\n    \"badges_unlocked\": [");
+                bool first = true;
+                for (int i = 0; i < 11; i++) {
+                    if (b_after[i] && !b_before[i]) {
+                        if (!first) fputs(", ", jf);
+                        json_write_str(jf, BADGE_KEYS[i]);
+                        first = false;
+                    }
+                }
+                fprintf(jf, "]\n  }");
+            }
+            fputs("\n}\n", jf);
+            fclose(jf);
+            printf("[OP-7] Wrote target foundational census to %s.\n", json_out);
+        }
+        free_opaque_prune_info(&op_info);
+        (void)unlink(tslice);
+        (void)rmdir(td_dir);
+        sl_free(&files);
+        return 0;
+    }
+
+    for (size_t i = 0; i < files.len; i++) {
+        char stem[256];
+        file_stem_c(files.items[i], stem, sizeof(stem));
+        bool b_cur[11] = {0};
+        if (jf && i > 0) fputs(",\n", jf);
+        profile_one_corpus_json_c(jf, stem, files.items[i], files.items[i], NULL,
+                                  base_bin, vbins, jobs, NULL, NULL, b_cur, NULL);
+    }
+    if (jf) {
+        fputs("\n  ]\n}\n", jf);
+        fclose(jf);
+        printf("[OP-7] Wrote certified foundational census to %s.\n", json_out);
+    }
+    sl_free(&files);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "port-plan") == 0) {
         return cmd_port_plan(argc, argv);
@@ -4740,8 +5181,11 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "badge") == 0) {
         return cmd_badge(argc, argv);
     }
+    if (argc >= 2 && strcmp(argv[1], "census") == 0) {
+        return cmd_census(argc, argv);
+    }
     if (argc < 3) {
-        fprintf(stderr, "usage: ndjson-fast (stats FILE | spine FILE [TOP_N] | slice FILE TARGET[,T2...] OUT.ndjson [--stop-axioms A,B] [--opaque D1,D2] | port-plan FILE [OPTS...] | badge FILE [OPTS...])\n");
+        fprintf(stderr, "usage: ndjson-fast (stats FILE | spine FILE [TOP_N] | slice FILE TARGET[,T2...] OUT.ndjson [--stop-axioms A,B] [--opaque D1,D2] | port-plan FILE [OPTS...] | badge FILE [OPTS...] | census [FILE...] [OPTS...])\n");
         return 1;
     }
     ExportDB db;

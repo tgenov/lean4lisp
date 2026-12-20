@@ -3,6 +3,7 @@
 forbidden-axiom, and adversarial honesty-guard tests for `lean4lisp port-plan`
 (Product Phase 2).
 """
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -37,8 +38,11 @@ def run_pp(args, expect_rc=0):
 def main():
     ntp = load_mod("gen_ntp", "scripts/gen-no-trusted-prelude.py")
     census = load_mod("l4l_census", "scripts/census.py")
-    base_bin = census.ensure_kc_native()
-    hott_bin = census.compile_one_variant("profile-hott")
+    base_bin, _ = census.ensure_all_variants()
+    comp_profs = ("profile-hott", "profile-rocq", "profile-agda", "profile-pure-mltt")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(comp_profs)) as ex:
+        prof_bins = dict(zip(comp_profs, ex.map(census.compile_one_variant, comp_profs)))
+    hott_bin = prof_bins["profile-hott"]
 
     with tempfile.TemporaryDirectory(prefix="l4l-test-port-plan-") as td:
         # ------------------------------------------------------------------
@@ -358,7 +362,26 @@ def main():
         assert p8_pin_bad.returncode == 1 and "SPOOF_DETECTED" in p8_pin_bad.stderr, p8_pin_bad.stderr
         print("  PASS: C11 `ndjson-fast badge` emitted 6 SVGs + BADGES.md + scorecard.json and enforced Pollack SHA-256 pin!")
 
-    print("\nALL PORT-PLAN & BADGE TESTS (PP-1 .. PP-8) PASSED.")
+        # ------------------------------------------------------------------
+        # [PP-9] Pure C11 `ndjson-fast census` with `--target` & `--opaque-prune`
+        # ------------------------------------------------------------------
+        print("[PP-9] Testing pure C11 `ndjson-fast census --target --opaque-prune`...")
+        c9_json = os.path.join(td, "pp9-census.json")
+        p9 = subprocess.run(
+            [str(ROOT / "build" / "ndjson-fast"), "census", pp4_nd,
+             "--target", "AbstractClient", "--opaque-prune", "--jobs", "2", "-o", c9_json],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        assert p9.returncode == 0, p9.stdout + p9.stderr
+        r9 = json.loads(pathlib.Path(c9_json).read_text(encoding="utf-8"))
+        assert r9["engine"] == "ndjson-fast-c11", r9
+        opc9 = r9["opaque_prune_comparison"]
+        assert opc9["badges_before"]["proof_irrel_free"] is False, opc9
+        assert opc9["badges_after_opaque_prune"]["proof_irrel_free"] is True, opc9
+        assert "proof_irrel_free" in opc9["badges_unlocked"], opc9
+        print("  PASS: pure C11 `ndjson-fast census --opaque-prune` unlocked `proof_irrel_free` badge!")
+
+    print("\nALL PORT-PLAN, BADGE & C11 CENSUS TESTS (PP-1 .. PP-9) PASSED.")
     return 0
 
 

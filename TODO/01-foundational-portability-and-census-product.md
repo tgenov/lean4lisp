@@ -11,9 +11,11 @@ Until now, foundational compatibility questions in Lean 4 ("Is this proof constr
 - **Coarse `#print axioms`** (which is completely blind to **definitional rules** baked into conversion: `K`-like $\iota$-reduction, definitional proof irrelevance `C-PROOF-IRREL`, function/structure/unit $\eta$, and `R-NATOP` hardware evaluation over $\delta$-opaque `WellFounded.fix`), or
 - **Folklore / guesswork** ("Lean uses proof irrelevance and `K`, so Lean libraries can't move to HoTT").
 
-Lean4Lisp's parametric compiled kernel variants (`build/kc-variant-*`, generated from zero-TCB overlays on `kernel/*.kc`) turn foundational dependence into **fast, kernel-certified ground truth**—and our first sweep of Lean 4 `Init` (`58,547` declarations) immediately revealed a striking power-law structure:
-- **52,673** declarations fail under `no-k-iota`, yet **only 7** are direct root `REJECTED [KERNEL-RULE]` failures (`52,666` are pure transitive fallout!).
-- **6,041** declarations fail under `no-unit-eta`, yet **only 3** are direct root failures!
+Lean4Lisp's parametric compiled kernel variants (`build/kc-variant-*`, generated from zero-TCB overlays on `kernel/*.kc`) turn foundational dependence into **fast, kernel-certified ground truth**—and our 9-variant C11 sweep of Lean 4 `Init` (`58,547` declarations) immediately revealed a striking power-law structure:
+- **41,036** declarations fail under `no-k-iota` (`R-IOTA-K`, preserving Martin-Löf $J$-elimination), yet **only 2 (`eq_of_heq` and `cast_eq`)** are direct root `REJECTED [KERNEL-RULE]` failures (`41,034` are pure transitive fallout!).
+- **6,400** declarations fail under `no-unit-eta`, yet **only 3** are direct root failures!
+- **24,738** declarations fail under `no-quot-reduce` (`R-QUOT`), yet **only 8** are direct root failures!
+- **46,599** declarations fail under `no-prop-singleton-elim` (`Prop -> Type`), yet **only 22** are direct root failures (exclusively `Eq`/`HEq` transport & `Acc`/`WellFounded.fixF` recursion)!
 - **25,531** declarations fail under `no-eta`, yet **only 77** are direct root failures!
 - **804** declarations fail with hard type errors under `no-natop` because `Nat.div`/`mod`/`gcd`/bitwise rely on `R-NATOP` across $\delta$-opaque `ThmK` accessibility proofs.
 
