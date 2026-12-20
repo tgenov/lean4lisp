@@ -14,10 +14,13 @@ Rather than guessing foundational dependencies by scanning syntax trees, `lean4l
 |---|---|---|---|
 | `no-proof-irrel` | `(proof-irrel? s a b) -> (False)` | `C-PROOF-IRREL` (§6.4) | `p1 = p2` for `p1 p2 : P : Prop` |
 | `no-eta` | `(eta? s a b) -> (False)` | `C-ETA` (§6.3) | `(fun x => f x) = f` |
-| `no-k-iota` | `(k-like? env ind) -> (False)` | `I-K` (§7.7) | `tutorial/099_ruleK.ndjson` |
+| `no-k-iota` | `(k-major s induct np major) -> major` | `R-IOTA-K` (§5.1) | `tutorial/099_ruleK.ndjson` (while accepting pure MLTT $J$-elim) |
 | `no-struct-eta` | `(eta-struct? ...) -> (False)`, `(eta-major ... major) -> major` | `C-ETA-STRUCT` / `R-IOTA-ETA` | `tutorial/112_structEta.ndjson` |
 | `no-unit-eta` | `(unit-like? s a b) -> (False)` | `C-UNIT` (§6.3) | `a = b` for `a b : MyUnit` |
 | `no-natop` | `(natop-step ...) -> (None)` | `R-NATOP` (§5.3) | `Nat.mul 400 400 = 160000` (25k fuel) |
+| `no-quot-reduce` | `(quot-step s env head rev-args) -> (None)` | `R-QUOT` (§5.1) | `Quot.lift f h (Quot.mk r a) = f a` |
+| `no-impredicative-prop` | `infer-pi` `(IMax -> Max)`, predicative `check-kind`, `ctor-fields-for` `(level<= sl lvl)` | `T-PI` / `I-UNIV` | `(∀ P : Prop, P -> P) : Prop` |
+| `no-prop-singleton-elim` | `infer-const` forbids 1-ctor `Prop` `RecK` at `l_elim != 0` | `I-ELIM` (§7.7) | `Eq.rec.{1, 1}` transport into `Nat` (while accepting `Eq.rec.{0, 1}`) |
 
 Every variant passes positive pure Martin-Löf polymorphic control (`test/data/export/poly-id.ndjson`, `4/4 ACCEPTED`) and rejects its targeted negative control while baseline `build/kc-native` accepts all 6 controls.
 
@@ -91,3 +94,18 @@ For each variant, `rej` counts **direct root kernel rejections** (the exact decl
    Across all `58,547` declarations of `Init`, `K`-like elimination (`I-K`) is claimed by only **7** inductive blocks (`Eq`, `HEq`, `True`, `Std.LeftIdentity`, `Std.RightIdentity`, `Lean.Meta.CheckTactic.CheckGoalType`, plus `Quot` via `Eq`), unit $\eta$ (`C-UNIT`) is used directly in only **3** declarations, and function $\eta$ (`C-ETA`) is used directly in only **77** declarations (`funext` alone in `init-prelude`). External proof translators can target these exact `root_chokepoints` emitted by `lean4lisp census`.
 3. **Avoids premature `C-UNIT` removal:**
    While `no-unit-eta` shows `0` rejections on `init-prelude` (`1,840` decls) and `O_LVL_2` (`4,207` decls), full `Init` uncovers `3` load-bearing uses cascading to `6,038` dependents—confirming `unit-like?` in `kernel/defeq.kc` must remain in the kernel.
+
+---
+
+## 5. Multi-Round What-If Shim Surgery (`ndjson-fast port-plan`, Product Phase 2)
+
+Refining `no-k-iota` in [`meta/variant.lisp`](../../meta/variant.lisp) from `(k-like? blk) -> (False)` (which rejected `Eq`'s exported `"k": true` JSON claim header before any proof term ran) to `(k-major s induct np major) -> major` (disabling `R-IOTA-K` reduction on non-constructor majors while preserving HoTT-valid Martin-Löf $J$-elimination on `Eq.refl`), and running the pure C11 iterative shim planner (`./build/ndjson-fast port-plan`, [`scripts/ndjson-fast.c`](../../scripts/ndjson-fast.c)) across all `1,840` declarations of `init-prelude.ndjson` yields certified portability slices in seconds:
+
+| Target Profile | Initial Decls | Ported Decls Certified | Peeling Rounds | Total Shims | Exact Minimal Interface Shims Discovered |
+|---|---:|---:|---:|---:|---|
+| **`no-k-iota`** | 1,840 | **1,840 (100.00%)** | 2 | **1** | `eq_of_heq` *(sole `R-IOTA-K` root in `Init.Prelude`, unblocking 730 dependents!)* |
+| **`constructive`** | 1,840 | **1,838 (99.89%)** | 1 | **1** | `Classical.ofNonempty` *(severs `Classical.choice`)* |
+| **`hott`** (`profile-hott`) | 1,840 | **1,837 (99.84%)** | 4 | **8** | R0: `funext` (`Quot.sound`), `Classical.ofNonempty` (`Classical.choice`); R1: `eq_of_heq` (`R-IOTA-K`), `And.casesOn` (`C-PROOF-IRREL`); R2: `Nat.modCore_lt`, `Fin.eq_of_val_eq`, `Char.ext` (`C-PROOF-IRREL`); R3: `String.decEq` (`C-PROOF-IRREL`) |
+| **`rocq`** (`profile-rocq`) | 1,840 | **1,838 (99.89%)** | 4 | **9** | Same 8 declarations (`funext` failing `R-QUOT` on Round 1 instead of Round 0) **+ `True.casesOn`** *(3-way joint redundancy: only fails when `C-PROOF-IRREL`, `R-IOTA-K`, and `C-UNIT` are all disabled simultaneously!)* |
+| **`no-quot-reduce`** | 1,840 | **1,840 (100.00%)** | 2 | **1** | `funext` *(sole direct computational `R-QUOT` user in `Init.Prelude`, blocking 3 dependents)* |
+| **`no-prop-singleton-elim`** | 1,840 | **1,840 (100.00%)** | 5 | **33** | R1 (8): `Eq.ndrec`, `cast`, `Eq.casesOn`, `Eq.recOn`, `HEq.casesOn`, `HEq.recOn`, `instTransEq`, `instTransEq_1`; R2 (1): `eq_of_heq` (`+707` decls!); R3–R4 (24): `Lean.{ParserDescr,Syntax,Name,SourceInfo}.*.noConfusion` |

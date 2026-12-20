@@ -25,8 +25,8 @@
     :overrides '(("eta?" "(False)")))
    (make-kernel-variant
     :name "no-k-iota"
-    :doc "Disable K-like inductive elimination flag (SPEC §7.7 I-K)."
-    :overrides '(("k-like?" "(False)")))
+    :doc "Disable K-like singleton iota reduction on non-constructor major premises (SPEC §5.1 R-IOTA-K)."
+    :overrides '(("k-major" "major")))
    (make-kernel-variant
     :name "no-struct-eta"
     :doc "Disable structure eta in defeq and iota major expansion (SPEC §6.3 C-ETA-STRUCT, §5.1 R-IOTA-ETA)."
@@ -39,7 +39,162 @@
    (make-kernel-variant
     :name "no-natop"
     :doc "Disable hardware Nat.* literal reduction, forcing pure unary Nat.rec iota (SPEC §5.3 R-NATOP)."
-    :overrides '(("natop-step" "(None)"))))
+    :overrides '(("natop-step" "(None)")))
+   (make-kernel-variant
+    :name "no-quot-reduce"
+    :doc "Disable computational Quot.lift / Quot.ind beta reduction (SPEC §5.1 R-QUOT)."
+    :overrides '(("quot-step" "(None)")))
+   (make-kernel-variant
+    :name "no-impredicative-prop"
+    :doc "Disable impredicative Prop quantification (IMax -> Max) and impredicative Prop inductive fields (Phase 3)."
+    :overrides '(("infer-pi"
+                  "(let* ((u (ensure-sort s (infer s d)))
+                          (k (scope-depth s))
+                          (inner (scope-push s (LocalDecl d)))
+                          (v (ensure-sort inner (infer inner (open-body b k)))))
+                     (Sort (Max u v)))")
+                 ("check-kind"
+                  "(match kind
+                     ((AxiomK) (ensure-sort s (infer s type)))
+                     ((DefK) (check-typed-value s type value))
+                     ((OpaqueK) (check-typed-value s type value))
+                     ((ThmK) (check-typed-value s type value)))")
+                 ("ctor-fields"
+                  "(match ty
+                     ((Pi d b)
+                      (match blk
+                        ((Block us p names pctx lvl types ctors)
+                         (let* ((sl (ensure-sort s (infer s d)))
+                                (univ (if (level<= sl lvl)
+                                          (True)
+                                          (abort (Reject) \"a constructor field is in a universe that is too large\")))
+                                (pos (positivity s blk d 0))
+                                (k (scope-depth s)))
+                           (ctor-fields (scope-push s (LocalDecl d)) blk (open-body b k)
+                                        (Cons sl lvls) (Cons pos poss))))))
+                     (_ (Fields s ty (reverse lvls) (reverse poss))))")
+                 ("?ctor-fields-for"
+                  "(match ty
+                     ((Pi d b)
+                      (match blk
+                        ((Block us p names pctx lvl types ctors)
+                         (let* ((sl (ensure-sort s (infer s d)))
+                                (univ (if (level<= sl lvl)
+                                          (True)
+                                          (abort (Reject) \"a constructor field is in a universe that is too large\")))
+                                (pos (positivity s blk d 0))
+                                (k (scope-depth s)))
+                           (ctor-fields-for (scope-push s (LocalDecl d)) blk (False) (open-body b k)
+                                            (Cons sl lvls) (Cons pos poss))))))
+                     (_ (Fields s ty (reverse lvls) (reverse poss))))")))
+   (make-kernel-variant
+    :name "no-prop-singleton-elim"
+    :doc "Disable large elimination from 1-constructor Prop subsingletons (Eq/Acc/True/And) into non-Prop Sort u (Phase 3)."
+    :overrides '(("self-check" "(True)")
+                 ("infer-const"
+                  "(match (env-lookup (scope-env s) c)
+                     ((None) (abort (Reject) \"unknown constant\"))
+                     ((Some info)
+                      (let us (constant-uparams info)
+                        (cond
+                          ((not (= (length ls) (length us)))
+                           (abort (Reject) \"wrong number of universe levels\"))
+                          ((not (all? (lambda (l) (well-scoped? s l)) ls))
+                           (abort (Reject) \"universe levels use an undeclared parameter\"))
+                          (else
+                           (let ok-elim
+                             (match (constant-kind info)
+                               ((RecK induct np ni nmot nmin rules kflag)
+                                (match (env-lookup (scope-env s) induct)
+                                  ((Some iinfo)
+                                   (match (constant-kind iinfo)
+                                     ((InductiveK ip ini iall ictors irec irefl ilvl)
+                                      (let ius (constant-uparams iinfo)
+                                        (match ls
+                                          ((Cons lelim lrest)
+                                           (if (and (= (length ls) (+ 1 (length ius)))
+                                                    (and (match ictors
+                                                           ((Cons c0 cmore) (equal cmore (Nil)))
+                                                           (_ (False)))
+                                                         (and (level-equiv (level-instantiate ilvl (zip-pairs ius lrest)) (Zero))
+                                                              (not (level-equiv lelim (Zero))))))
+                                               (abort (Reject) \"large elimination from Prop singleton into Type disabled\")
+                                               (True)))
+                                          (_ (True)))))
+                                     (_ (True))))
+                                  (_ (True))))
+                               (_ (True)))
+                             (seq ok-elim (instantiate-levels (constant-type info) (zip-pairs us ls)))))))))")))
+   ;; Composite target-assistant kernels for `lean4lisp port-plan` (Product Phase 2 & 3):
+   (make-kernel-variant
+    :name "profile-hott"
+    :doc "Univalent / HoTT / Cubical Agda conversion profile (no R-IOTA-K, no C-PROOF-IRREL)."
+    :overrides '(("k-major" "major")
+                 ("proof-irrel?" "(False)")))
+   (make-kernel-variant
+    :name "profile-rocq"
+    :doc "Rocq (Coq) conversion profile (no C-PROOF-IRREL, no R-IOTA-K, no C-UNIT, no R-QUOT)."
+    :overrides '(("proof-irrel?" "(False)")
+                 ("k-major" "major")
+                 ("unit-like?" "(False)")
+                 ("quot-step" "(None)")))
+   (make-kernel-variant
+    :name "profile-agda"
+    :doc "Predicative Agda conversion profile (no R-IOTA-K, no C-PROOF-IRREL, no impredicative Prop, no R-QUOT)."
+    :overrides '(("k-major" "major")
+                 ("proof-irrel?" "(False)")
+                 ("quot-step" "(None)")
+                 ("infer-pi"
+                  "(let* ((u (ensure-sort s (infer s d)))
+                          (k (scope-depth s))
+                          (inner (scope-push s (LocalDecl d)))
+                          (v (ensure-sort inner (infer inner (open-body b k)))))
+                     (Sort (Max u v)))")
+                 ("check-kind"
+                  "(match kind
+                     ((AxiomK) (ensure-sort s (infer s type)))
+                     ((DefK) (check-typed-value s type value))
+                     ((OpaqueK) (check-typed-value s type value))
+                     ((ThmK) (check-typed-value s type value)))")
+                 ("ctor-fields"
+                  "(match ty
+                     ((Pi d b)
+                      (match blk
+                        ((Block us p names pctx lvl types ctors)
+                         (let* ((sl (ensure-sort s (infer s d)))
+                                (univ (if (level<= sl lvl)
+                                          (True)
+                                          (abort (Reject) \"a constructor field is in a universe that is too large\")))
+                                (pos (positivity s blk d 0))
+                                (k (scope-depth s)))
+                           (ctor-fields (scope-push s (LocalDecl d)) blk (open-body b k)
+                                        (Cons sl lvls) (Cons pos poss))))))
+                     (_ (Fields s ty (reverse lvls) (reverse poss))))")
+                 ("?ctor-fields-for"
+                  "(match ty
+                     ((Pi d b)
+                      (match blk
+                        ((Block us p names pctx lvl types ctors)
+                         (let* ((sl (ensure-sort s (infer s d)))
+                                (univ (if (level<= sl lvl)
+                                          (True)
+                                          (abort (Reject) \"a constructor field is in a universe that is too large\")))
+                                (pos (positivity s blk d 0))
+                                (k (scope-depth s)))
+                           (ctor-fields-for (scope-push s (LocalDecl d)) blk (False) (open-body b k)
+                                            (Cons sl lvls) (Cons pos poss))))))
+                     (_ (Fields s ty (reverse lvls) (reverse poss))))")))
+   (make-kernel-variant
+    :name "profile-pure-mltt"
+    :doc "Pure intentional Martin-Lof Type Theory (no proof-irrel, K-iota, fun/struct/unit eta, R-NATOP, or R-QUOT)."
+    :overrides '(("proof-irrel?" "(False)")
+                 ("k-major" "major")
+                 ("eta?" "(False)")
+                 ("eta-struct?" "(False)")
+                 ("eta-major" "major")
+                 ("unit-like?" "(False)")
+                 ("natop-step" "(None)")
+                 ("quot-step" "(None)"))))
   "Built-in type-theory variant overlays for differential experimentation and foundational census (OP-7).")
 
 (defun find-standard-variant (name)
@@ -53,13 +208,17 @@ function's parameter scope."
         (fns (meta-model-functions model))
         (overrides (make-hash-table :test 'equal)))
     (dolist (ov (kernel-variant-overrides variant))
-      (destructuring-bind (fn-name expr-str) ov
-        (let ((info (gethash fn-name fns)))
-          (unless info
-            (error "emit-variant-program (~A): unknown KC function ~A"
-                   (kernel-variant-name variant) fn-name))
-          (setf (gethash fn-name overrides)
-                (parse-kc-predicate prog expr-str (fn-info-params info))))))
+      (destructuring-bind (raw-name expr-str) ov
+        (let* ((opt-p (and (plusp (length raw-name)) (char= (char raw-name 0) #\?)))
+               (fn-name (if opt-p (subseq raw-name 1) raw-name))
+               (info (gethash fn-name fns)))
+          (cond
+            (info
+             (setf (gethash fn-name overrides)
+                   (parse-kc-predicate prog expr-str (fn-info-params info))))
+            ((not opt-p)
+             (error "emit-variant-program (~A): unknown KC function ~A"
+                    (kernel-variant-name variant) fn-name))))))
     (let ((base (kc-program->source model
                                     :kc-paths kc-paths
                                     :extra-data (kernel-variant-extra-data variant)

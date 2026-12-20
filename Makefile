@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-rt kc-rt-rustc kc-vm kc-c-san kc-diff kc-diff-rs kc-diff-rt kc-diff-vm limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench ndjson-fast gpu census no-trusted-prelude-test dist-certifier
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-rt kc-rt-rustc kc-vm kc-c-san kc-diff kc-diff-rs kc-diff-rt kc-diff-vm limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench ndjson-fast gpu census port-plan-test no-trusted-prelude-test dist-certifier
 
 all: test
 
@@ -422,6 +422,11 @@ gpu:
 census: kc-c
 	$(SBCL) --script scripts/build-variants.lisp
 	python3 -I scripts/census.py
+
+# Pure C11 Foundational Portability, Phase 3 Variants & Phase 4 Badge regression suite.
+port-plan-test: kc-c ndjson-fast
+	$(SBCL) --script scripts/build-variants.lisp
+	python3 -I scripts/test-port-plan.py
 
 # Standalone no-trusted-prelude adversarial corpus check (OP-9).
 no-trusted-prelude-test: exe kc-c

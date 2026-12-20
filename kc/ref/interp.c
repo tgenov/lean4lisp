@@ -5108,15 +5108,17 @@ static Val rd_fast_init(uint32_t S_RDSTATE, Val hdr_st) {
     g_rd_active = true;
     rd_tbl_set(0, 0, g_val_anon);
     rd_tbl_set(1, 0, g_val_zero);
-    Val fmt = (val_is_con(hdr_st) && VAL_TO_OBJ(hdr_st)->len >= 1)
-              ? ((ConObj *)VAL_TO_OBJ(hdr_st))->fields[0]
-              : mk_con(intern("Fmt31"), 0, NULL);
     Val a0 = VAL_SMALL(0), a1 = VAL_SMALL(1), a2 = VAL_SMALL(2);
     Val t0 = mk_con(S_RD_FAST_TBL, 1, &a0);
     Val t1 = mk_con(S_RD_FAST_TBL, 1, &a1);
     Val t2 = mk_con(S_RD_FAST_TBL, 1, &a2);
-    Val fs[5] = { fmt, t0, t1, t2, g_val_nil };
-    return mk_con(S_RDSTATE, 5, fs);
+    if (val_is_con(hdr_st) && VAL_TO_OBJ(hdr_st)->len == 5) {
+        Val fmt = ((ConObj *)VAL_TO_OBJ(hdr_st))->fields[0];
+        Val fs5[5] = { fmt, t0, t1, t2, g_val_nil };
+        return mk_con(S_RDSTATE, 5, fs5);
+    }
+    Val fs4[4] = { t0, t1, t2, g_val_nil };
+    return mk_con(S_RDSTATE, 4, fs4);
 }
 
 static Result rd_fast_process_chunk(const uint8_t *cbuf, size_t clen, int64_t line_no, Val st, int64_t fuel) {

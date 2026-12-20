@@ -39,6 +39,13 @@ VARIANT_NAMES = [
     "no-struct-eta",
     "no-unit-eta",
     "no-natop",
+    "no-quot-reduce",
+    "no-impredicative-prop",
+    "no-prop-singleton-elim",
+    "profile-hott",
+    "profile-rocq",
+    "profile-agda",
+    "profile-pure-mltt",
 ]
 
 
@@ -66,13 +73,15 @@ def ensure_binaries_built():
     census_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(census_mod)
     census_mod.ensure_all_variants()
+    for vn in VARIANT_NAMES:
+        census_mod.compile_one_variant(vn)
 
 
 def copy_executable(src: pathlib.Path, dst: pathlib.Path, *, do_strip: bool = True):
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
     if do_strip and shutil.which("strip"):
-        subprocess.run(["strip", "--strip-unneeded", str(dst)], capture_output=True)
+        subprocess.run(["strip", "--strip-all", str(dst)], capture_output=True)
     dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
@@ -141,12 +150,22 @@ set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 exec python3 -I "$ROOT/scripts/census.py" --skip-controls "$@"
 """)
+        write_wrapper(bin_dir / "l4l-port-plan", """#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec "$ROOT/bin/ndjson-fast" port-plan --bin-dir "$ROOT/bin" "$@"
+""")
+        write_wrapper(bin_dir / "l4l-badge", """#!/bin/sh
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+exec "$ROOT/bin/ndjson-fast" badge --bin-dir "$ROOT/bin" "$@"
+""")
         kfiles_rel = " ".join(f'"$ROOT/kernel/{k}.kc"' for k in KC_KERNEL_ORDER)
         write_wrapper(bin_dir / "l4l-certify", f"""#!/bin/sh
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 if [ "$#" -lt 1 ]; then
-  echo "usage: l4l-certify (check | check-ref | show | grade | propose-outline | referee-packet | check-outline | check-spec | slice | opaque-slice | opaque-probe | axiom-strata | bottlenecks | census) [args...]" >&2
+  echo "usage: l4l-certify (check | check-ref | show | port-plan | badge | grade | propose-outline | referee-packet | check-outline | check-spec | slice | opaque-slice | opaque-probe | axiom-strata | bottlenecks | census) [args...]" >&2
   exit 4
 fi
 CMD="$1"
@@ -165,6 +184,12 @@ case "$CMD" in
     fi
     FILE="$1"; NAME="$2"; shift 2
     exec "$ROOT/bin/kc-interp" {kfiles_rel} --check-export "$FILE" --show "$NAME" "$@"
+    ;;
+  port-plan)
+    exec "$ROOT/bin/ndjson-fast" port-plan --bin-dir "$ROOT/bin" "$@"
+    ;;
+  badge)
+    exec "$ROOT/bin/ndjson-fast" badge --bin-dir "$ROOT/bin" "$@"
     ;;
   census)
     exec python3 -I "$ROOT/scripts/census.py" --skip-controls "$@"
@@ -186,8 +211,10 @@ esac
             "- `bin/l4l-grade`: Zero-trust AI / contest proof submission grader (`PASS` / `SPOOF_DETECTED` / `AXIOM_VIOLATION` / `KERNEL_REJECTED`).\n"
             "- `bin/l4l-propose-outline`: Automatic narrow-waist milestone outline discovery (`Cooper-Harvey-Kennedy` dominator partitioning).\n"
             "- `bin/l4l-referee`: Self-contained Referee Packet generator (`REFEREE.md`, `manifest.json`, `verify.sh`).\n"
-            "- `bin/l4l-census`: Certified 6-variant Foundational Census & Badge profiler (`--target THM [--opaque-prune]`).\n"
-            "- `bin/l4l-certify`: Unified zero-SBCL CLI (`check`, `check-ref`, `show`, `grade`, `propose-outline`, `referee-packet`, `census`, ...).\n",
+            "- `bin/l4l-census`: Certified 9-variant Foundational Census & Badge profiler (`--target THM [--opaque-prune]`).\n"
+            "- `bin/l4l-port-plan`: Pure C11 Foundational Portability & What-If Shim Surgery Planner (`--profile hott|rocq|agda|constructive|pure-mltt`).\n"
+            "- `bin/l4l-badge`: Pure C11 CI Foundational Scorecard, Pollack SHA-256 Pin Verifier & SVG/Markdown Badge Emitter.\n"
+            "- `bin/l4l-certify`: Unified zero-SBCL CLI (`check`, `check-ref`, `show`, `port-plan`, `badge`, `grade`, `propose-outline`, `referee-packet`, `census`, ...).\n",
             encoding="utf-8",
         )
 
@@ -233,8 +260,8 @@ esac
     sha_path = pathlib.Path(str(out_tarball) + ".sha256")
     sha_path.write_text(f"{tar_sha}  {out_tarball.name}\n", encoding="utf-8")
     print(f"[dist-certifier] Built {out_tarball} ({tar_bytes / (1024 * 1024):.2f} MiB, sha256={tar_sha[:16]}...)")
-    if tar_bytes >= 5 * 1024 * 1024:
-        raise RuntimeError(f"tarball exceeds 5 MiB budget: {tar_bytes} bytes")
+    if tar_bytes >= 6 * 1024 * 1024:
+        raise RuntimeError(f"tarball exceeds 6 MiB budget (16 C11 binaries): {tar_bytes} bytes")
     return {"tarball": str(out_tarball), "bytes": tar_bytes, "sha256": tar_sha, "bundle": bundle_name}
 
 
@@ -360,6 +387,49 @@ def self_test_bundle(tarball: pathlib.Path, bundle_name: str):
         assert (rp_dir / "REFEREE.md").is_file()
         pv = subprocess.run(["sh", str(rp_dir / "verify.sh")], cwd=td_path, env=env, capture_output=True, text=True)
         assert pv.returncode == 0 and "REFEREE PACKET VERIFIED" in pv.stdout, f"verify.sh failed:\n{pv.stdout}\n{pv.stderr}"
+
+        # 5. Pure C11 l4l-port-plan test with python3, sbcl, lean, AND cc completely absent from PATH!
+        no_py_bin = td_path / "no-python-path"
+        no_py_bin.mkdir()
+        for tool in ("sh", "dirname"):
+            real = shutil.which(tool)
+            if real:
+                (no_py_bin / tool).symlink_to(real)
+        env_no_py = dict(env)
+        env_no_py["PATH"] = str(no_py_bin)
+        pp_json = td_path / "pp-nopy.json"
+        ppp = subprocess.run(
+            [str(broot / "bin" / "l4l-port-plan"), str(good_sub), "--target", "Goal",
+             "--profile", "hott", "--jobs", "2", "-o", str(pp_json)],
+            cwd=td_path, env=env_no_py, capture_output=True, text=True,
+        )
+        assert ppp.returncode == 0, f"zero-Python l4l-port-plan failed:\n{ppp.stdout}\n{ppp.stderr}"
+        pp_rep = json.loads(pp_json.read_text(encoding="utf-8"))
+        assert pp_rep["engine"] == "ndjson-fast-c11" and pp_rep["status"] == "ALREADY_PORTABLE", pp_rep
+
+        # 6. Pure C11 l4l-badge test (SVG + BADGES.md + Pollack STATEMENT_SHA256 pin check) with zero Python!
+        bd_dir = td_path / "badges-nopy"
+        pbd = subprocess.run(
+            [str(broot / "bin" / "l4l-badge"), str(good_sub), "--target", "Goal",
+             "--no-axioms", "--strict-names", "--out-dir", str(bd_dir), "--jobs", "2"],
+            cwd=td_path, env=env_no_py, capture_output=True, text=True,
+        )
+        assert pbd.returncode == 0, f"zero-Python l4l-badge failed:\n{pbd.stdout}\n{pbd.stderr}"
+        sc = json.loads((bd_dir / "scorecard.json").read_text(encoding="utf-8"))
+        assert (
+            sc["verdict"] == "CERTIFIED"
+            and sc["badges"]["hott_ready"] is True
+            and sc["badges"]["rocq_ready"] is True
+            and sc["badges"]["predicative_prop"] is False  # `def P : Prop := ∀ P : Prop, P -> P` is impredicative!
+        ), sc
+        assert (bd_dir / "BADGES.md").is_file() and (bd_dir / "agda.svg").is_file()
+        # Verify Pollack pin mismatch rejection (exit 1)
+        pbd_bad = subprocess.run(
+            [str(broot / "bin" / "l4l-badge"), str(good_sub), "--target", "Goal",
+             "--expect-statement-sha256", "0" * 64, "--jobs", "2"],
+            cwd=td_path, env=env_no_py, capture_output=True, text=True,
+        )
+        assert pbd_bad.returncode == 1 and "SPOOF_DETECTED" in pbd_bad.stderr, pbd_bad.stderr
 
     print("[dist-certifier] PASS: isolated zero-SBCL / zero-Lean self-test verified all bundled tools.")
 

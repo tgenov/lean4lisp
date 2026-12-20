@@ -30,10 +30,13 @@ import importlib.util  # noqa: E402
 VARIANTS = [
     ("no-proof-irrel", "C-PROOF-IRREL (SPEC §6.4)", "Definitional proof irrelevance in Prop"),
     ("no-eta", "C-ETA (SPEC §6.3)", "Function eta conversion (fun x => f x == f)"),
-    ("no-k-iota", "I-K (SPEC §7.7)", "K-like singleton Prop elimination into Type/Prop"),
+    ("no-k-iota", "R-IOTA-K (SPEC §5.1)", "K-like singleton iota reduction on non-constructor major premises"),
     ("no-struct-eta", "C-ETA-STRUCT / R-IOTA-ETA", "Structure eta conversion and recursor major expansion"),
     ("no-unit-eta", "C-UNIT (SPEC §6.3)", "Zero-field structure definitional uniqueness"),
     ("no-natop", "R-NATOP (SPEC §5.3)", "Hardware Bignum Nat.* reduction vs pure unary Nat.rec"),
+    ("no-quot-reduce", "R-QUOT (SPEC §5.1)", "Computational Quot.lift beta reduction on Quot.mk"),
+    ("no-impredicative-prop", "T-PI-IMax / I-UNIV", "Impredicative Prop quantification & impredicative Prop inductive fields"),
+    ("no-prop-singleton-elim", "I-ELIM (SPEC §7.7)", "Large elimination from 1-constructor Prop singletons into Type"),
 ]
 
 
@@ -180,7 +183,7 @@ def build_inline_controls(td: str):
         c_refl1 = b.const("Eq.refl", [l1])
         # Under a : Nat (1), h : Eq Nat a a (0):
         # Eq.rec.{1, 1} Nat a (fun x _ => Nat) a a h == a
-        mot = b.lam("x", c_nat, b.lam("he", b.apps(c_eq1, c_nat, b.bvar(3), b.bvar(1)), c_nat))
+        mot = b.lam("x", c_nat, b.lam("he", b.apps(c_eq1, c_nat, b.bvar(2), b.bvar(0)), c_nat))
         lhs = b.apps(b.const("Eq.rec", [l1, l1]), c_nat, b.bvar(1), mot, b.bvar(1), b.bvar(1), b.bvar(0))
         ty = b.pi("a", c_nat,
                   b.pi("h", b.apps(c_eq1, c_nat, b.bvar(0), b.bvar(0)),
@@ -261,11 +264,189 @@ def build_inline_controls(td: str):
     p = os.path.join(td, "ctrl-natop.ndjson")
     pathlib.Path(p).write_text(b.serialize(), encoding="utf-8")
     controls["no-natop"] = (p, 25000)
+
+    # 7. no-quot-reduce: computational Quot.lift f h (Quot.mk r a) == f a
+    good_q = ROOT / "test" / "data" / "no-trusted-prelude" / "good" / "valid-minimal-quot-lift.ndjson"
+    if good_q.is_file():
+        controls["no-quot-reduce"] = (str(good_q), None)
+    else:
+        b = ntp.NDJSONBuilder()
+        ntp.emit_genuine_eq(b)
+        ntp.emit_genuine_nat(b)
+        _lu, _lv, quot_ty, mk_ty, lift_ty, _ind_ty = ntp.emit_quot_types(b)
+        b.add_quot("type", "Quot", quot_ty, ["u"])
+        b.add_quot("ctor", "Quot.mk", mk_ty, ["u"])
+        b.add_quot("lift", "Quot.lift", lift_ty, ["u", "v"])
+        l1 = b.lvl_succ(0)
+        c_nat = b.const("Nat")
+        r_eq = b.lam("x", c_nat, b.lam("y", c_nat, b.apps(b.const("Eq", [l1]), c_nat, b.bvar(1), b.bvar(0))))
+        id_fn = b.lam("x", c_nat, b.bvar(0))
+        h_id = b.lam("a", c_nat, b.lam("b", c_nat, b.lam("hr", b.apps(b.const("Eq", [l1]), c_nat, b.bvar(1), b.bvar(0)), b.bvar(0))))
+        q0 = b.apps(b.const("Quot.mk", [l1]), c_nat, r_eq, b.const("Nat.zero"))
+        lhs = b.apps(b.const("Quot.lift", [l1, l1]), c_nat, r_eq, c_nat, id_fn, h_id, q0)
+        b.add_thm("quot_reduce_ctrl",
+                  b.apps(b.const("Eq", [l1]), c_nat, lhs, b.const("Nat.zero")),
+                  b.apps(b.const("Eq.refl", [l1]), c_nat, b.const("Nat.zero")))
+        p = os.path.join(td, "ctrl-quot-reduce.ndjson")
+        pathlib.Path(p).write_text(b.serialize(), encoding="utf-8")
+        controls["no-quot-reduce"] = (p, None)
+
+    # 8. no-impredicative-prop: System-F impredicative Prop quantification `(∀ (P : Prop), P -> P) : Prop`
+    b = ntp.NDJSONBuilder()
+    s0 = b.sort(0)
+    impred_val = b.pi("P", s0, b.pi("h", b.bvar(0), b.bvar(1)))
+    b.add_def("impred_prop_ctrl", s0, impred_val)
+    p = os.path.join(td, "ctrl-impred-prop.ndjson")
+    pathlib.Path(p).write_text(b.serialize(), encoding="utf-8")
+    controls["no-impredicative-prop"] = (p, None)
+
+    # 9. no-prop-singleton-elim: Large elimination from `Eq : Prop` into `Type` (`Eq.rec.{1, 1}`)
+    b = ntp.NDJSONBuilder()
+    ntp.emit_genuine_eq(b)
+    ntp.emit_genuine_nat(b)
+    l1 = b.lvl_succ(0)
+    c_nat = b.const("Nat")
+    c_eq1 = b.const("Eq", [l1])
+    # Under x : Nat (2), y : Nat (1), h : Eq Nat x y (0):
+    # Eq.rec.{1, 1} Nat x (fun _ _ => Nat) x y h : Nat  (eliminates Prop singleton Eq into Sort 1 = Type!)
+    mot_t = b.lam("z", c_nat, b.lam("hz", b.apps(c_eq1, c_nat, b.bvar(3), b.bvar(0)), c_nat))
+    le_ty = b.pi("x", c_nat, b.pi("y", c_nat, b.pi("h", b.apps(c_eq1, c_nat, b.bvar(1), b.bvar(0)), c_nat)))
+    le_val = b.lam("x", c_nat,
+                   b.lam("y", c_nat,
+                         b.lam("h", b.apps(c_eq1, c_nat, b.bvar(1), b.bvar(0)),
+                               b.apps(b.const("Eq.rec", [l1, l1]), c_nat, b.bvar(2), mot_t,
+                                      b.bvar(2), b.bvar(1), b.bvar(0)))))
+    b.add_def("large_elim_prop_ctrl", le_ty, le_val)
+    p = os.path.join(td, "ctrl-prop-singleton-elim.ndjson")
+    pathlib.Path(p).write_text(b.serialize(), encoding="utf-8")
+    controls["no-prop-singleton-elim"] = (p, None)
+
     return controls
 
 
+def load_comprehension():
+    comp_spec = importlib.util.spec_from_file_location("l4l_comp", str(ROOT / "scripts" / "comprehension.py"))
+    comp = importlib.util.module_from_spec(comp_spec)
+    comp_spec.loader.exec_module(comp)
+    return comp
+
+
+def build_decl_dag(ndjson_path: str):
+    """Parse NDJSON declaration DAG once and return (index, direct_deps_by_primary)."""
+    comp = load_comprehension()
+    idx = comp.ExportFile(str(ndjson_path))
+    deps_map = {}
+    for rec in idx.decls:
+        deps_map[rec.primary_name] = idx.decl_direct_deps(rec, type_only=False)
+    return idx, deps_map
+
+
+def compute_dag_cascade_attribution(idx, deps_map: dict, verdicts: list, target_name: str = None):
+    """Given ordered declaration verdicts and the NDJSON declaration DAG, attribute every
+    blocked (`UNKNOWN [DEPENDENCY]`) declaration to its exact upstream root failure(s)
+    (`REJECTED` or `UNKNOWN [RESOURCE]`).
+
+    Returns a list of ranked chokepoint dicts sorted descending by:
+      (exclusive_unblock_count, total_cascade_count, -decl_order)
+    """
+    verdict_by_primary = {}
+    for dname, st, cat, _ax in verdicts:
+        rec = idx.decl_by_name.get(dname)
+        key = rec.primary_name if rec is not None else dname
+        # An inductive block can emit multiple names; any REJECTED/RESOURCE wins over ACCEPTED.
+        prev = verdict_by_primary.get(key)
+        if prev is None or (prev[0] == "ACCEPTED" and st != "ACCEPTED") or (st == "REJECTED"):
+            verdict_by_primary[key] = (st, cat)
+
+    root_failures = {}
+    for order_i, rec in enumerate(idx.decls):
+        p = rec.primary_name
+        st, cat = verdict_by_primary.get(p, ("ACCEPTED", ""))
+        if st == "REJECTED" or (st == "UNKNOWN" and cat != "DEPENDENCY"):
+            root_failures[p] = {
+                "decl": p,
+                "kind": rec.kind,
+                "order": order_i,
+                "status": st,
+                "category": cat,
+            }
+
+    if not root_failures:
+        return []
+
+    # Dynamic programming over topological declaration order:
+    # blocking_roots[p] = frozenset of root-failure primary names reaching p.
+    # To keep bitset/set operations sub-second even on 60k-decl Init with 800 roots,
+    # encode each root failure as a Python arbitrary-precision int bitmask!
+    root_list = [r["decl"] for r in sorted(root_failures.values(), key=lambda x: x["order"])]
+    root_bit = {rname: (1 << i) for i, rname in enumerate(root_list)}
+    bit_to_root = {1 << i: rname for i, rname in enumerate(root_list)}
+
+    mask_by_decl = {}
+    total_cascade = {rname: 0 for rname in root_list}
+    exclusive_unblock = {rname: 0 for rname in root_list}
+
+    for rec in idx.decls:
+        p = rec.primary_name
+        m = root_bit.get(p, 0)
+        for dep in deps_map.get(p, ()):
+            m |= mask_by_decl.get(dep, 0)
+        mask_by_decl[p] = m
+
+        st, cat = verdict_by_primary.get(p, ("ACCEPTED", ""))
+        if p not in root_failures and st == "UNKNOWN" and cat == "DEPENDENCY" and m != 0:
+            # If m is a power of 2, exactly one root failure blocks p!
+            if (m & (m - 1)) == 0:
+                r_only = bit_to_root[m]
+                exclusive_unblock[r_only] += 1
+                total_cascade[r_only] += 1
+            else:
+                tmp = m
+                while tmp:
+                    low = tmp & -tmp
+                    total_cascade[bit_to_root[low]] += 1
+                    tmp ^= low
+
+    # Optional shortest dependency chain from target_name down to each root failure
+    shortest_paths = {}
+    if target_name and target_name in idx.decl_by_name:
+        t_primary = idx.decl_by_name[target_name].primary_name
+        parent = {t_primary: None}
+        q = [t_primary]
+        qi = 0
+        while qi < len(q):
+            cur = q[qi]
+            qi += 1
+            for dep in sorted(deps_map.get(cur, ())):
+                if dep not in parent:
+                    parent[dep] = cur
+                    q.append(dep)
+        for rname in root_list:
+            if rname in parent:
+                chain = [rname]
+                c = parent[rname]
+                while c is not None:
+                    chain.append(c)
+                    c = parent[c]
+                shortest_paths[rname] = list(reversed(chain))
+
+    ranked = []
+    for rname in root_list:
+        info = dict(root_failures[rname])
+        info["total_cascade_count"] = total_cascade[rname]
+        info["exclusive_unblock_count"] = exclusive_unblock[rname]
+        info["shimmable"] = info["kind"] in ("thm", "def", "opaque")
+        if rname in shortest_paths:
+            info["path_from_target"] = shortest_paths[rname]
+        ranked.append(info)
+
+    ranked.sort(key=lambda x: (-x["exclusive_unblock_count"], -x["total_cascade_count"], x["order"]))
+    return ranked
+
+
 def run_tsv_sweep(bin_path: str, ndjson_path: str, jobs: int = 16, fuel=None,
-                  collect_strata: bool = False, interface_axioms=None):
+                  collect_strata: bool = False, interface_axioms=None,
+                  return_verdicts: bool = False, dag_pair=None, target_name: str = None):
     iface_set = set(interface_axioms or ())
     cmd = [bin_path, "--certify-export", ndjson_path, "--jobs", str(jobs), "--shelve-theorems"]
     if fuel is not None:
@@ -279,6 +460,7 @@ def run_tsv_sweep(bin_path: str, ndjson_path: str, jobs: int = 16, fuel=None,
     direct_chokepoints = []
     strata = {"axiom_free": 0, "propext_only": 0, "propext_quot": 0, "classical_std": 0, "other_axioms": 0}
     other_axiom_names = set()
+    raw_verdicts = []
 
     for line in proc.stdout.splitlines():
         if not line.startswith("VERDICT\t"):
@@ -288,6 +470,8 @@ def run_tsv_sweep(bin_path: str, ndjson_path: str, jobs: int = 16, fuel=None,
             continue
         dname = decode_vkey(parts[1])
         st, cat, ax_csv = parts[2], parts[3], parts[4].strip()
+        if return_verdicts or dag_pair is not None:
+            raw_verdicts.append((dname, st, cat, ax_csv))
         if st == "ACCEPTED":
             n_acc += 1
             if collect_strata:
@@ -335,19 +519,30 @@ def run_tsv_sweep(bin_path: str, ndjson_path: str, jobs: int = 16, fuel=None,
         "root_chokepoints": direct_chokepoints,
         "first_root_failures": first_failures,
     }
+    if dag_pair is not None and (n_rej > 0 or n_unk_res > 0 or n_unk_other > 0):
+        idx_dag, deps_dag = dag_pair
+        ranked = compute_dag_cascade_attribution(idx_dag, deps_dag, raw_verdicts, target_name=target_name)
+        out["ranked_chokepoints"] = ranked[:32]
+        out["total_root_chokepoints"] = len(ranked)
+    else:
+        out["ranked_chokepoints"] = []
+        out["total_root_chokepoints"] = 0
     if fuel is not None:
         out["fuel"] = fuel
     if collect_strata:
         out["axiom_strata"] = strata
         out["non_standard_axioms_used"] = sorted(other_axiom_names)
+    if return_verdicts:
+        return out, raw_verdicts
     return out
 
 
 def profile_corpus_file(label: str, cpath: pathlib.Path, base_bin: str, variant_bins: dict,
                         *, jobs: int = 16, is_large: bool = False, interface_axioms=None,
-                        quiet: bool = False, display_file: str = None):
+                        quiet: bool = False, display_file: str = None, target_name: str = None):
     if not quiet:
         print(f"[OP-7] Sweeping corpus {label} ({cpath.name})...")
+    dag_pair = None if is_large else build_decl_dag(str(cpath))
     base_res = run_tsv_sweep(base_bin, str(cpath), jobs=jobs, collect_strata=True,
                              interface_axioms=interface_axioms)
     if not quiet:
@@ -357,17 +552,21 @@ def profile_corpus_file(label: str, cpath: pathlib.Path, base_bin: str, variant_
     for vname, rule_id, desc in VARIANTS:
         vfuel = 2000000 if (vname == "no-natop" or is_large) else None
         r = run_tsv_sweep(variant_bins[vname], str(cpath), jobs=jobs, fuel=vfuel,
-                          interface_axioms=interface_axioms)
+                          interface_axioms=interface_axioms, dag_pair=dag_pair, target_name=target_name)
         r["rule"] = rule_id
         r["description"] = desc
         vres[vname] = r
         if not quiet:
-            ff = r["root_chokepoints"][0] if r["root_chokepoints"] else (
-                r["first_root_failures"][0]["decl"] if r["first_root_failures"] else "none"
-            )
+            top_cp = r["ranked_chokepoints"][0] if r.get("ranked_chokepoints") else None
+            if top_cp is not None:
+                ff = f"{top_cp['decl']} (cascade={top_cp['total_cascade_count']}, excl={top_cp['exclusive_unblock_count']})"
+            else:
+                ff = r["root_chokepoints"][0] if r["root_chokepoints"] else (
+                    r["first_root_failures"][0]["decl"] if r["first_root_failures"] else "none"
+                )
             print(f"  {vname:15s}: {r['accepted']:6d}/{r['total']} ({r['accepted_pct']:6.2f}%) "
                   f"rej={r['direct_rejected']:4d} dep={r['unknown_dependency']:5d} "
-                  f"res={r['unknown_resource']:4d} first={ff} ({r['wall_sec']}s)")
+                  f"res={r['unknown_resource']:4d} top={ff} ({r['wall_sec']}s)")
     st = base_res.get("axiom_strata", {})
     badges = {
         "choice_free": (st.get("classical_std", 0) == 0 and st.get("other_axioms", 0) == 0),
@@ -378,6 +577,9 @@ def profile_corpus_file(label: str, cpath: pathlib.Path, base_bin: str, variant_
         "struct_eta_free": (vres["no-struct-eta"]["direct_rejected"] == 0),
         "unit_eta_free": (vres["no-unit-eta"]["direct_rejected"] == 0),
         "natop_free": (vres["no-natop"]["direct_rejected"] == 0 and vres["no-natop"]["unknown_resource"] == 0),
+        "quot_reduce_free": (vres["no-quot-reduce"]["direct_rejected"] == 0),
+        "predicative_prop": (vres["no-impredicative-prop"]["direct_rejected"] == 0),
+        "prop_singleton_elim_free": (vres["no-prop-singleton-elim"]["direct_rejected"] == 0),
     }
     if not quiet:
         print(f"  badges: {badges}")
@@ -414,10 +616,10 @@ def main():
         print("error: --target THM requires exactly one input NDJSON file", file=sys.stderr)
         return 4
 
-    print("[OP-7] Preparing baseline kc-native and 6 compiled kernel variants...")
+    print(f"[OP-7] Preparing baseline kc-native and {len(VARIANTS)} compiled kernel variants...")
     t0 = time.monotonic()
     base_bin, variant_bins = ensure_all_variants()
-    print(f"  Ready: 6 native C11 variant binaries in {time.monotonic() - t0:.2f}s.")
+    print(f"  Ready: {len(VARIANTS)} native C11 variant binaries in {time.monotonic() - t0:.2f}s.")
 
     poly_id_path = ROOT / "test" / "data" / "export" / "poly-id.ndjson"
     ntp_path = ROOT / "scripts" / "gen-no-trusted-prelude.py"
@@ -446,7 +648,7 @@ def main():
                     print(f"FAIL: variant {vname} ({rule_id}) ACCEPTED its negative control {cpath}!", file=sys.stderr)
                     return 1
         controls_verified = True
-        print("  PASS: all 6 compiled variants accept pure MLTT and reject their targeted rule controls.")
+        print(f"  PASS: all {len(VARIANTS)} compiled variants accept pure MLTT and reject their targeted rule controls.")
 
     # Target-scoped mode (Phase 1: census FILE.ndjson --target THM [--opaque-prune])
     if args.target:
@@ -475,6 +677,7 @@ def main():
                 jobs=args.jobs,
                 is_large=(tslice.stat().st_size > 50_000_000),
                 display_file=disp,
+                target_name=args.target,
             )
             before_rep["target"] = args.target
             corpora_reports = [before_rep]
@@ -510,6 +713,7 @@ def main():
                     is_large=(upper_nd.stat().st_size > 50_000_000),
                     interface_axioms=sealed_names,
                     display_file=disp,
+                    target_name=args.target,
                 )
                 after_rep["target"] = args.target
                 after_rep["sealed_defs"] = oman.get("sealed_defs", [])

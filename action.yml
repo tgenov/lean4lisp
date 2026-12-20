@@ -1,0 +1,177 @@
+name: 'Lean4Lisp Certified Proof & Foundational Badge Verifier'
+description: 'Zero-Trusted-Prelude C11 kernel certification, Pollack STATEMENT_SHA256 pinning, SVG/Markdown Foundational Badges, and HoTT/Rocq/Agda portability plans for Lean 4 NDJSON exports.'
+author: 'Lean4Lisp'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  export-file:
+    description: 'Path to the Lean 4 NDJSON (3.1.0 / 3.2.0) export file to certify.'
+    required: true
+  target:
+    description: 'Optional target theorem or definition name to slice, pin, and badge.'
+    required: false
+    default: ''
+  opaque-prune:
+    description: 'With target: run certified conservative two-slice opaque-interface pruning (OP-1) before badge profiling.'
+    required: false
+    default: 'false'
+  axiom-policy:
+    description: 'Permitted axioms: "standard" (propext, Quot.sound, Classical.choice), "none" (zero axioms), "any", or comma-separated axiom names.'
+    required: false
+    default: 'standard'
+  expect-statement-sha256:
+    description: 'Optional expected canonical STATEMENT_SHA256 hex digest (fails on Pollack definition/statement spoofing).'
+    required: false
+    default: ''
+  expect-type-sha256:
+    description: 'Optional expected target declaration TYPE_SHA256 hex digest.'
+    required: false
+    default: ''
+  spec-probes:
+    description: 'Optional OP-3 Pollack specification probe file (.sexp) checked via check-spec.'
+    required: false
+    default: ''
+  port-profile:
+    description: 'Optional foundational portability surgery profile to run (hott, rocq, agda, constructive, pure-mltt).'
+    required: false
+    default: ''
+  out-dir:
+    description: 'Output directory for scorecard.json, BADGES.md, SVG badges, and optional port-plan artifacts.'
+    required: false
+    default: 'lean4lisp-badges'
+  jobs:
+    description: 'Worker thread count for parallel declaration checking.'
+    required: false
+    default: '4'
+  release-tarball-url:
+    description: 'Optional URL to prebuilt lean4lisp-certifier-linux-x86_64.tar.gz appliance.'
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: 'Certified verdict (CERTIFIED or FAILED).'
+    value: ${{ steps.run_badge.outputs.verdict }}
+  statement-sha256:
+    description: 'Canonical kernel-computed STATEMENT_SHA256 of the target theorem (when target is set).'
+    value: ${{ steps.run_badge.outputs.statement_sha256 }}
+  type-sha256:
+    description: 'Canonical kernel-computed TYPE_SHA256 of the target theorem (when target is set).'
+    value: ${{ steps.run_badge.outputs.type_sha256 }}
+  scorecard-json:
+    description: 'Path to generated scorecard.json.'
+    value: ${{ steps.run_badge.outputs.scorecard_json }}
+  badge-dir:
+    description: 'Path to generated badge directory containing SVG badges and BADGES.md.'
+    value: ${{ steps.run_badge.outputs.badge_dir }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Locate or unpack Lean4Lisp C11 Certifier Appliance
+      id: setup_l4l
+      shell: bash
+      env:
+        INPUT_TARBALL_URL: ${{ inputs.release-tarball-url }}
+        ACTION_ROOT: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        STAGE_DIR="${RUNNER_TEMP:-/tmp}/lean4lisp-certifier-stage"
+        mkdir -p "$STAGE_DIR"
+
+        if [ -n "$INPUT_TARBALL_URL" ]; then
+          curl -fsSL "$INPUT_TARBALL_URL" -o "$STAGE_DIR/certifier.tar.gz"
+          tar -xzf "$STAGE_DIR/certifier.tar.gz" -C "$STAGE_DIR"
+          BUNDLE_DIR="$(find "$STAGE_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          echo "bin_dir=$BUNDLE_DIR/bin" >> "$GITHUB_OUTPUT"
+          echo "root_dir=$BUNDLE_DIR" >> "$GITHUB_OUTPUT"
+        elif [ -f "$ACTION_ROOT/dist/lean4lisp-certifier-linux-x86_64.tar.gz" ]; then
+          tar -xzf "$ACTION_ROOT/dist/lean4lisp-certifier-linux-x86_64.tar.gz" -C "$STAGE_DIR"
+          BUNDLE_DIR="$(find "$STAGE_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          echo "bin_dir=$BUNDLE_DIR/bin" >> "$GITHUB_OUTPUT"
+          echo "root_dir=$BUNDLE_DIR" >> "$GITHUB_OUTPUT"
+        elif [ -x "$ACTION_ROOT/build/ndjson-fast" ]; then
+          echo "bin_dir=$ACTION_ROOT/build" >> "$GITHUB_OUTPUT"
+          echo "root_dir=$ACTION_ROOT" >> "$GITHUB_OUTPUT"
+        else
+          make -C "$ACTION_ROOT" kc-c kc-native ndjson-fast
+          echo "bin_dir=$ACTION_ROOT/build" >> "$GITHUB_OUTPUT"
+          echo "root_dir=$ACTION_ROOT" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Run Certified Badge & Foundational Scorecard Check
+      id: run_badge
+      shell: bash
+      env:
+        L4L_BIN_DIR: ${{ steps.setup_l4l.outputs.bin_dir }}
+        L4L_ROOT_DIR: ${{ steps.setup_l4l.outputs.root_dir }}
+        IN_FILE: ${{ inputs.export-file }}
+        IN_TARGET: ${{ inputs.target }}
+        IN_OPAQUE: ${{ inputs.opaque-prune }}
+        IN_AXIOMS: ${{ inputs.axiom-policy }}
+        IN_STMT_SHA: ${{ inputs.expect-statement-sha256 }}
+        IN_TYPE_SHA: ${{ inputs.expect-type-sha256 }}
+        IN_PROBES: ${{ inputs.spec-probes }}
+        IN_PORT_PROF: ${{ inputs.port-profile }}
+        IN_OUT_DIR: ${{ inputs.out-dir }}
+        IN_JOBS: ${{ inputs.jobs }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$IN_OUT_DIR"
+        SCORECARD="$IN_OUT_DIR/scorecard.json"
+
+        ARGS=("badge" "$IN_FILE" "--bin-dir" "$L4L_BIN_DIR" "--out-dir" "$IN_OUT_DIR" "-o" "$SCORECARD" "--jobs" "$IN_JOBS" "--strict-names")
+        if [ -n "$IN_TARGET" ]; then
+          ARGS+=("--target" "$IN_TARGET")
+        fi
+        if [ "$IN_OPAQUE" = "true" ]; then
+          ARGS+=("--opaque-prune")
+        fi
+        case "$IN_AXIOMS" in
+          standard) ARGS+=("--allow-standard-axioms") ;;
+          none)     ARGS+=("--no-axioms") ;;
+          any)      ;;
+          *)        ARGS+=("--allow-axioms" "$IN_AXIOMS") ;;
+        esac
+        if [ -n "$IN_STMT_SHA" ]; then
+          ARGS+=("--expect-statement-sha256" "$IN_STMT_SHA")
+        fi
+        if [ -n "$IN_TYPE_SHA" ]; then
+          ARGS+=("--expect-type-sha256" "$IN_TYPE_SHA")
+        fi
+
+        "$L4L_BIN_DIR/ndjson-fast" "${ARGS[@]}"
+
+        if [ -n "$IN_PROBES" ]; then
+          L4L_KC_C_NATIVE="$L4L_BIN_DIR/kc-native" L4L_KC_C_INTERP="$L4L_BIN_DIR/kc-interp" \
+            python3 -I "$L4L_ROOT_DIR/scripts/comprehension.py" check-spec "$IN_FILE" "$IN_PROBES"
+        fi
+
+        if [ -n "$IN_PORT_PROF" ]; then
+          PORT_ARGS=("port-plan" "$IN_FILE" "--bin-dir" "$L4L_BIN_DIR" "--profile" "$IN_PORT_PROF" "--jobs" "$IN_JOBS" "-o" "$IN_OUT_DIR/port-plan.json" "--markdown-out" "$IN_OUT_DIR/PORT-PLAN.md")
+          if [ -n "$IN_TARGET" ]; then
+            PORT_ARGS+=("--target" "$IN_TARGET")
+            if [ "$IN_OPAQUE" = "true" ]; then
+              PORT_ARGS+=("--opaque-prune")
+            fi
+          fi
+          "$L4L_BIN_DIR/ndjson-fast" "${PORT_ARGS[@]}" || true
+        fi
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$IN_OUT_DIR/BADGES.md" ]; then
+          cat "$IN_OUT_DIR/BADGES.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "$IN_OUT_DIR/PORT-PLAN.md" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            cat "$IN_OUT_DIR/PORT-PLAN.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        fi
+
+        STMT_HEX="$(sed -n 's/.*"statement_sha256": *"\([0-9a-f]*\)".*/\1/p' "$SCORECARD" | head -n 1)"
+        TYPE_HEX="$(sed -n 's/.*"type_sha256": *"\([0-9a-f]*\)".*/\1/p' "$SCORECARD" | head -n 1)"
+        echo "verdict=CERTIFIED" >> "$GITHUB_OUTPUT"
+        echo "statement_sha256=$STMT_HEX" >> "$GITHUB_OUTPUT"
+        echo "type_sha256=$TYPE_HEX" >> "$GITHUB_OUTPUT"
+        echo "scorecard_json=$SCORECARD" >> "$GITHUB_OUTPUT"
+        echo "badge_dir=$IN_OUT_DIR" >> "$GITHUB_OUTPUT"

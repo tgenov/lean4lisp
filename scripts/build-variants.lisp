@@ -25,7 +25,11 @@
         (write-string src ts)
         (finish-output ts)
         (uiop:symbol-call :lean4lisp.kc :kc-load-program (list (namestring tmp))))
-      (with-open-file (out kc-path :direction :output :if-exists :supersede
-                           :external-format :utf-8)
-        (write-string src out))
-      (format t "[build-variants] wrote ~A (~D chars)~%" (namestring kc-path) (length src)))))
+      (if (and (probe-file kc-path)
+               (string= (uiop:read-file-string kc-path :external-format :utf-8) src))
+          (format t "[build-variants] up-to-date ~A (~D chars)~%" (namestring kc-path) (length src))
+          (progn
+            (with-open-file (out kc-path :direction :output :if-exists :supersede
+                                 :external-format :utf-8)
+              (write-string src out))
+            (format t "[build-variants] wrote ~A (~D chars)~%" (namestring kc-path) (length src)))))))

@@ -434,7 +434,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--plain] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp grade (--problem OFFICIAL.ndjson | --pin PIN.json) [--submission CANDIDATE.ndjson] --theorem THM [options]~%       lean4lisp slice|opaque-probe|opaque-slice|propose-outline|check-outline|referee-packet|check-spec|axiom-strata|bottlenecks [args...]~%       lean4lisp census [FILE.ndjson ...] [--target THM [--opaque-prune]] [-o OUT.json] [--jobs N]~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--plain] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp grade (--problem OFFICIAL.ndjson | --pin PIN.json) [--submission CANDIDATE.ndjson] --theorem THM [options]~%       lean4lisp slice|opaque-probe|opaque-slice|propose-outline|check-outline|referee-packet|check-spec|axiom-strata|bottlenecks [args...]~%       lean4lisp census [FILE.ndjson ...] [--target THM [--opaque-prune]] [-o OUT.json] [--jobs N]~%       lean4lisp port-plan FILE.ndjson [--target THM] [--profile hott|rocq|agda|constructive|pure-mltt|no-*] [--opaque-prune] [-o OUT.json]~%       lean4lisp badge FILE.ndjson [--target THM] [--opaque-prune] [--out-dir DIR] [-o SCORECARD.json]~%       lean4lisp rules~%"))
 
 (defun %find-comprehension-script ()
   (find-if #'probe-file
@@ -474,6 +474,50 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
       (let ((code (sb-ext:process-exit-code proc)))
         (if (and (integerp code) (<= 0 code 4)) code 3)))))
 
+(defun %find-or-build-ndjson-fast ()
+  (let* ((runtime-dir (and sb-ext:*runtime-pathname*
+                           (make-pathname :name nil :type nil :defaults sb-ext:*runtime-pathname*)))
+         (adj-bin (and runtime-dir
+                       (namestring (merge-pathnames "ndjson-fast" runtime-dir))))
+         (sys-bin (handler-case
+                      (namestring (asdf:system-relative-pathname "lean4lisp" "build/ndjson-fast"))
+                    (error () nil)))
+         (found (find-if #'probe-file
+                         (remove nil
+                                 (list (sb-ext:posix-getenv "L4L_NDJSON_FAST")
+                                       adj-bin
+                                       "build/ndjson-fast"
+                                       "bin/ndjson-fast"
+                                       sys-bin)))))
+    (if found
+        (namestring (probe-file found))
+        (let ((c-src (find-if #'probe-file
+                              (remove nil
+                                      (list "scripts/ndjson-fast.c"
+                                            (handler-case
+                                                (namestring (asdf:system-relative-pathname "lean4lisp" "scripts/ndjson-fast.c"))
+                                              (error () nil)))))))
+          (when c-src
+            (let ((out-bin (or sys-bin "build/ndjson-fast"))
+                  (cc (or (sb-ext:posix-getenv "CC") "cc")))
+              (ensure-directories-exist out-bin)
+              (let ((proc (sb-ext:run-program cc
+                                              (list "-std=c11" "-O3" "-D_POSIX_C_SOURCE=200809L"
+                                                    (namestring (probe-file c-src)) "-o" out-bin)
+                                              :search t :output t :error t :wait t)))
+                (when (and (zerop (sb-ext:process-exit-code proc)) (probe-file out-bin))
+                  (namestring (probe-file out-bin))))))))))
+
+(defun %run-fast-subcmd (subcmd args)
+  (let ((bin (%find-or-build-ndjson-fast)))
+    (unless bin
+      (format *error-output* "error: cannot locate or build build/ndjson-fast~%")
+      (return-from %run-fast-subcmd 3))
+    (let ((proc (sb-ext:run-program bin (list* subcmd args)
+                                    :search t :input t :output t :error t :wait t)))
+      (let ((code (sb-ext:process-exit-code proc)))
+        (if (and (integerp code) (<= 0 code 4)) code 3)))))
+
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
   (handler-case
@@ -481,6 +525,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
         (cond
           ((equal cmd "rules") (print-rules *standard-output*) 0)
           ((equal cmd "census") (%run-census-cmd args))
+          ((or (equal cmd "port-plan") (equal cmd "badge")) (%run-fast-subcmd cmd args))
           ((member cmd '("slice" "opaque-probe" "opaque-slice" "propose-outline" "check-outline" "referee-packet" "check-spec" "axiom-strata" "bottlenecks" "grade") :test #'equal)
            (%run-comprehension-cmd cmd args))
           ((or (equal cmd "check") (equal cmd "show"))
