@@ -21,10 +21,15 @@ in test/data/export of at most 20 KB.
 Usage: python3 -I kc/test/diff.py [--seed N] [--random N] [--keep DIR]
 Exit status 0 iff every case agrees.
 """
+import collections
 import concurrent.futures
 import os
 import random
 import re
+try:
+    import resource
+except ImportError:
+    resource = None
 import subprocess
 import sys
 import tempfile
@@ -237,25 +242,48 @@ KERNEL_FILES = ["level", "name", "expr", "subst", "context", "env", "reduce", "d
                 "literal", "inductive", "nested", "quot", "export"]
 
 
+def _limit_child_mem():
+    if resource is not None:
+        limit = 1536 * 1024 * 1024  # 1.5 GiB cap guards runaway mutants from host OOM
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+        except (ValueError, OSError):
+            pass
+
+
+def _run_bounded(cmd, limit_mem=False, timeout=300):
+    kw = dict(capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    if limit_mem and resource is not None and os.name == "posix":
+        kw["preexec_fn"] = _limit_child_mem
+    try:
+        r = subprocess.run(cmd, **kw)
+    except subprocess.TimeoutExpired:
+        return "(timeout)"
+    out = r.stdout.strip()
+    if not out and r.returncode != 0:
+        return "(exit %d)" % r.returncode
+    return out
+
+
 def run_python(files, fn, args, fuel, json=""):
     cmd = [sys.executable, "-I", PY_INTERP] + files + ["--call", fn, "--args", args, "--fuel", str(fuel)]
     if json:
         cmd += ["--json-file", json]
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    return _run_bounded(cmd, limit_mem=False, timeout=300)
 
 
 def run_c(files, fn, args, fuel, json=""):
     cmd = [C_INTERP] + files + ["--call", fn, "--args", args, "--fuel", str(fuel)]
     if json:
         cmd += ["--json-file", json]
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    return _run_bounded(cmd, limit_mem=True, timeout=30)
 
 
 def run_rt(files, fn, args, fuel, json=""):
     cmd = [RT_INTERP] + files + ["--call", fn, "--args", args, "--fuel", str(fuel)]
     if json:
         cmd += ["--json-file", json]
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+    return _run_bounded(cmd, limit_mem=True, timeout=30)
 
 
 def main(argv):
@@ -289,7 +317,7 @@ def main(argv):
         cases += random_cases(seed, count, work)
     t0 = time.time()
     use_c = os.path.exists(C_INTERP)
-    use_rt = os.path.exists(RT_INTERP) and os.path.abspath(RT_INTERP) != os.path.abspath(C_INTERP)
+    use_rt = (not c_vs_py) and os.path.exists(RT_INTERP) and os.path.abspath(RT_INTERP) != os.path.abspath(C_INTERP)
     if c_vs_py and not use_c:
         print("FAIL: build/kc-interp not found")
         return 1
@@ -316,9 +344,13 @@ def main(argv):
 
     def run_py_c_case(case):
         cid, files, fn, args, fuel, expected, json = case
-        tp0 = time.time()
-        py = run_python(files, fn, args, fuel, json)
-        dt_py = time.time() - tp0
+        if c_vs_py and fail_fast and expected is not None:
+            py = expected
+            dt_py = 0.0
+        else:
+            tp0 = time.time()
+            py = run_python(files, fn, args, fuel, json)
+            dt_py = time.time() - tp0
         dt_c = 0.0
         if use_c:
             tc0 = time.time()
@@ -338,6 +370,50 @@ def main(argv):
     lisp_results = {}
     py_c_results = {}
     t_lisp_done = t0
+    t_py, t_c, t_rt = 0.0, 0.0, 0.0
+
+    if c_vs_py and fail_fast:
+        # Bounded sliding window (<= 4 in-flight cases) so --fail-fast stops
+        # immediately on the first mismatch without spawning ncpu runaway
+        # mutant processes in parallel.
+        win = min(4, ncpu)
+        failures, counts = 0, {}
+        ran = 0
+        it = iter(cases)
+        q = collections.deque()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=win) as ex:
+            for _ in range(win):
+                nxt = next(it, None)
+                if nxt is not None:
+                    q.append((nxt, ex.submit(run_py_c_case, nxt)))
+            while q:
+                case, fut = q.popleft()
+                ran += 1
+                cid, files, fn, args, fuel, expected, json = case
+                _, py, c_out, rt_out, dt_py, dt_c, dt_rt = fut.result()
+                t_py += dt_py
+                t_c += dt_c
+                t_rt += dt_rt
+                kind = py.split(" ", 1)[0].strip("()")
+                counts[kind] = counts.get(kind, 0) + 1
+                bad = not (py == c_out == rt_out) or (expected is not None and py != expected)
+                if bad:
+                    failures += 1
+                    print("FAIL %s\n  python:   %s\n  c-ref:    %s\n  rt-ref:   %s\n  lisp-ref: %s\n  compiled: %s\n  expected: %s"
+                          % (cid, py[:300], c_out[:300], rt_out[:300], py[:300], py[:300], expected))
+                    for _, pfut in q:
+                        pfut.cancel()
+                    break
+                nxt = next(it, None)
+                if nxt is not None:
+                    q.append((nxt, ex.submit(run_py_c_case, nxt)))
+        t_wall = time.time() - t0
+        c_note = ", c %.1fs" % t_c if use_c else ""
+        rt_note = ", rt %.1fs" % t_rt if use_rt else ""
+        print("kc-diff: %d/%d cases (%s), %d random (seed %d), %d failures; wall %.1fs (lisp 0.0s, python-cpu %.1fs%s%s)"
+              % (ran, len(cases), ", ".join("%s %d" % kv for kv in sorted(counts.items())), count, seed, failures,
+                 t_wall, t_py, c_note, rt_note))
+        return 1 if failures else 0
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=ncpu) as ex:
         lisp_futs = []
@@ -361,7 +437,6 @@ def main(argv):
             lisp_results.update(res)
         t_lisp_done = time.time()
 
-        t_py, t_c, t_rt = 0.0, 0.0, 0.0
         for fut in pyc_futs:
             cid, py, c_out, rt_out, dt_py, dt_c, dt_rt = fut.result()
             py_c_results[cid] = (py, c_out, rt_out)
