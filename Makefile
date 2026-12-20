@@ -320,6 +320,7 @@ kc-c-san:
 	$(CC) -std=c11 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -DGC_THRESHOLD=65536 -DKC_SAN_CHECKS kc/ref/interp.c -o build/kc-interp-san
 	ASAN_OPTIONS=detect_leaks=0 KC_C_INTERP=$(CURDIR)/build/kc-interp-san python3 kc/test/diff.py --c-vs-py --random 0 --fail-fast
 	ASAN_OPTIONS=detect_leaks=0 ./build/kc-interp-san --check-export test/data/export/poly-id.ndjson kernel/*.kc
+	ASAN_OPTIONS=detect_leaks=0 ./build/kc-interp-san --check-export test/data/export/poly-id.ndjson --verify-shelf kernel/*.kc
 	python3 scripts/test-kc-c-small-limits.py
 
 # Native KC-to-C compiled kernel (compiled from kernel/*.kc via scripts/kc-compile-c.lisp).

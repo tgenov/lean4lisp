@@ -405,7 +405,9 @@ expressions to temporaries to preserve exact left-to-right evaluation order."
                        ((string= nm "drop")
                         (format bout "  { Val _r = 0; if (kc_fast_drop(p0, p1, &_r)) return _r; }~%"))
                        ((string= nm "apply-args")
-                        (format bout "  { Val _r = 0; if (kc_fast_apply_args(p0, p1, &_r)) return _r; }~%"))))
+                        (format bout "  { Val _r = 0; if (kc_fast_apply_args(p0, p1, &_r)) return _r; }~%"))
+                       ((string= nm "constant-value")
+                        (format bout "  { Val _r = 0; if (kc_fast_constant_value(p0, &_r)) return _r; }~%"))))
                    (write-string body-str bout)
                    (format bout "}~%~%")))))))
 

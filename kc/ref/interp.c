@@ -264,6 +264,19 @@ static uint32_t S_DATA, S_DEFINE, S_DEF_MEMO, S_LAMBDA, S_CALL, S_LET, S_MATCH, 
 static uint32_t S_IF, S_LETSTAR, S_AND, S_OR, S_COND, S_ELSE, S_LIST, S_UNDER;
 static uint32_t S_ADD, S_SUB, S_MUL, S_DIV, S_MOD, S_LT, S_EQ, S_EQUAL, S_INTP;
 static uint32_t S_JNULL, S_JTRUE, S_JFALSE, S_JINT, S_JSTR, S_JARR, S_JOBJ, S_JBAD, S_JFIELD;
+static uint32_t S_CONSTANT_SH, S_THMK_SH, S_SOME_SH, S_SHELVED_BODY;
+
+/* IP-7: In-run theorem-body shelving (single-run in-memory packed DAG bytes). */
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+} ShelfBlob;
+static bool g_shelve_theorems = false;
+static bool g_verify_shelf = false;
+static ShelfBlob *g_shelf = NULL;
+static size_t g_shelf_count = 0, g_shelf_cap = 0;
+static size_t g_shelf_bytes = 0;
+static size_t g_shelf_unshelved = 0;
 
 /* =====================================================================
  * (0b) Tagged Values & Arbitrary-Precision BigInt
@@ -1160,13 +1173,340 @@ static Env *gc_copy_env(Env *e, GcState *gs) {
 }
 #endif
 
+static inline Val shelf_deref(Val v) {
+    while (!VAL_IS_SMALL(v) && VAL_TO_OBJ(v)->kind == OBJ_FWD) v = VAL_TO_OBJ(v)->info;
+    return v;
+}
+
+static void shelf_put_uvar(uint8_t **buf, size_t *len, size_t *cap, uint64_t n) {
+    for (;;) {
+        if (*len >= *cap) {
+            *cap = *cap ? (*cap * 2) : 256;
+            *buf = (uint8_t *)xrealloc(*buf, *cap);
+        }
+        uint8_t b = (uint8_t)(n & 0x7FU);
+        n >>= 7;
+        if (n == 0) { (*buf)[(*len)++] = b; return; }
+        (*buf)[(*len)++] = (uint8_t)(b | 0x80U);
+    }
+}
+
+static uint64_t shelf_get_uvar(const uint8_t *buf, size_t len, size_t *pos) {
+    uint64_t acc = 0;
+    unsigned shift = 0;
+    for (;;) {
+        CHECK(*pos < len, "shelf truncated uvarint");
+        uint8_t b = buf[(*pos)++];
+        acc |= ((uint64_t)(b & 0x7FU)) << shift;
+        if ((b & 0x80U) == 0) return acc;
+        shift += 7;
+        CHECK(shift < 64, "shelf uvarint overflow");
+    }
+}
+
+typedef struct { Val key; uint32_t id; } ShelfMapEnt;
+typedef struct { Val v; uint32_t next_child; } ShelfFrame;
+
+static bool shelf_map_find(const ShelfMapEnt *ht, size_t mask, Val key, uint32_t *out) {
+    size_t slot = (size_t)mix64(0x9e3779b97f4a7c15ULL, (uint64_t)key) & mask;
+    while (ht[slot].key != 0) {
+        if (ht[slot].key == key) { *out = ht[slot].id; return true; }
+        slot = (slot + 1) & mask;
+    }
+    return false;
+}
+
+static void shelf_map_put(ShelfMapEnt **ht_p, size_t *cap_p, size_t *cnt_p, Val key, uint32_t id) {
+    if ((*cnt_p + 1) * 2 >= *cap_p) {
+        size_t ocap = *cap_p, ncap = ocap ? (ocap * 2) : 64;
+        ShelfMapEnt *oht = *ht_p;
+        ShelfMapEnt *nht = (ShelfMapEnt *)xcalloc(ncap, sizeof(ShelfMapEnt));
+        size_t mask = ncap - 1;
+        for (size_t i = 0; i < ocap; i++) {
+            if (oht[i].key != 0) {
+                size_t s = (size_t)mix64(0x9e3779b97f4a7c15ULL, (uint64_t)oht[i].key) & mask;
+                while (nht[s].key != 0) s = (s + 1) & mask;
+                nht[s] = oht[i];
+            }
+        }
+        free(oht);
+        *ht_p = nht;
+        *cap_p = ncap;
+    }
+    size_t mask = *cap_p - 1;
+    size_t s = (size_t)mix64(0x9e3779b97f4a7c15ULL, (uint64_t)key) & mask;
+    while ((*ht_p)[s].key != 0) s = (s + 1) & mask;
+    (*ht_p)[s].key = key;
+    (*ht_p)[s].id = id;
+    (*cnt_p)++;
+}
+
+static Val shelf_unpack(size_t sid);
+
+static bool shelf_equal_fwd(Val a, Val b) {
+    a = shelf_deref(a); b = shelf_deref(b);
+    if (a == b) return true;
+    typedef struct { Val x, y; } Pair;
+    size_t cap = 64, top = 0;
+    Pair *stk = (Pair *)xmalloc(cap * sizeof(Pair));
+    stk[top++] = (Pair){ a, b };
+    bool ok = true;
+    while (top > 0) {
+        Pair p = stk[--top];
+        Val x = shelf_deref(p.x), y = shelf_deref(p.y);
+        if (x == y) continue;
+        if (VAL_IS_SMALL(x) || VAL_IS_SMALL(y)) { ok = false; break; }
+        Obj *ox = VAL_TO_OBJ(x), *oy = VAL_TO_OBJ(y);
+        if (ox->kind != oy->kind || ox->tag != oy->tag || ox->len != oy->len) { ok = false; break; }
+        if (ox->kind == OBJ_BIGINT) {
+            if (memcmp(((BigInt *)ox)->limbs, ((BigInt *)oy)->limbs, (size_t)ox->len * sizeof(uint32_t)) != 0) {
+                ok = false; break;
+            }
+        } else if (ox->kind == OBJ_CON) {
+            ConObj *cx = (ConObj *)ox, *cy = (ConObj *)oy;
+            if (top + ox->len > cap) {
+                while (top + ox->len > cap) cap *= 2;
+                stk = (Pair *)xrealloc(stk, cap * sizeof(Pair));
+            }
+            for (uint32_t i = 0; i < ox->len; i++) stk[top++] = (Pair){ cx->fields[i], cy->fields[i] };
+        } else {
+            ok = false; break;
+        }
+    }
+    free(stk);
+    return ok;
+}
+
+static size_t shelf_pack(Val root) {
+    root = shelf_deref(root);
+    ShelfMapEnt *ht = (ShelfMapEnt *)xcalloc(64, sizeof(ShelfMapEnt));
+    size_t ht_cap = 64, ht_cnt = 0;
+    uint8_t *body = NULL;
+    size_t blen = 0, bcap = 0;
+    uint32_t nnodes = 0;
+
+    size_t fcap = 64, ftop = 0;
+    ShelfFrame *fstk = (ShelfFrame *)xmalloc(fcap * sizeof(ShelfFrame));
+    fstk[ftop++] = (ShelfFrame){ root, 0 };
+
+    while (ftop > 0) {
+        ShelfFrame *fr = &fstk[ftop - 1];
+        Val v = shelf_deref(fr->v);
+        if (VAL_IS_SMALL(v)) {
+            int64_t x = VAL_TO_SMALL(v);
+            uint64_t zz = ((uint64_t)x << 1) ^ (uint64_t)(x >> 63);
+            shelf_put_uvar(&body, &blen, &bcap, 0);
+            shelf_put_uvar(&body, &blen, &bcap, zz);
+            nnodes++;
+            ftop--;
+            continue;
+        }
+        uint32_t existing = 0;
+        if (shelf_map_find(ht, ht_cap - 1, v, &existing)) {
+            ftop--;
+            continue;
+        }
+        Obj *o = VAL_TO_OBJ(v);
+        if (o->kind == OBJ_BIGINT) {
+            BigInt *bi = (BigInt *)o;
+            shelf_put_uvar(&body, &blen, &bcap, 1);
+            shelf_put_uvar(&body, &blen, &bcap, bi->hdr.tag);
+            shelf_put_uvar(&body, &blen, &bcap, bi->hdr.len);
+            for (uint32_t i = 0; i < bi->hdr.len; i++) shelf_put_uvar(&body, &blen, &bcap, bi->limbs[i]);
+            shelf_map_put(&ht, &ht_cap, &ht_cnt, v, nnodes++);
+            ftop--;
+            continue;
+        }
+        CHECK(o->kind == OBJ_CON, "shelf_pack: unexpected closure in theorem body");
+        ConObj *c = (ConObj *)o;
+        if (fr->next_child < c->hdr.len) {
+            Val ch = shelf_deref(c->fields[fr->next_child++]);
+            if (!VAL_IS_SMALL(ch)) {
+                uint32_t cid = 0;
+                if (!shelf_map_find(ht, ht_cap - 1, ch, &cid)) {
+                    if (ftop == fcap) { fcap *= 2; fstk = (ShelfFrame *)xrealloc(fstk, fcap * sizeof(ShelfFrame)); }
+                    fstk[ftop++] = (ShelfFrame){ ch, 0 };
+                }
+            }
+            continue;
+        }
+        /* All children emitted; emit this ConObj. */
+        shelf_put_uvar(&body, &blen, &bcap, 2);
+        shelf_put_uvar(&body, &blen, &bcap, c->hdr.tag);
+        shelf_put_uvar(&body, &blen, &bcap, c->hdr.len);
+        for (uint32_t i = 0; i < c->hdr.len; i++) {
+            Val ch = shelf_deref(c->fields[i]);
+            if (VAL_IS_SMALL(ch)) {
+                /* Tag 0x1 = inline small int child, 0x0 = node id reference */
+                int64_t x = VAL_TO_SMALL(ch);
+                uint64_t zz = ((uint64_t)x << 1) ^ (uint64_t)(x >> 63);
+                shelf_put_uvar(&body, &blen, &bcap, 1);
+                shelf_put_uvar(&body, &blen, &bcap, zz);
+            } else {
+                uint32_t cid = 0;
+                bool ok = shelf_map_find(ht, ht_cap - 1, ch, &cid);
+                CHECK(ok, "shelf_pack: missing child id");
+                shelf_put_uvar(&body, &blen, &bcap, 0);
+                shelf_put_uvar(&body, &blen, &bcap, cid);
+            }
+        }
+        shelf_map_put(&ht, &ht_cap, &ht_cnt, v, nnodes++);
+        ftop--;
+    }
+
+    uint8_t *hdr = NULL;
+    size_t hlen = 0, hcap = 0;
+    shelf_put_uvar(&hdr, &hlen, &hcap, nnodes);
+    uint8_t *final_buf = (uint8_t *)xmalloc(hlen + blen);
+    memcpy(final_buf, hdr, hlen);
+    if (blen) memcpy(final_buf + hlen, body, blen);
+    free(hdr); free(body); free(ht); free(fstk);
+
+    if (g_shelf_count == g_shelf_cap) {
+        g_shelf_cap = g_shelf_cap ? (g_shelf_cap * 2) : 256;
+        g_shelf = (ShelfBlob *)xrealloc(g_shelf, g_shelf_cap * sizeof(ShelfBlob));
+    }
+    size_t sid = g_shelf_count++;
+    g_shelf[sid].buf = final_buf;
+    g_shelf[sid].len = hlen + blen;
+    g_shelf_bytes += hlen + blen;
+
+#if defined(KC_SAN_CHECKS) || defined(__SANITIZE_ADDRESS__)
+    {
+        Val unpacked = shelf_unpack(sid);
+        CHECK(shelf_equal_fwd(unpacked, root), "C shelf round-trip mismatch");
+    }
+#else
+    if (g_verify_shelf) {
+        Val unpacked = shelf_unpack(sid);
+        CHECK(shelf_equal_fwd(unpacked, root), "C shelf round-trip mismatch");
+    }
+#endif
+    return sid;
+}
+
+static Val shelf_unpack(size_t sid) {
+    CHECK(sid < g_shelf_count, "shelf_unpack: invalid shelf id");
+    const uint8_t *buf = g_shelf[sid].buf;
+    size_t len = g_shelf[sid].len;
+    size_t pos = 0;
+    uint32_t nnodes = (uint32_t)shelf_get_uvar(buf, len, &pos);
+    CHECK(nnodes > 0, "shelf_unpack: empty blob");
+    Val *nodes = (Val *)xmalloc((size_t)nnodes * sizeof(Val));
+    Val small_fields[16];
+    Val *heap_fields = NULL;
+    size_t heap_fcap = 0;
+    for (uint32_t i = 0; i < nnodes; i++) {
+        uint64_t tag = shelf_get_uvar(buf, len, &pos);
+        if (tag == 0) {
+            uint64_t zz = shelf_get_uvar(buf, len, &pos);
+            int64_t x = (int64_t)((zz >> 1) ^ (uint64_t)(-(int64_t)(zz & 1ULL)));
+            nodes[i] = VAL_SMALL(x);
+        } else if (tag == 1) {
+            int neg = (int)shelf_get_uvar(buf, len, &pos);
+            uint32_t nl = (uint32_t)shelf_get_uvar(buf, len, &pos);
+            CHECK(nl <= MAX_LIMBS, "shelf_unpack: bigint limb limit exceeded");
+            uint32_t *limbs = (uint32_t *)xmalloc((size_t)(nl ? nl : 1) * sizeof(uint32_t));
+            for (uint32_t k = 0; k < nl; k++) limbs[k] = (uint32_t)shelf_get_uvar(buf, len, &pos);
+            nodes[i] = val_from_limbs(neg, limbs, nl);
+            free(limbs);
+        } else {
+            CHECK(tag == 2, "shelf_unpack: bad node tag");
+            uint32_t sym = (uint32_t)shelf_get_uvar(buf, len, &pos);
+            uint32_t ar = (uint32_t)shelf_get_uvar(buf, len, &pos);
+            CHECK(ar <= MAX_CON_ARITY, "shelf_unpack: arity limit exceeded");
+            Val *fs = small_fields;
+            if (ar > 16) {
+                if (ar > heap_fcap) {
+                    heap_fcap = ar;
+                    heap_fields = (Val *)xrealloc(heap_fields, heap_fcap * sizeof(Val));
+                }
+                fs = heap_fields;
+            }
+            for (uint32_t k = 0; k < ar; k++) {
+                uint64_t is_sm = shelf_get_uvar(buf, len, &pos);
+                if (is_sm == 1) {
+                    uint64_t zz = shelf_get_uvar(buf, len, &pos);
+                    int64_t x = (int64_t)((zz >> 1) ^ (uint64_t)(-(int64_t)(zz & 1ULL)));
+                    fs[k] = VAL_SMALL(x);
+                } else {
+                    uint32_t cid = (uint32_t)shelf_get_uvar(buf, len, &pos);
+                    CHECK(cid < i, "shelf_unpack: forward ref");
+                    fs[k] = nodes[cid];
+                }
+            }
+            nodes[i] = mk_con(sym, ar, fs);
+        }
+    }
+    Val root = nodes[nnodes - 1];
+    free(heap_fields);
+    free(nodes);
+    return root;
+}
+
+static Val shelf_unpack_val(Val v) {
+    ConObj *c = (ConObj *)VAL_TO_OBJ(v);
+    size_t sid = (size_t)VAL_TO_SMALL(c->fields[0]);
+    __atomic_fetch_add(&g_shelf_unshelved, 1, __ATOMIC_RELAXED);
+    return shelf_unpack(sid);
+}
+
+static inline bool kc_fast_constant_value(Val c, Val *out) {
+    if (!val_is_con(c)) return false;
+    ConObj *co = (ConObj *)VAL_TO_OBJ(c);
+    if (co->hdr.tag != S_CONSTANT_SH || co->hdr.len != 9) return false;
+    Val opt = co->fields[4];
+    if (!val_is_con(opt)) return false;
+    ConObj *so = (ConObj *)VAL_TO_OBJ(opt);
+    if (so->hdr.tag != S_SOME_SH || so->hdr.len != 1) return false;
+    Val v = so->fields[0];
+    if (g_shelve_theorems && val_is_con(v) && VAL_TO_OBJ(v)->tag == S_SHELVED_BODY)
+        v = shelf_unpack_val(v);
+    *out = v;
+    return true;
+}
+
+static void shelf_free_all(void) {
+    for (size_t i = 0; i < g_shelf_count; i++) free(g_shelf[i].buf);
+    free(g_shelf);
+    g_shelf = NULL;
+    g_shelf_count = g_shelf_cap = g_shelf_bytes = g_shelf_unshelved = 0;
+}
+
 static void gc_drain(GcState *gs) {
     size_t ci = 0, li = 0, ei = 0;
     while (ci < gs->con_len || li < gs->cl_len || ei < gs->env_len) {
         while (ci < gs->con_len) {
             ConObj *nc = gs->con_wk[ci++];
-            for (uint32_t f = 0; f < nc->hdr.len; f++)
+            bool shelved_f4 = false;
+            if (gs->dest_pad == 1 && g_shelve_theorems &&
+                nc->hdr.tag == S_CONSTANT_SH && nc->hdr.len == 9) {
+                Val kv = shelf_deref(nc->fields[1]);
+                Val vv = shelf_deref(nc->fields[4]);
+                if (val_is_con(kv) && VAL_TO_OBJ(kv)->tag == S_THMK_SH &&
+                    val_is_con(vv) && VAL_TO_OBJ(vv)->tag == S_SOME_SH && VAL_TO_OBJ(vv)->len == 1) {
+                    Val bv = shelf_deref(((ConObj *)VAL_TO_OBJ(vv))->fields[0]);
+                    if (!(val_is_con(bv) && VAL_TO_OBJ(bv)->tag == S_SHELVED_BODY)) {
+                        size_t sid = shelf_pack(bv);
+                        ConObj *sb = (ConObj *)arena_alloc(&gs->new_arena, sizeof(ConObj) + sizeof(Val), &gs->new_bytes);
+                        sb->hdr.kind = OBJ_CON; sb->hdr.tag = S_SHELVED_BODY; sb->hdr.len = 1;
+                        sb->hdr.pad = 1; sb->hdr.expr_flags = 0; sb->hdr.meta = 0;
+                        sb->fields[0] = VAL_SMALL((int64_t)sid);
+                        sb->hdr.info = mix64(0x9e3779b97f4a7c15ULL, g_syms[S_SHELVED_BODY].hash ^ (uint64_t)sid) & ~INFO_CLOSURE_BIT;
+                        ConObj *so = (ConObj *)arena_alloc(&gs->new_arena, sizeof(ConObj) + sizeof(Val), &gs->new_bytes);
+                        so->hdr.kind = OBJ_CON; so->hdr.tag = S_SOME_SH; so->hdr.len = 1;
+                        so->hdr.pad = 1; so->hdr.expr_flags = 0; so->hdr.meta = 0;
+                        so->fields[0] = VAL_OBJ(sb);
+                        so->hdr.info = mix64(0x9e3779b97f4a7c15ULL, g_syms[S_SOME_SH].hash ^ sb->hdr.info) & ~INFO_CLOSURE_BIT;
+                        nc->fields[4] = VAL_OBJ(so);
+                        shelved_f4 = true;
+                    }
+                }
+            }
+            for (uint32_t f = 0; f < nc->hdr.len; f++) {
+                if (shelved_f4 && f == 4) continue;
                 nc->fields[f] = gc_copy_one(nc->fields[f], gs);
+            }
             hc_insert_existing(nc);
         }
         while (li < gs->cl_len) {
@@ -1255,6 +1595,10 @@ static Val kc_list(const Val *items, size_t n) {
 /* Explicit-worklist structural equality on closure-free values (C-8, C-12). */
 typedef struct { Val a, b; } ValPair;
 static bool kc_equal(Val a, Val b) {
+    if (g_shelve_theorems) {
+        if (val_is_con(a) && VAL_TO_OBJ(a)->tag == S_SHELVED_BODY) a = shelf_unpack_val(a);
+        if (val_is_con(b) && VAL_TO_OBJ(b)->tag == S_SHELVED_BODY) b = shelf_unpack_val(b);
+    }
     if (a == b) return true;
     if (val_info(a) != val_info(b)) return false;
     ValPair sbuf[64];
@@ -1949,6 +2293,8 @@ static void init_builtins(void) {
     S_JNULL = intern("JNull"); S_JTRUE = intern("JTrue"); S_JFALSE = intern("JFalse");
     S_JINT = intern("JInt"); S_JSTR = intern("JStr"); S_JARR = intern("JArr");
     S_JOBJ = intern("JObj"); S_JBAD = intern("JBad"); S_JFIELD = intern("JField");
+    S_CONSTANT_SH = intern("Constant"); S_THMK_SH = intern("ThmK");
+    S_SOME_SH = intern("Some"); S_SHELVED_BODY = intern("__ShelvedBody");
 
     hc_init();
     g_val_false = mk_perm_con(S_FALSE);
@@ -2401,6 +2747,8 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
             }
             continue;
         do_match_inline: {
+                if (g_shelve_theorems && val_is_con(val) && VAL_TO_OBJ(val)->tag == S_SHELVED_BODY)
+                    val = shelf_unpack_val(val);
                 Expr *node = ctl;
                 Clause *hit = NULL;
                 bool is_c = val_is_con(val);
@@ -2513,6 +2861,8 @@ static Result machine(Expr *ctl, Env *env, int64_t fuel) {
                 vsp = fr->vbase;
                 sp--;
             } else { /* FR_MATCH */
+                if (g_shelve_theorems && val_is_con(val) && VAL_TO_OBJ(val)->tag == S_SHELVED_BODY)
+                    val = shelf_unpack_val(val);
                 Expr *node = fr->node;
                 Env *fenv = fr->env;
                 sp--;
@@ -4874,6 +5224,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         rc = kc_show_declaration(env, show_name, fuel, hashes, strict_names);
     }
     arena_free(g_lasting); g_lasting = NULL; g_lasting_bytes = 0;
+    shelf_free_all();
     return rc;
 }
 
@@ -4911,6 +5262,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--jobs") == 0 && i + 1 < argc) jobs = atoi(argv[++i]);
         else if (strcmp(argv[i], "--time") == 0) show_time = true;
         else if (strcmp(argv[i], "--progress") == 0) progress = true;
+        else if (strcmp(argv[i], "--shelve-theorems") == 0) g_shelve_theorems = true;
+        else if (strcmp(argv[i], "--verify-shelf") == 0) { g_shelve_theorems = true; g_verify_shelf = true; }
         else if (strcmp(argv[i], "--no-axioms") == 0) { restrict_axioms = true; }
         else if (strcmp(argv[i], "--allow-standard-axioms") == 0) {
             restrict_axioms = true;

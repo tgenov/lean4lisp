@@ -434,7 +434,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
 
 (defun %find-comprehension-script ()
   (find-if #'probe-file
@@ -466,7 +466,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
           ((or (equal cmd "check") (equal cmd "show"))
            (let ((is-show (equal cmd "show"))
                  (format nil) (allowed :any) (extensions :any) (standard-axioms nil)
-                 (fuel +default-fuel+) (max-depth nil)
+                 (fuel +default-fuel+) (max-depth nil) (shelve-theorems nil)
                  (quiet nil) (file nil) (show-name nil) (hashes nil) (strict-names nil)
                  (nat-extension :validated) (engine :cl) (certify nil)
                  (certify-c nil) (certify-c-native nil) (reader :cl) (jobs 1))
@@ -508,6 +508,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                    (usage *error-output*) (return-from main 4))
                                  (setf jobs n)))
                               ((equal a "--quiet") (setf quiet t))
+                              ((equal a "--shelve-theorems") (setf shelve-theorems t))
                               ((equal a "--hashes") (setf hashes t))
                               ((equal a "--strict-names") (setf strict-names t))
                               ((equal a "--no-infer-cache") (setf *use-infer-cache* nil))
@@ -538,7 +539,8 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                (usage *error-output*)
                (return-from main 4))
              (if (and file (or (not is-show) show-name))
-                 (let ((*max-depth* (or max-depth *max-depth*)))
+                 (let ((*max-depth* (or max-depth *max-depth*))
+                       (*theorem-shelve-hook* (if shelve-theorems #'shelve-theorem-expr *theorem-shelve-hook*)))
                    (check-file file :format format :fuel fuel :quiet quiet :reader reader
                                     :policy (make-axiom-policy :allowed allowed :extensions extensions
                                                                :standard-axioms standard-axioms)

@@ -36,5 +36,9 @@
    #:sanitize-display-string #:name-hygiene-issues #:canonical-name-string
    #:sha256-octets #:sha256-utf8-hex #:canonical-constant-string
    #:collect-type-closure #:show-declaration
+   ;; in-run theorem-body shelving (IP-7)
+   #:pack-expr-dag #:unpack-expr-dag #:shelve-theorem-expr #:with-theorem-shelving
+   #:*shelf-shelved-count* #:*shelf-shelved-bytes* #:*shelf-unshelved-count*
+   #:*shelf-verify-roundtrip*
    ;; cli
    #:main #:check-file #:call-with-large-stack))

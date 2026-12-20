@@ -159,23 +159,26 @@ ENV is not modified."
          (with-rule (decl-opaque)
            (ensure-sort (infer-type type))
            (check-expr value type)))))
-     (flet ((info (extra)
-              (%make-constant-info name kind us type value
-                                   (if (eq kind :definition) (%height-of env value) 0)
-                                   (decl-hint decl)
-                                   (%axioms-of env (if value (list type value) (list type))
-                                               (and (eq kind :axiom) name))
-                                   extra
-                                   (%extensions-of env (if value (list type value) (list type))
-                                                   *extensions-used*))))
-       ;; NATOP-VALID (literal.lisp): a definition of one of the validatable
-       ;; Nat operations is validated now, by its defining equations.  The
-       ;; result is kernel data, never input.
-       (let ((plain (info nil)))
-         (if (and (eq kind :definition) (not (eq *nat-extension* :off))
-                  (natop-validate env plain :fuel fuel))
-             (info :natop-validated)
-             plain))))))
+     (let ((stored-val (if (and *theorem-shelve-hook* (eq kind :theorem) value)
+                           (funcall *theorem-shelve-hook* value)
+                           value)))
+       (flet ((info (extra)
+                (%make-constant-info name kind us type stored-val
+                                     (if (eq kind :definition) (%height-of env value) 0)
+                                     (decl-hint decl)
+                                     (%axioms-of env (if value (list type value) (list type))
+                                                 (and (eq kind :axiom) name))
+                                     extra
+                                     (%extensions-of env (if value (list type value) (list type))
+                                                     *extensions-used*))))
+         ;; NATOP-VALID (literal.lisp): a definition of one of the validatable
+         ;; Nat operations is validated now, by its defining equations.  The
+         ;; result is kernel data, never input.
+         (let ((plain (info nil)))
+           (if (and (eq kind :definition) (not (eq *nat-extension* :off))
+                    (natop-validate env plain :fuel fuel))
+               (info :natop-validated)
+               plain)))))))
 
 (defun add-declaration (env decl &key (fuel +default-fuel+))
   "Check DECL and add it to ENV.  Return the new CONSTANT-INFO."

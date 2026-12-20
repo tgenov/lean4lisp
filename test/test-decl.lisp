@@ -167,3 +167,49 @@
         (check (equal (mapcar #'first on)
                       '(:accepted :accepted :accepted :accepted :accepted :accepted :accepted
                         :rejected :rejected)))))))
+
+(deftest ip-7-shelf-roundtrip-and-q3-unfold ()
+  ;; IP-7: In-run theorem-body shelving packs checked theorem bodies into an
+  ;; unboxed byte DAG and transparently unpacks on demand if Q-3 unfolds a
+  ;; theorem via R-DELTA (whnf / constant-value).
+  (with-theorem-shelving (:verify t)
+    (let* ((env (make-empty-environment))
+           (src "(axiom Prop0 () Prop)
+                 (axiom p0 () Prop0)
+                 (axiom F () (pi ((x Prop0)) Prop))
+                 (axiom fp0 () (F p0))
+                 (theorem t1 () Prop0 p0)
+                 (theorem t2 () (F t1) fp0)"))
+      (let ((vs (check-all (decls src) :env env)))
+        (check (every (lambda (v) (eq (verdict-status v) :accepted)) vs)
+               "expected all accepted under shelving, got ~S" (mapcar #'verdict-status vs))
+        (check (>= *shelf-shelved-count* 2)
+               "expected >= 2 shelved theorems, got ~D" *shelf-shelved-count*)
+        (check (> *shelf-shelved-bytes* 0)
+               "expected > 0 shelved bytes, got ~D" *shelf-shelved-bytes*)
+        ;; Exercise Q-3 delta unfolding of shelved theorem t1 via whnf:
+        (let ((unfolded (lean4lisp.kernel::with-checking-context (env nil)
+                          (lean4lisp.kernel::whnf (mk-const (nm "t1") nil)))))
+          (check (expr-equal unfolded (mk-const (nm "p0") nil))
+                 "Q-3 whnf of shelved theorem t1 did not equal p0: ~S" unfolded)
+          (check (>= *shelf-unshelved-count* 1)
+                 "expected Q-3 to unshelve t1 at least once, got ~D" *shelf-unshelved-count*))))))
+
+(deftest ip-7-shelf-verdict-equivalence ()
+  ;; Verdicts, categories, axioms, and extensions must be identical with and
+  ;; without theorem-body shelving.
+  (let ((src "(def ab () A (h a0 a0) (hint abbrev))
+              (theorem t1 () (P ab) (pa (h a0 a0)))
+              (theorem t2 () (P (h a0 a0)) t1)
+              (theorem bad1 () (P ab) (pa a0))"))
+    (flet ((run (shelve)
+             (let ((vs (if shelve
+                           (with-theorem-shelving (:verify t)
+                             (check-all (decls src) :env (fixture-env)))
+                           (check-all (decls src) :env (fixture-env)))))
+               (mapcar (lambda (v)
+                         (list (verdict-status v) (verdict-category v)
+                               (verdict-axioms v) (verdict-extensions v)))
+                       vs))))
+      (let ((on (run t)) (off (run nil)))
+        (check (equal on off) "shelving changed verdicts: ~S vs ~S" on off)))))

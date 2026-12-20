@@ -46,6 +46,7 @@
    #:environment #:make-empty-environment #:env-lookup #:env-constants
    #:constant-info #:constant-info-p #:constant-name #:constant-kind
    #:constant-level-params #:constant-type #:constant-value #:constant-height
+   #:*theorem-shelve-hook*
    #:constant-axioms #:constant-hint #:env-size #:constant-extensions
    ;; literals (literal.lisp)
    #:*nat-extension* #:nat-shape-p #:str-shape-p #:bool-shape-p

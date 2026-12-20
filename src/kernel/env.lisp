@@ -22,8 +22,13 @@
 
 (in-package #:lean4lisp.kernel)
 
+(defparameter *theorem-shelve-hook* nil
+  "Optional in-run theorem-body shelving hook (IP-7).  When non-NIL, called on a
+checked theorem's value EXPR to return a 0-argument thunk reconstructing the
+exact original EXPR on demand (Q-3).  NIL by default.")
+
 (defstruct (constant-info (:constructor %make-constant-info
-                              (name kind level-params type value height hint axioms
+                              (name kind level-params type %value height hint axioms
                                &optional extra extensions))
                           (:conc-name constant-) (:copier nil))
   (name nil :type name :read-only t)
@@ -32,7 +37,7 @@
         :read-only t)
   (level-params nil :type list :read-only t)
   (type nil :type expr :read-only t)
-  (value nil :type (or null expr) :read-only t)  ; NIL for axioms
+  (%value nil :type (or null expr function) :read-only t) ; NIL for axioms; thunk if shelved
   (height 0 :type (integer 0) :read-only t)      ; definitional height (delta order)
   (hint nil :read-only t)                        ; recorded reducibility hint; no rule reads it
   (axioms nil :type list :read-only t)           ; transitive axiom dependencies
@@ -46,6 +51,13 @@
   ;; uses, needed (SPECIFICATION.md §9.5).  Not NAMEs, so an extension ID can
   ;; never be confused with an axiom of the same spelling.
   (extensions nil :type list :read-only t))
+
+(defun constant-value (info)
+  "The checked value expression of INFO (or NIL for axioms).  If the theorem
+body was shelved in-run by *THEOREM-SHELVE-HOOK*, transparently unpacks the
+exact original expression on demand (Q-3)."
+  (let ((v (constant-%value info)))
+    (if (functionp v) (funcall v) v)))
 
 ;;; Derived data (SPECIFICATION.md §7.7).  inductive.lisp builds these values
 ;;; only from checked declarations.  reduce.lisp and infer.lisp read them.
@@ -134,7 +146,7 @@ R-PROP-1)."
 (defun %constant-with-extensions (info extensions)
   "A copy of INFO whose extension IDs are EXTENSIONS (inductive.lisp)."
   (%make-constant-info (constant-name info) (constant-kind info) (constant-level-params info)
-                       (constant-type info) (constant-value info) (constant-height info)
+                       (constant-type info) (constant-%value info) (constant-height info)
                        (constant-hint info) (constant-axioms info) (constant-extra info)
                        extensions))
 
