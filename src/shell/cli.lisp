@@ -434,7 +434,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--jobs N] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
 
 (defun %find-comprehension-script ()
   (find-if #'probe-file
@@ -466,7 +466,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
           ((or (equal cmd "check") (equal cmd "show"))
            (let ((is-show (equal cmd "show"))
                  (format nil) (allowed :any) (extensions :any) (standard-axioms nil)
-                 (fuel +default-fuel+)
+                 (fuel +default-fuel+) (max-depth nil)
                  (quiet nil) (file nil) (show-name nil) (hashes nil) (strict-names nil)
                  (nat-extension :validated) (engine :cl) (certify nil)
                  (certify-c nil) (certify-c-native nil) (reader :cl) (jobs 1))
@@ -497,6 +497,11 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                                              ((equal m "off") :off)
                                              (t (usage *error-output*) (return-from main 4))))))
                               ((equal a "--fuel") (setf fuel (parse-integer (pop args))))
+                              ((equal a "--max-depth")
+                               (let ((n (parse-integer (or (pop args) "") :junk-allowed t)))
+                                 (unless (and n (>= n 1))
+                                   (usage *error-output*) (return-from main 4))
+                                 (setf max-depth n)))
                               ((equal a "--jobs")
                                (let ((n (parse-integer (or (pop args) "") :junk-allowed t)))
                                  (unless (and n (>= n 0))
@@ -533,12 +538,13 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                (usage *error-output*)
                (return-from main 4))
              (if (and file (or (not is-show) show-name))
-                 (check-file file :format format :fuel fuel :quiet quiet :reader reader
-                                  :policy (make-axiom-policy :allowed allowed :extensions extensions
-                                                             :standard-axioms standard-axioms)
-                                  :nat-extension nat-extension :engine engine :certify certify
-                                  :certify-c certify-c :certify-c-native certify-c-native :jobs jobs
-                                  :show-name show-name :hashes hashes :strict-names strict-names)
+                 (let ((*max-depth* (or max-depth *max-depth*)))
+                   (check-file file :format format :fuel fuel :quiet quiet :reader reader
+                                    :policy (make-axiom-policy :allowed allowed :extensions extensions
+                                                               :standard-axioms standard-axioms)
+                                    :nat-extension nat-extension :engine engine :certify certify
+                                    :certify-c certify-c :certify-c-native certify-c-native :jobs jobs
+                                    :show-name show-name :hashes hashes :strict-names strict-names))
                  (progn (usage *error-output*) 4))))
           (t (usage *error-output*) 4)))
     (serious-condition (c)

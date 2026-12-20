@@ -23,6 +23,8 @@ jobs:
         run: make kc-diff
       - name: C11 sanitizer & overflow gate (IP-3 / R-KC-10)
         run: make kc-c-san
+      - name: Limit-ladder monotonicity harness (IP-2)
+        run: make limit-ladder
       - name: Executable exit codes
         run: |
           make exe

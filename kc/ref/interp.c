@@ -4158,9 +4158,14 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             printf("RESULT UNKNOWN [unsupported] (header version)\n");
             return 2;
         }
-        if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
-        printf("RESULT REJECTED [malformed] (header)\n");
-        return 1;
+        if (tag == S_REJECT || tag == S_MALFORMED) {
+            if (emit_tsv) { printf("VERDICT\t?\tREJECTED\tMALFORMED\t\nCOUNT\t1\n"); return 1; }
+            printf("RESULT REJECTED [malformed] (header)\n");
+            return 1;
+        }
+        if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tRESOURCE\t\nCOUNT\t1\n"); return 2; }
+        printf("RESULT UNKNOWN [resource/internal] (read-header)\n");
+        return 2;
     }
     Val st = rh.v1;
 
