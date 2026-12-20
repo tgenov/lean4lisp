@@ -1,0 +1,46 @@
+; compiler/driver.kc -- standalone CLI entry point (cli-main input-bytes) -> elf-bytes.
+;
+; Protocol (100% pure stdin -> stdout, zero extra primitives):
+;   1. If input starts with ";@ENTRY " (with optional ";@FUEL <n>\n" on the next line):
+;        compiles the remaining KC program with that entry expression (value-printing mode).
+;   2. Otherwise:
+;        compiles the KC program as a standalone CLI binary whose entry is (cli-main stdin-bytes)
+;        (including compiling compiler/*.kc itself -> kc-cc-1 / kc-cc-2!).
+
+(define (bytes-starts-with bs prefix)
+  (match prefix
+    ((Nil) (True))
+    ((Cons ph pt)
+     (match bs
+       ((Nil) (False))
+       ((Cons bh bt)
+        (if (= bh ph) (bytes-starts-with bt pt) (False)))))))
+
+(define (bytes-drop n bs)
+  (if (= n 0)
+    bs
+    (match bs
+      ((Nil) (Nil))
+      ((Cons _h t) (bytes-drop (- n 1) t)))))
+
+(define (split-first-line-acc bs acc)
+  (match bs
+    ((Nil) (PR (b-rev acc) (Nil)))
+    ((Cons h t)
+     (if (= h 10)
+       (PR (b-rev acc) t)
+       (split-first-line-acc t (Cons h acc))))))
+
+(define (split-first-line bs) (split-first-line-acc bs (Nil)))
+
+(define (cli-main input-bytes)
+  (if (bytes-starts-with input-bytes ";@ENTRY ")
+    (match (split-first-line (bytes-drop 8 input-bytes))
+      ((PR entry-line rest1)
+       (if (bytes-starts-with rest1 ";@FUEL ")
+         (match (split-first-line (bytes-drop 7 rest1))
+           ((PR fuel-line prog-bytes)
+            (let fuel (parse-uint (skip-ws fuel-line) 0)
+              (compile-kc-with-entry prog-bytes entry-line fuel))))
+         (compile-kc-with-entry rest1 entry-line 10000000000))))
+    (compile-kc-cli input-bytes 10000000000)))

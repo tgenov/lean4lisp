@@ -6,6 +6,10 @@ This folder records the productization tracks emerging from Lean4Lisp's architec
 
 ## Tracks in This Folder
 
+0. [**Primary Focus & North Star: Pure-Lisp Self-Bootstrapped KC → Native x86-64 Static ELF Compiler**](./03-self-bootstrapped-kc-x86-compiler.md)
+   - Writes the AOT compiler (`compiler/*.kc`) in 100% pure KC-Lisp, bootstrapped from the 433-LOC `kc/ref/interp.lisp`, emitting standalone Linux x86-64 static ELF64 binaries directly (zero C, zero `libc`, zero LLVM, zero Rust/Rattle, zero CakeML/CompCert).
+   - Achieves a bit-for-bit self-hosting fixed point (`SHA256(kc-cc-1) == SHA256(kc-cc-2)`), compiles `kernel/*.kc` natively for Arena `⏱️` (`Ginstr / 6.0`), and retires the unverified `kc/ref/interp.c`.
+
 1. [**Product Angle #2 (Core): Certified Foundational Badge, Choke-Point & Cross-Assistant Portability Analyzer**](./01-foundational-portability-and-census-product.md)
    - Evolves `lean4lisp census` (`OP-7`) + `opaque-slice` (`OP-1`) from a diagnostic script into an end-to-end **Foundational Footprint & Proof-Portability Product** for HoTT / Univalent Foundations (`research/univalent-symbolic-computation`), Rocq, Cubical Agda, and Dedukti/Lambdapi.
    - Turns "52,666 declarations fail without `K`" into **"shim these exact 7 root chokepoints and seal these 14 opaque boundaries to make the slice 100% HoTT/K-free."**

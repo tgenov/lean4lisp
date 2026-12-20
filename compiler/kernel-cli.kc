@@ -1,0 +1,286 @@
+; compiler/kernel-cli.kc -- 100% pure-KC NDJSON reader + Lean 4 kernel CLI driver.
+;
+; Compiled together with kernel/*.kc by our self-hosted native compiler ./build/kc-cc-2
+; into build/lean4lisp-native-kernel (zero C, zero libc, zero SBCL!).
+;
+; Reads an NDJSON Lean 4 proof export from stdin, parses each JSON line into
+; kernel/export.kc's Json ADT, runs (read-export lines), checks every declaration
+; with (check-declaration env decl), and writes "VALID <n>\n" to stdout (or aborts
+; with the exact kernel rejection tag + payload and exit code 1).
+
+(data KCliPR (KPR val rest))
+
+(define (kcli-rev-acc xs acc)
+  (match xs
+    ((Nil) acc)
+    ((Cons h t) (kcli-rev-acc t (Cons h acc)))))
+
+(define (kcli-rev xs) (kcli-rev-acc xs (Nil)))
+
+(define (kcli-app-rev rxs ys)
+  (match rxs
+    ((Nil) ys)
+    ((Cons h t) (kcli-app-rev t (Cons h ys)))))
+
+(define (kcli-app xs ys) (kcli-app-rev (kcli-rev xs) ys))
+
+(define (kcli-not-lt a b) (if (< a b) (False) (True)))
+
+; --- UTF-8 decoding (bytes -> Unicode codepoints) ---
+
+(define (kcli-utf8-decode bs acc)
+  (match bs
+    ((Nil) (KPR (True) (kcli-rev acc)))
+    ((Cons b0 r0)
+     (cond
+       ((< b0 128) (kcli-utf8-decode r0 (Cons b0 acc)))
+       ((and (kcli-not-lt b0 194) (< b0 224))
+        (match r0
+          ((Cons b1 r1)
+           (if (and (kcli-not-lt b1 128) (< b1 192))
+             (let cp (+ (* (- b0 192) 64) (- b1 128))
+               (kcli-utf8-decode r1 (Cons cp acc)))
+             (KPR (False) (Nil))))
+          (_ (KPR (False) (Nil)))))
+       ((and (kcli-not-lt b0 224) (< b0 240))
+        (match r0
+          ((Cons b1 r1)
+           (match r1
+             ((Cons b2 r2)
+              (if (and (and (kcli-not-lt b1 128) (< b1 192))
+                       (and (kcli-not-lt b2 128) (< b2 192)))
+                (let cp (+ (* (- b0 224) 4096) (+ (* (- b1 128) 64) (- b2 128)))
+                  (if (or (< cp 2048) (and (kcli-not-lt cp 55296) (< cp 57344)))
+                    (KPR (False) (Nil))
+                    (kcli-utf8-decode r2 (Cons cp acc))))
+                (KPR (False) (Nil))))
+             (_ (KPR (False) (Nil)))))
+          (_ (KPR (False) (Nil)))))
+       ((and (kcli-not-lt b0 240) (< b0 245))
+        (match r0
+          ((Cons b1 r1)
+           (match r1
+             ((Cons b2 r2)
+              (match r2
+                ((Cons b3 r3)
+                 (if (and (and (kcli-not-lt b1 128) (< b1 192))
+                          (and (and (kcli-not-lt b2 128) (< b2 192))
+                               (and (kcli-not-lt b3 128) (< b3 192))))
+                   (let cp (+ (* (- b0 240) 262144)
+                              (+ (* (- b1 128) 4096)
+                                 (+ (* (- b2 128) 64) (- b3 128))))
+                     (if (or (< cp 65536) (kcli-not-lt cp 1114112))
+                       (KPR (False) (Nil))
+                       (kcli-utf8-decode r3 (Cons cp acc))))
+                   (KPR (False) (Nil))))
+                (_ (KPR (False) (Nil)))))
+             (_ (KPR (False) (Nil)))))
+          (_ (KPR (False) (Nil)))))
+       (else (KPR (False) (Nil)))))))
+
+; --- Pure-KC JSON parser (calculus.md C-14) ---
+
+(define (kcli-jws cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons h t)
+     (if (or (= h 32) (or (= h 9) (or (= h 10) (= h 13))))
+       (kcli-jws t)
+       cs))))
+
+(define (kcli-hex-val c)
+  (cond
+    ((and (kcli-not-lt c 48) (< c 58)) (- c 48))
+    ((and (kcli-not-lt c 97) (< c 103)) (- c 87))
+    ((and (kcli-not-lt c 65) (< c 71)) (- c 55))
+    (else -1)))
+
+(define (kcli-hex4 cs n acc)
+  (if (= n 0)
+    (KPR acc cs)
+    (match cs
+      ((Nil) (KPR -1 (Nil)))
+      ((Cons h t)
+       (let d (kcli-hex-val h)
+         (if (< d 0) (KPR -1 (Nil)) (kcli-hex4 t (- n 1) (+ (* acc 16) d))))))))
+
+(define (kcli-jstr-body cs acc)
+  (match cs
+    ((Nil) (KPR (JBad) (Nil)))
+    ((Cons h t)
+     (cond
+       ((= h 34) (KPR (JStr (kcli-rev acc)) t))
+       ((< h 32) (KPR (JBad) (Nil)))
+       ((= h 92)
+        (match t
+          ((Nil) (KPR (JBad) (Nil)))
+          ((Cons e t2)
+           (cond
+             ((= e 34)  (kcli-jstr-body t2 (Cons 34 acc)))
+             ((= e 92)  (kcli-jstr-body t2 (Cons 92 acc)))
+             ((= e 47)  (kcli-jstr-body t2 (Cons 47 acc)))
+             ((= e 98)  (kcli-jstr-body t2 (Cons 8 acc)))
+             ((= e 102) (kcli-jstr-body t2 (Cons 12 acc)))
+             ((= e 110) (kcli-jstr-body t2 (Cons 10 acc)))
+             ((= e 114) (kcli-jstr-body t2 (Cons 13 acc)))
+             ((= e 116) (kcli-jstr-body t2 (Cons 9 acc)))
+             ((= e 117)
+              (match (kcli-hex4 t2 4 0)
+                ((KPR cp t3)
+                 (if (< cp 0)
+                   (KPR (JBad) (Nil))
+                   (kcli-jstr-body t3 (Cons cp acc))))))
+             (else (KPR (JBad) (Nil)))))))
+       (else (kcli-jstr-body t (Cons h acc)))))))
+
+(define (kcli-jdigits cs acc)
+  (match cs
+    ((Nil) (KPR acc (Nil)))
+    ((Cons h t)
+     (if (and (kcli-not-lt h 48) (< h 58))
+       (kcli-jdigits t (+ (* acc 10) (- h 48)))
+       (KPR acc cs)))))
+
+(define (kcli-jnum cs neg)
+  (match cs
+    ((Nil) (KPR (JBad) (Nil)))
+    ((Cons h t)
+     (cond
+       ((= h 48) (KPR (JInt 0) t))
+       ((and (kcli-not-lt h 49) (< h 58))
+        (match (kcli-jdigits t (- h 48))
+          ((KPR n rest) (KPR (JInt (if neg (- 0 n) n)) rest))))
+       (else (KPR (JBad) (Nil)))))))
+
+(define (kcli-jword cs pat val)
+  (match pat
+    ((Nil) (KPR val cs))
+    ((Cons ph pt)
+     (match cs
+       ((Cons ch ct) (if (= ch ph) (kcli-jword ct pt val) (KPR (JBad) (Nil))))
+       (_ (KPR (JBad) (Nil)))))))
+
+(define (kcli-jarr-items cs acc)
+  (let cs1 (kcli-jws cs)
+    (match cs1
+      ((Nil) (KPR (JBad) (Nil)))
+      ((Cons h t)
+       (if (= h 93)
+         (KPR (JArr (kcli-rev acc)) t)
+         (match (kcli-jval cs1)
+           ((KPR v r1)
+            (match v
+              ((JBad) (KPR (JBad) (Nil)))
+              (_
+               (let r2 (kcli-jws r1)
+                 (match r2
+                   ((Cons ch rt)
+                    (cond
+                      ((= ch 44) (kcli-jarr-items rt (Cons v acc)))
+                      ((= ch 93) (KPR (JArr (kcli-rev (Cons v acc))) rt))
+                      (else (KPR (JBad) (Nil)))))
+                   (_ (KPR (JBad) (Nil))))))))))))))
+
+(define (kcli-jobj-fields cs acc)
+  (let cs1 (kcli-jws cs)
+    (match cs1
+      ((Nil) (KPR (JBad) (Nil)))
+      ((Cons h t)
+       (cond
+         ((= h 125) (KPR (JObj (kcli-rev acc)) t))
+         ((= h 34)
+          (match (kcli-jstr-body t (Nil))
+            ((KPR kv r1)
+             (match kv
+               ((JStr key)
+                (let r2 (kcli-jws r1)
+                  (match r2
+                    ((Cons colon r3)
+                     (if (= colon 58)
+                       (match (kcli-jval r3)
+                         ((KPR val r4)
+                          (match val
+                            ((JBad) (KPR (JBad) (Nil)))
+                            (_
+                             (let r5 (kcli-jws r4)
+                               (match r5
+                                 ((Cons ch rt)
+                                  (cond
+                                    ((= ch 44) (kcli-jobj-fields rt (Cons (JField key val) acc)))
+                                    ((= ch 125) (KPR (JObj (kcli-rev (Cons (JField key val) acc))) rt))
+                                    (else (KPR (JBad) (Nil)))))
+                                 (_ (KPR (JBad) (Nil)))))))))
+                       (KPR (JBad) (Nil))))
+                    (_ (KPR (JBad) (Nil))))))
+               (_ (KPR (JBad) (Nil)))))))
+         (else (KPR (JBad) (Nil))))))))
+
+(define (kcli-jval cs)
+  (let cs1 (kcli-jws cs)
+    (match cs1
+      ((Nil) (KPR (JBad) (Nil)))
+      ((Cons h t)
+       (cond
+         ((= h 123) (kcli-jobj-fields t (Nil)))
+         ((= h 91)  (kcli-jarr-items t (Nil)))
+         ((= h 34)  (kcli-jstr-body t (Nil)))
+         ((= h 116) (kcli-jword cs1 "true" (JTrue)))
+         ((= h 102) (kcli-jword cs1 "false" (JFalse)))
+         ((= h 110) (kcli-jword cs1 "null" (JNull)))
+         ((= h 45)  (kcli-jnum t (True)))
+         ((and (kcli-not-lt h 48) (< h 58)) (kcli-jnum cs1 (False)))
+         (else (KPR (JBad) (Nil))))))))
+
+(define (kcli-parse-json-line raw-bytes)
+  (match (kcli-utf8-decode raw-bytes (Nil))
+    ((KPR ok cps)
+     (if ok
+       (match (kcli-jval cps)
+         ((KPR v rest)
+          (match (kcli-jws rest)
+            ((Nil) v)
+            (_ (JBad)))))
+       (JBad)))))
+
+; Split stdin bytes by newline (10) into (List Json)
+(define (kcli-split-lines bs cur acc)
+  (match bs
+    ((Nil)
+     (match cur
+       ((Nil) (kcli-rev acc))
+       (_ (kcli-rev (Cons (kcli-parse-json-line (kcli-rev cur)) acc)))))
+    ((Cons h t)
+     (if (= h 10)
+       (kcli-split-lines t (Nil) (Cons (kcli-parse-json-line (kcli-rev cur)) acc))
+       (kcli-split-lines t (Cons h cur) acc)))))
+
+; Format non-negative integer as ASCII bytes
+(define (kcli-int-str-acc n acc)
+  (if (= n 0)
+    acc
+    (kcli-int-str-acc (div n 10) (Cons (+ 48 (mod n 10)) acc))))
+
+(define (kcli-int-str n)
+  (if (= n 0) "0" (kcli-int-str-acc n (Nil))))
+
+; Check all items in file order using kernel/decl.kc's check-declaration
+(define (kcli-check-items items env n-ok n-unk)
+  (match items
+    ((Nil)
+     (kcli-app "VALID "
+       (kcli-app (kcli-int-str n-ok)
+         (kcli-app " UNKNOWN "
+           (kcli-app (kcli-int-str n-unk) (list 10))))))
+    ((Cons item rest)
+     (match item
+       ((Check _name _names decl)
+        (match (check-declaration env decl)
+          ((Ok env2) (kcli-check-items rest env2 (+ n-ok 1) n-unk))))
+       ((Pending _names _unsafe)
+        (kcli-check-items rest env n-ok (+ n-unk 1)))))))
+
+(define (cli-main input-bytes)
+  (let lines (kcli-split-lines input-bytes (Nil) (Nil))
+    (match (read-export lines)
+      ((Items items)
+       (kcli-check-items items (empty-env) 0 0)))))

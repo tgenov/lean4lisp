@@ -1,0 +1,784 @@
+; compiler/codegen.kc -- pure-KC compiler from KC AST -> x86-64 instructions -> ELF64 bytes.
+;
+; Top-level entry point:
+;   (compile-kc-with-entry prog-bytes entry-bytes fuel) -> (List Int) ELF64 executable bytes
+
+(data CtorInfoT (CtorInfo name id arity))
+(data FnInfoT   (FnInfo name lab arity))
+(data VarLocT   (VarLoc name off))
+(data LamJobT   (LamJob lab params fvs body))
+
+; Codegen state threaded through compilation:
+;   CG(next_lab, lams) where lams is (List LamJob)
+(data CGStateT (CGState next-lab lams))
+(data CGResT   (CGRes insts st))
+(data SelfInfoT (NoSelf) (SelfInfo name body-lab arity))
+
+; --- Symbol table helpers ---
+
+(define (build-ctor-table ctors idx)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (match c
+       ((CtorDecl nm ar)
+        (Cons (CtorInfo nm idx ar) (build-ctor-table rest (+ idx 1))))))))
+
+(define (find-ctor tbl nm)
+  (match tbl
+    ((Nil) (Nil)) ; not found -> (Nil); found -> (Cons CtorInfo (Nil))
+    ((Cons ci rest)
+     (match ci
+       ((CtorInfo cn id ar)
+        (if (str-eq cn nm) (Cons ci (Nil)) (find-ctor rest nm)))))))
+
+(define (build-fn-table fns next-lab)
+  (match fns
+    ((Nil) (CGRes (Nil) (CGState next-lab (Nil))))
+    ((Cons f rest)
+     (match f
+       ((FnDecl nm ps _body)
+        (match (build-fn-table rest (+ next-lab 1))
+          ((CGRes tbl st)
+           (CGRes (Cons (FnInfo nm next-lab (b-len ps)) tbl) st))))))))
+
+(define (find-fn tbl nm)
+  (match tbl
+    ((Nil) (Nil))
+    ((Cons fi rest)
+     (match fi
+       ((FnInfo fn-nm lab ar)
+        (if (str-eq fn-nm nm) (Cons fi (Nil)) (find-fn rest nm)))))))
+
+(define (find-var env nm)
+  (match env
+    ((Nil) (Nil))
+    ((Cons vl rest)
+     (match vl
+       ((VarLoc vn off)
+        (if (str-eq vn nm) (Cons off (Nil)) (find-var rest nm)))))))
+
+(define (str-in-list s xs)
+  (match xs
+    ((Nil) (False))
+    ((Cons h t) (if (str-eq s h) (True) (str-in-list s t)))))
+
+(define (add-uniq s xs)
+  (if (str-in-list s xs) xs (Cons s xs)))
+
+(define (fresh-lab st)
+  (match st
+    ((CGState n lams) (PR n (CGState (+ n 1) lams)))))
+
+(define (add-lam-job st job)
+  (match st
+    ((CGState n lams) (CGState n (Cons job lams)))))
+
+; --- Free variables of a desugared SExp (relative to an outer env) ---
+
+(define (fv-list es bound env acc)
+  (match es
+    ((Nil) acc)
+    ((Cons h t) (fv-list t bound env (fv-expr h bound env acc)))))
+
+(define (fv-clauses cls bound env acc)
+  (match cls
+    ((Nil) acc)
+    ((Cons c rest)
+     (match c
+       ((SList pair)
+        (match pair
+          ((Cons pat pair1)
+           (match pair1
+             ((Cons body _nil)
+              (let bound2
+                (match pat
+                  ((SSym _u) bound)
+                  ((SList pxs)
+                   (match pxs
+                     ((Cons _ctor pvars) (b-append (sym-list-names pvars) bound))
+                     (_ bound)))
+                  (_ bound))
+                (fv-clauses rest bound env (fv-expr body bound2 env acc))))
+             (_ acc)))
+          (_ acc)))
+       (_ acc)))))
+
+(define (fv-expr e bound env acc)
+  (match e
+    ((SInt _n) acc)
+    ((SStr _s) acc)
+    ((SSym nm)
+     (if (str-in-list nm bound)
+       acc
+       (match (find-var env nm)
+         ((Nil) acc)
+         ((Cons _off _n) (add-uniq nm acc)))))
+    ((SList elems)
+     (match elems
+       ((Nil) acc)
+       ((Cons hd args)
+        (match hd
+          ((SSym nm)
+           (cond
+             ((str-eq nm "lambda")
+              (match args
+                ((Cons ps-exp a1)
+                 (match ps-exp
+                   ((SList ps)
+                    (match a1
+                      ((Cons body _nil)
+                       (fv-expr body (b-append (sym-list-names ps) bound) env acc))
+                      (_ acc)))
+                   (_ acc)))
+                (_ acc)))
+             ((str-eq nm "let")
+              (match args
+                ((Cons v-exp a1)
+                 (match v-exp
+                   ((SSym v)
+                    (match a1
+                      ((Cons e1 a2)
+                       (match a2
+                         ((Cons e2 _nil)
+                          (let acc1 (fv-expr e1 bound env acc)
+                            (fv-expr e2 (Cons v bound) env acc1)))
+                         (_ acc)))
+                      (_ acc)))
+                   (_ acc)))
+                (_ acc)))
+             ((str-eq nm "match")
+              (match args
+                ((Cons scr cls)
+                 (let acc1 (fv-expr scr bound env acc)
+                   (fv-clauses cls bound env acc1)))
+                (_ acc)))
+             (else (fv-list args bound env acc))))
+          (_ acc)))))))
+
+; --- Codegen helpers ---
+
+(define (emit-check-abort abort-lab)
+  (list
+    (ITestRR (r-rdx) (r-rdx))
+    (IJcc (cc-ne) abort-lab)))
+
+(define (emit-oof-check ok-lab abort-lab)
+  (list
+    (ICmpRI (r-r14) 0)
+    (IJcc (cc-ne) ok-lab)
+    (IMovRI (r-rdi) 6) ; OutOfFuel = ctor 6
+    (ICall (lab-mk-con0))
+    (IMovRI (r-rcx) 0) ; payload 0 (fixnum 0 == 0)
+    (IMovRI (r-rdx) 1)
+    (IJmp abort-lab)
+    (ILabel ok-lab)
+    (ISubRI (r-r14) 1)))
+
+; Compile argument list left-to-right, pushing each evaluated Val onto the stack
+(define (cg-push-args args env depth ctors fns abort-lab st)
+  (match args
+    ((Nil) (CGRes (Nil) st))
+    ((Cons e rest)
+     (match (cg-expr e env depth ctors fns abort-lab (NoSelf) st)
+       ((CGRes ins1 st1)
+        (match (cg-push-args rest env (+ depth 1) ctors fns abort-lab st1)
+          ((CGRes ins2 st2)
+           (CGRes
+             (b-concat (list ins1 (list (IPushR (r-rax))) ins2))
+             st2))))))))
+
+; Pop k evaluated tail-call args into caller param slots [rbp + 16 + 8*j]
+(define (emit-pop-tco-params j k)
+  (if (= j k)
+    (Nil)
+    (b-append
+      (list
+        (IPopR (r-rax))
+        (IMovMR (r-rbp) (+ 16 (* j 8)) (r-rax)))
+      (emit-pop-tco-params (+ j 1) k))))
+
+; Pop k fields from stack into ConObj at r8 (field k-1 is on top of stack!)
+(define (emit-pop-con-fields k)
+  (if (= k 0)
+    (Nil)
+    (let idx (- k 1)
+      (b-append
+        (list
+          (IPopR (r-rax))
+          (IMovMR (r-r8) (+ 16 (* idx 8)) (r-rax)))
+        (emit-pop-con-fields (- k 1))))))
+
+; Emit primitive operation (args already pushed on stack left-to-right!)
+(define (cg-prim nm args env depth ctors fns abort-lab st)
+  (match (cg-push-args args env depth ctors fns abort-lab st)
+    ((CGRes push-ins st1)
+     (cond
+       ((str-eq nm "int?")
+        (CGRes
+          (b-append push-ins
+            (list
+              (IPopR (r-rdi))
+              (IAndRI (r-rdi) 3)
+              (ICmpRI (r-rdi) 0)
+              (ISetCC (cc-e) (r-rax))
+              (IMovZX8R (r-rdi) (r-rax))
+              (ICall (lab-mk-con0))
+              (IMovRI (r-rdx) 0)))
+          st1))
+       ((str-eq nm "div")
+        (CGRes
+          (b-append push-ins
+            (b-append
+              (list (IPopR (r-rsi)) (IPopR (r-rdi)) (ICall (lab-div)))
+              (emit-check-abort abort-lab)))
+          st1))
+       ((str-eq nm "mod")
+        (CGRes
+          (b-append push-ins
+            (b-append
+              (list (IPopR (r-rsi)) (IPopR (r-rdi)) (ICall (lab-mod)))
+              (emit-check-abort abort-lab)))
+          st1))
+       ((str-eq nm "equal")
+        (CGRes
+          (b-append push-ins
+            (b-append
+              (list (IPopR (r-rsi)) (IPopR (r-rdi)) (ICall (lab-equal)))
+              (emit-check-abort abort-lab)))
+          st1))
+       (else
+        ; Binary integer prim: +, -, *, <, =
+        (match (fresh-lab st1)
+          ((PR ok-lab st2)
+           (let op-ins
+             (cond
+               ((str-eq nm "+")
+                (list (IMovRR (r-rax) (r-rdi)) (IAddRR (r-rax) (r-rsi)) (IMovRI (r-rdx) 0)))
+               ((str-eq nm "-")
+                (list (IMovRR (r-rax) (r-rdi)) (ISubRR (r-rax) (r-rsi)) (IMovRI (r-rdx) 0)))
+               ((str-eq nm "*")
+                (list (IMovRR (r-rax) (r-rdi)) (ISarRI (r-rax) 2) (IImulRR (r-rax) (r-rsi)) (IMovRI (r-rdx) 0)))
+               ((str-eq nm "<")
+                (list (ICmpRR (r-rdi) (r-rsi)) (ISetCC (cc-l) (r-rax)) (IMovZX8R (r-rdi) (r-rax))
+                      (ICall (lab-mk-con0)) (IMovRI (r-rdx) 0)))
+               ((str-eq nm "=")
+                (list (ICmpRR (r-rdi) (r-rsi)) (ISetCC (cc-e) (r-rax)) (IMovZX8R (r-rdi) (r-rax))
+                      (ICall (lab-mk-con0)) (IMovRI (r-rdx) 0)))
+               (else (abort (TypeError) nm)))
+             (CGRes
+               (b-concat
+                 (list
+                   push-ins
+                   (list
+                     (IPopR (r-rsi))
+                     (IPopR (r-rdi))
+                     (IMovRR (r-rax) (r-rdi))
+                     (IOrRR (r-rax) (r-rsi))
+                     (ITestRI (r-rax) 3)
+                     (IJcc (cc-e) ok-lab)
+                     (ICall (lab-abort-te2))
+                     (IJmp abort-lab)
+                     (ILabel ok-lab))
+                   op-ins))
+               st2)))))))))
+
+(define (is-prim nm)
+  (or (str-eq nm "+") (or (str-eq nm "-") (or (str-eq nm "*")
+  (or (str-eq nm "div") (or (str-eq nm "mod") (or (str-eq nm "<")
+  (or (str-eq nm "=") (or (str-eq nm "equal") (str-eq nm "int?"))))))))))
+
+; Push k fields of ConObj at r8 onto stack and bind pvars into env
+(define (bind-match-fields pvars idx depth env)
+  (match pvars
+    ((Nil) (PR env (Nil)))
+    ((Cons v rest)
+     (let off (- 0 (* (+ depth 1) 8))
+       (match (bind-match-fields rest (+ idx 1) (+ depth 1) (Cons (VarLoc v off) env))
+         ((PR env2 ins2)
+          (PR env2
+            (b-append
+              (list
+                (IMovRM (r-rax) (r-r8) (+ 16 (* idx 8)))
+                (IPushR (r-rax)))
+              ins2))))))))
+
+(define (cg-match-clauses cls scr-off end-lab env depth ctors fns abort-lab self-info st)
+  (match cls
+    ((Nil)
+     ; No clause matched -> abort (MatchFailure) scrutinee
+     (CGRes
+       (list
+         (IMovRI (r-rdi) 5) ; MatchFailure = ctor 5
+         (ICall (lab-mk-con0))
+         (IMovRM (r-rcx) (r-rbp) scr-off)
+         (IMovRI (r-rdx) 1)
+         (IJmp abort-lab))
+       st))
+    ((Cons c rest)
+     (match c
+       ((SList pair)
+        (match pair
+          ((Cons pat pair1)
+           (match pair1
+             ((Cons body _nil)
+              (match pat
+                ((SSym _wild)
+                 ; Default clause '_'
+                 (match (cg-expr body env depth ctors fns abort-lab self-info st)
+                   ((CGRes body-ins st1)
+                    (CGRes (b-append body-ins (list (IJmp end-lab))) st1))))
+                ((SList pxs)
+                 (match pxs
+                   ((Cons chd pvars-sexp)
+                    (match chd
+                      ((SSym cname)
+                       (match (find-ctor ctors cname)
+                         ((Nil) (abort (TypeError) cname))
+                         ((Cons ci _n)
+                          (match ci
+                            ((CtorInfo _cn cid ar)
+                             (match (fresh-lab st)
+                               ((PR next-lab st1)
+                                (let pvars (sym-list-names pvars-sexp)
+                                  (match (bind-match-fields pvars 0 depth env)
+                                    ((PR env2 push-fields)
+                                     (match (cg-expr body env2 (+ depth ar) ctors fns abort-lab self-info st1)
+                                       ((CGRes body-ins st2)
+                                        (match (cg-match-clauses rest scr-off end-lab env depth ctors fns abort-lab self-info st2)
+                                          ((CGRes rest-ins st3)
+                                           (CGRes
+                                             (b-concat
+                                               (list
+                                                 (list
+                                                   (IMovRM (r-r8) (r-rbp) scr-off)
+                                                   (IMovRR (r-rax) (r-r8))
+                                                   (IAndRI (r-rax) 3)
+                                                   (ICmpRI (r-rax) 1)
+                                                   (IJcc (cc-ne) next-lab)
+                                                   (ISubRI (r-r8) 1)
+                                                   (IMovRM (r-rax) (r-r8) 0)
+                                                   (ICmpRI (r-rax) cid)
+                                                   (IJcc (cc-ne) next-lab))
+                                                 push-fields
+                                                 body-ins
+                                                 (if (= ar 0) (Nil) (list (IAddRI (r-rsp) (* ar 8))))
+                                                 (list (IJmp end-lab) (ILabel next-lab))
+                                                 rest-ins))
+                                             st3)))))))))))))))
+                      (_ (abort (TypeError) "bad match pat"))))
+                   (_ (abort (TypeError) "bad match pat"))))
+                (_ (abort (TypeError) "bad match pat"))))
+             (_ (abort (TypeError) "bad match clause"))))
+          (_ (abort (TypeError) "bad match clause"))))
+       (_ (abort (TypeError) "bad match clause"))))))
+
+; Store captured free variables into ClosureObj at r8 starting at offset 24
+(define (emit-store-fvs fvs idx env)
+  (match fvs
+    ((Nil) (Nil))
+    ((Cons fv rest)
+     (match (find-var env fv)
+       ((Nil) (abort (TypeError) fv))
+       ((Cons off _n)
+        (b-append
+          (list
+            (IMovRM (r-rax) (r-rbp) off)
+            (IMovMR (r-r8) (+ 24 (* idx 8)) (r-rax)))
+          (emit-store-fvs rest (+ idx 1) env)))))))
+
+; Compile a single desugared KC expression
+(define (cg-expr e env depth ctors fns abort-lab self-info st)
+  (match e
+    ((SInt n)
+     (CGRes (list (IMovRI (r-rax) (* n 4)) (IMovRI (r-rdx) 0)) st))
+    ((SSym nm)
+     (match (find-var env nm)
+       ((Nil) (abort (TypeError) nm))
+       ((Cons off _n)
+        (CGRes (list (IMovRM (r-rax) (r-rbp) off) (IMovRI (r-rdx) 0)) st))))
+    ((SList elems)
+     (match elems
+       ((Nil) (abort (TypeError) "empty expr"))
+       ((Cons hd args)
+        (match hd
+          ((SSym nm)
+           (cond
+             ((str-eq nm "let")
+              (match args
+                ((Cons v-exp a1)
+                 (match v-exp
+                   ((SSym v)
+                    (match a1
+                      ((Cons e1 a2)
+                       (match a2
+                         ((Cons e2 _nil)
+                          (match (cg-expr e1 env depth ctors fns abort-lab (NoSelf) st)
+                            ((CGRes ins1 st1)
+                             (let off (- 0 (* (+ depth 1) 8))
+                               (match (cg-expr e2 (Cons (VarLoc v off) env) (+ depth 1) ctors fns abort-lab self-info st1)
+                                 ((CGRes ins2 st2)
+                                  (CGRes
+                                    (b-concat (list ins1 (list (IPushR (r-rax))) ins2 (list (IAddRI (r-rsp) 8))))
+                                    st2)))))))
+                         (_ (abort (TypeError) "bad let"))))
+                      (_ (abort (TypeError) "bad let"))))
+                   (_ (abort (TypeError) "bad let"))))
+                (_ (abort (TypeError) "bad let"))))
+
+             ((str-eq nm "abort")
+              (match args
+                ((Cons e1 a1)
+                 (match a1
+                   ((Cons e2 _nil)
+                    (match (cg-expr e1 env depth ctors fns abort-lab (NoSelf) st)
+                      ((CGRes ins1 st1)
+                       (match (cg-expr e2 env (+ depth 1) ctors fns abort-lab (NoSelf) st1)
+                         ((CGRes ins2 st2)
+                          (CGRes
+                            (b-concat
+                              (list
+                                ins1
+                                (list (IPushR (r-rax)))
+                                ins2
+                                (list
+                                  (IMovRR (r-rcx) (r-rax))
+                                  (IPopR (r-rax))
+                                  (IMovRI (r-rdx) 1)
+                                  (IJmp abort-lab))))
+                            st2))))))
+                   (_ (abort (TypeError) "bad abort"))))
+                (_ (abort (TypeError) "bad abort"))))
+
+             ((str-eq nm "match")
+              (match args
+                ((Cons scr cls)
+                 (match (cg-expr scr env depth ctors fns abort-lab (NoSelf) st)
+                   ((CGRes scr-ins st1)
+                    (match (fresh-lab st1)
+                      ((PR end-lab st2)
+                       (let scr-off (- 0 (* (+ depth 1) 8))
+                         (match (cg-match-clauses cls scr-off end-lab env (+ depth 1) ctors fns abort-lab self-info st2)
+                           ((CGRes cls-ins st3)
+                            (CGRes
+                              (b-concat
+                                (list
+                                  scr-ins
+                                  (list (IPushR (r-rax)))
+                                  cls-ins
+                                  (list (ILabel end-lab) (IAddRI (r-rsp) 8))))
+                              st3)))))))))
+                (_ (abort (TypeError) "bad match"))))
+
+             ((str-eq nm "lambda")
+              (match args
+                ((Cons ps-exp a1)
+                 (match ps-exp
+                   ((SList ps-sexp)
+                    (match a1
+                      ((Cons body _nil)
+                       (let* ((pnames (sym-list-names ps-sexp))
+                              (arity (b-len pnames))
+                              (fvs (b-rev (fv-expr body pnames env (Nil))))
+                              (nfree (b-len fvs)))
+                         (match (fresh-lab st)
+                           ((PR lam-lab st1)
+                            (let st2 (add-lam-job st1 (LamJob lam-lab pnames fvs body))
+                              (CGRes
+                                (b-concat
+                                  (list
+                                    (list
+                                      (IMovRI (r-rdi) (+ 24 (* nfree 8)))
+                                      (ICall (lab-alloc))
+                                      (IMovRR (r-r8) (r-rax))
+                                      (IMovRLab (r-r11) lam-lab)
+                                      (IMovMR (r-r8) 0 (r-r11))
+                                      (IMovRI (r-r11) arity)
+                                      (IMovMR (r-r8) 8 (r-r11))
+                                      (IMovRI (r-r11) nfree)
+                                      (IMovMR (r-r8) 16 (r-r11)))
+                                    (emit-store-fvs fvs 0 env)
+                                    (list
+                                      (IMovRR (r-rax) (r-r8))
+                                      (IOrRI (r-rax) 2)
+                                      (IMovRI (r-rdx) 0))))
+                                st2))))))
+                      (_ (abort (TypeError) "bad lambda"))))
+                   (_ (abort (TypeError) "bad lambda"))))
+                (_ (abort (TypeError) "bad lambda"))))
+
+             ((str-eq nm "call")
+              (match args
+                ((Cons fn-exp call-args)
+                 (let k (b-len call-args)
+                   (match (cg-push-args args env depth ctors fns abort-lab st)
+                     ((CGRes push-ins st1)
+                      (match (fresh-lab st1)
+                        ((PR err-lab st2)
+                         (match (fresh-lab st2)
+                           ((PR ok-lab st3)
+                            (match (fresh-lab st3)
+                              ((PR fuel-ok st4)
+                               (CGRes
+                                 (b-concat
+                                   (list
+                                     push-ins
+                                     (list
+                                       ; fn is at [rsp + 8*k]
+                                       (IMovRM (r-r12) (r-rsp) (* k 8))
+                                       (IMovRR (r-rax) (r-r12))
+                                       (IAndRI (r-rax) 3)
+                                       (ICmpRI (r-rax) 2)
+                                       (IJcc (cc-ne) err-lab)
+                                       (ISubRI (r-r12) 2)
+                                       (IMovRM (r-rax) (r-r12) 8)
+                                       (ICmpRI (r-rax) k)
+                                       (IJcc (cc-e) ok-lab)
+                                       (IAddRI (r-r12) 2) ; re-tag for TypeError payload
+                                       (ILabel err-lab)
+                                       (IMovRI (r-rdi) 4) ; TypeError = ctor 4
+                                       (ICall (lab-mk-con0))
+                                       (IMovRR (r-rcx) (r-r12))
+                                       (IMovRI (r-rdx) 1)
+                                       (IJmp abort-lab)
+                                       (ILabel ok-lab))
+                                     (emit-oof-check fuel-ok abort-lab)
+                                     (list
+                                       (IMovRM (r-r11) (r-r12) 0)
+                                       (ICallR (r-r11))
+                                       (IAddRI (r-rsp) (* (+ k 1) 8)))
+                                     (emit-check-abort abort-lab)))
+                                 st4)))))))))))
+                (_ (abort (TypeError) "bad call"))))
+
+             ((is-prim nm)
+              (cg-prim nm args env depth ctors fns abort-lab st))
+
+             (else
+              ; Constructor or Global function call
+              (match (find-ctor ctors nm)
+                ((Cons ci _n)
+                 (match ci
+                   ((CtorInfo _cn cid ar)
+                    (match (cg-push-args args env depth ctors fns abort-lab st)
+                      ((CGRes push-ins st1)
+                       (CGRes
+                         (b-concat
+                           (list
+                             push-ins
+                             (list
+                               (IMovRI (r-rdi) (+ 16 (* ar 8)))
+                               (ICall (lab-alloc))
+                               (IMovRR (r-r8) (r-rax))
+                               (IMovRI (r-r11) cid)
+                               (IMovMR (r-r8) 0 (r-r11))
+                               (IMovRI (r-r11) ar)
+                               (IMovMR (r-r8) 8 (r-r11)))
+                             (emit-pop-con-fields ar)
+                             (list
+                               (IMovRR (r-rax) (r-r8))
+                               (IOrRI (r-rax) 1)
+                               (IMovRI (r-rdx) 0))))
+                         st1))))))
+                ((Nil)
+                 (match (find-fn fns nm)
+                   ((Cons fi _n)
+                    (match fi
+                      ((FnInfo _fn lab ar)
+                       (match (cg-push-args args env depth ctors fns abort-lab st)
+                         ((CGRes push-ins st1)
+                          (match (fresh-lab st1)
+                            ((PR fuel-ok st2)
+                             (let is-self-tail
+                               (match self-info
+                                 ((NoSelf) (False))
+                                 ((SelfInfo sname _bl _sar) (str-eq nm sname)))
+                               (if is-self-tail
+                                 (match self-info
+                                   ((SelfInfo _sn body-lab sar)
+                                    (CGRes
+                                      (b-concat
+                                        (list
+                                          push-ins
+                                          (emit-oof-check fuel-ok abort-lab)
+                                          (emit-pop-tco-params 0 sar)
+                                          (list (IMovRR (r-rsp) (r-rbp)) (IJmp body-lab))))
+                                      st2))
+                                   (_ (abort (TypeError) "impossible")))
+                                 (CGRes
+                                   (b-concat
+                                     (list
+                                       push-ins
+                                       (emit-oof-check fuel-ok abort-lab)
+                                       (list (ICall lab))
+                                       (if (= ar 0) (Nil) (list (IAddRI (r-rsp) (* ar 8))))
+                                       (emit-check-abort abort-lab)))
+                                   st2))))))))))
+                   ((Nil) (abort (TypeError) nm))))))))
+          (_ (abort (TypeError) "bad expr head"))))))
+    (_ (abort (TypeError) "unexpected expr"))))
+
+; --- Function & Lambda compilation ---
+
+(define (bind-params ps idx k)
+  (match ps
+    ((Nil) (Nil))
+    ((Cons p rest)
+     (let off (+ 16 (* (- (- k 1) idx) 8))
+       (Cons (VarLoc p off) (bind-params rest (+ idx 1) k))))))
+
+(define (bind-fvs-prologue fvs idx env)
+  (match fvs
+    ((Nil) (PR env (Nil)))
+    ((Cons fv rest)
+     (let off (- 0 (* (+ idx 1) 8))
+       (match (bind-fvs-prologue rest (+ idx 1) (Cons (VarLoc fv off) env))
+         ((PR env2 ins2)
+          (PR env2
+            (b-append
+              (list
+                (IMovRM (r-rax) (r-r12) (+ 24 (* idx 8)))
+                (IPushR (r-rax)))
+              ins2))))))))
+
+(define (cg-one-fn lab self-name-opt ps fvs body ctors fns st)
+  (let* ((k (b-len ps))
+         (nfree (b-len fvs))
+         (env0 (bind-params ps 0 k)))
+    (match (fresh-lab st)
+      ((PR abort-lab st1)
+       (match (fresh-lab st1)
+         ((PR body-lab st2)
+          (let self-info
+            (match self-name-opt
+              ((Nil) (NoSelf))
+              ((Cons sname _n) (SelfInfo sname body-lab k)))
+            (match (bind-fvs-prologue fvs 0 env0)
+              ((PR env1 fv-ins)
+               (match (cg-expr body env1 nfree ctors fns abort-lab self-info st2)
+                 ((CGRes body-ins st3)
+                  (CGRes
+                    (b-concat
+                      (list
+                        (list (ILabel lab) (IPushR (r-rbp)) (IMovRR (r-rbp) (r-rsp)) (ILabel body-lab))
+                        fv-ins
+                        body-ins
+                        (list
+                          (ILabel abort-lab)
+                          (IMovRR (r-rsp) (r-rbp))
+                          (IPopR (r-rbp))
+                          (IRet))))
+                    st3))))))))))))
+
+(define (cg-all-fns fn-decls fn-tbl ctors st)
+  (match fn-decls
+    ((Nil) (CGRes (Nil) st))
+    ((Cons fd rest)
+     (match fd
+       ((FnDecl nm ps body)
+        (match (find-fn fn-tbl nm)
+          ((Cons fi _n)
+           (match fi
+             ((FnInfo _nm lab _ar)
+              (match (cg-one-fn lab (Cons nm (Nil)) ps (Nil) body ctors fn-tbl st)
+                ((CGRes ins1 st1)
+                 (match (cg-all-fns rest fn-tbl ctors st1)
+                   ((CGRes ins2 st2)
+                    (CGRes (b-append ins1 ins2) st2))))))))
+          ((Nil) (abort (TypeError) nm))))))))
+
+; Drain lambda jobs (lambdas may contain nested lambdas!)
+(define (cg-drain-lams ctors fns st acc)
+  (match st
+    ((CGState n lams)
+     (match lams
+       ((Nil) (CGRes acc st))
+       ((Cons job rest)
+        (let st1 (CGState n rest)
+          (match job
+            ((LamJob lab ps fvs body)
+             (match (cg-one-fn lab (Nil) ps fvs body ctors fns st1)
+               ((CGRes ins1 st2)
+                (cg-drain-lams ctors fns st2 (b-append acc ins1))))))))))))
+
+; --- Constructor name table emission ---
+; rt_ctor_table: array of N 64-bit vaddrs pointing to [u64 len][name bytes]
+
+(define (emit-ctor-table-entries ctors base-lab)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons ci rest)
+     (match ci
+       ((CtorInfo _nm id _ar)
+        (Cons (ILabelAddr (+ base-lab id)) (emit-ctor-table-entries rest base-lab)))))))
+
+(define (emit-ctor-strings ctors base-lab)
+  (match ctors
+    ((Nil) (Nil))
+    ((Cons ci rest)
+     (match ci
+       ((CtorInfo nm id _ar)
+        (b-append
+          (list
+            (ILabel (+ base-lab id))
+            (IRaw (b-append (u64-le (b-len nm)) nm)))
+          (emit-ctor-strings rest base-lab)))))))
+
+; --- Top-level compiler entry points ---
+
+(define (compile-kc-with-entry prog-bytes entry-bytes fuel)
+  (match (parse-program prog-bytes)
+    ((Prog ctor-decls fn-decls)
+     (let* ((entry-expr (parse-single-expr entry-bytes))
+            (ctors (build-ctor-table ctor-decls 0)))
+       (match (build-fn-table fn-decls 100)
+         ((CGRes fn-tbl st0)
+          (match (cg-one-fn (lab-main-entry) (Nil) (Nil) (Nil) entry-expr ctors fn-tbl st0)
+            ((CGRes main-ins st1)
+             (match (cg-all-fns fn-decls fn-tbl ctors st1)
+               ((CGRes fns-ins st2)
+                (match (cg-drain-lams ctors fn-tbl st2 (Nil))
+                  ((CGRes lams-ins st3)
+                   (match st3
+                     ((CGState ctor-str-base _empty)
+                      (let all-insts
+                        (b-concat
+                          (list
+                            (emit-runtime fuel)
+                            main-ins
+                            fns-ins
+                            lams-ins
+                            (list (ILabel (lab-ctor-table)))
+                            (emit-ctor-table-entries ctors ctor-str-base)
+                            (emit-ctor-strings ctors ctor-str-base)))
+                        (let code-bytes (asm-encode all-insts (elf-entry-vaddr))
+                          (elf64-wrap code-bytes)))))))))))))))))
+
+; Compile a standalone CLI program whose entry point is (cli-main input-bytes) -> output-bytes
+(define (compile-kc-cli prog-bytes fuel)
+  (match (parse-program prog-bytes)
+    ((Prog ctor-decls fn-decls)
+     (let* ((ctors (build-ctor-table ctor-decls 0))
+            (entry-expr (SList (list (SSym "cli-main") (SSym "stdin-bytes")))))
+       (match (build-fn-table fn-decls 100)
+         ((CGRes fn-tbl st0)
+          (match (cg-one-fn (lab-main-entry) (Nil) (list "stdin-bytes") (Nil) entry-expr ctors fn-tbl st0)
+            ((CGRes main-ins st1)
+             (match (cg-all-fns fn-decls fn-tbl ctors st1)
+               ((CGRes fns-ins st2)
+                (match (cg-drain-lams ctors fn-tbl st2 (Nil))
+                  ((CGRes lams-ins st3)
+                   (match st3
+                     ((CGState ctor-str-base _empty)
+                      (let all-insts
+                        (b-concat
+                          (list
+                            (emit-runtime-cli fuel)
+                            main-ins
+                            fns-ins
+                            lams-ins
+                            (list (ILabel (lab-ctor-table)))
+                            (emit-ctor-table-entries ctors ctor-str-base)
+                            (emit-ctor-strings ctors ctor-str-base)))
+                        (let code-bytes (asm-encode all-insts (elf-entry-vaddr))
+                          (elf64-wrap code-bytes)))))))))))))))))

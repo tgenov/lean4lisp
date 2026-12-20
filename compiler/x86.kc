@@ -1,0 +1,250 @@
+; compiler/x86.kc -- pure-KC x86-64 machine-code encoder & 2-pass assembler.
+;
+; Register numbers (0..15):
+;   RAX=0 RCX=1 RDX=2 RBX=3 RSP=4 RBP=5 RSI=6 RDI=7
+;   R8=8  R9=9  R10=10 R11=11 R12=12 R13=13 R14=14 R15=15
+
+(define (r-rax) 0)  (define (r-rcx) 1)  (define (r-rdx) 2)  (define (r-rbx) 3)
+(define (r-rsp) 4)  (define (r-rbp) 5)  (define (r-rsi) 6)  (define (r-rdi) 7)
+(define (r-r8)  8)  (define (r-r9)  9)  (define (r-r10) 10) (define (r-r11) 11)
+(define (r-r12) 12) (define (r-r13) 13) (define (r-r14) 14) (define (r-r15) 15)
+
+; Condition codes for Jcc / SETcc
+(define (cc-e)  4)  ; JE  / ZF=1
+(define (cc-ne) 5)  ; JNE / ZF=0
+(define (cc-l)  12) ; JL  / SF!=OF
+(define (cc-ge) 13) ; JGE / SF==OF
+(define (cc-le) 14) ; JLE / ZF=1 or SF!=OF
+(define (cc-g)  15) ; JG  / ZF=0 and SF==OF
+
+; REX prefix: 0x40 | (w<<3) | (r<<2) | (x<<1) | b
+(define (rex w r x b)
+  (+ 64 (+ (* w 8) (+ (* r 4) (+ (* x 2) b)))))
+
+(define (reg-hi reg) (div reg 8))
+(define (reg-lo reg) (mod reg 8))
+
+(define (modrm mode reg rm)
+  (+ (* mode 64) (+ (* (reg-lo reg) 8) (reg-lo rm))))
+
+; Memory operand [base + disp32] encoding (always uses disp32 for fixed size!)
+; Special case: rm_lo == 4 (RSP/R12) needs SIB byte 0x24.
+(define (modrm-mem-disp32 reg base disp)
+  (let m (modrm 2 reg base)
+    (if (= (reg-lo base) 4)
+      (b-append (list m 36) (u32-le disp))
+      (b-append (list m) (u32-le disp)))))
+
+; Instruction IR: every instruction has a FIXED byte length so pass 1 computes
+; exact label offsets in one linear scan, and pass 2 emits exact bytes!
+(data Inst
+  (ILabel id)                   ; 0 bytes: defines label id (Int)
+  (IRaw bs)                     ; raw bytes (for data tables / strings)
+  (ILabelAddr id)               ; 8 bytes: 64-bit vaddr of label id
+  (IMovRI dst imm64)            ; 10 bytes: mov r64, imm64
+  (IMovRLab dst id)             ; 10 bytes: mov r64, vaddr(id)
+  (IMovRR dst src)              ; 3 bytes: mov dst, src
+  (IMovRM dst base disp)        ; 7 or 8 bytes: mov dst, [base + disp32]
+  (IMovMR base disp src)        ; 7 or 8 bytes: mov [base + disp32], src
+  (IMovMR8 base disp src)       ; 7 or 8 bytes: mov byte [base + disp32], src_lo8
+  (IMovZX8 dst base disp)       ; 8 or 9 bytes: movzx dst, byte [base + disp32]
+  (IAddRR dst src)              ; 3 bytes: add dst, src
+  (IAddRI dst imm32)            ; 7 bytes: add dst, imm32
+  (ISubRR dst src)              ; 3 bytes: sub dst, src
+  (ISubRI dst imm32)            ; 7 bytes: sub dst, imm32
+  (IImulRR dst src)             ; 4 bytes: imul dst, src
+  (ICqo)                        ; 2 bytes: cqo (RDX:RAX = sign-ext RAX)
+  (IIdivR src)                  ; 3 bytes: idiv src
+  (INegR dst)                   ; 3 bytes: neg dst
+  (IAndRR dst src)              ; 3 bytes: and dst, src
+  (IAndRI dst imm32)            ; 7 bytes: and dst, imm32
+  (IOrRR dst src)               ; 3 bytes: or dst, src
+  (IOrRI dst imm32)             ; 7 bytes: or dst, imm32
+  (IShlRI dst imm8)             ; 4 bytes: shl dst, imm8
+  (ISarRI dst imm8)             ; 4 bytes: sar dst, imm8
+  (ICmpRR a b)                  ; 3 bytes: cmp a, b
+  (ICmpRI a imm32)              ; 7 bytes: cmp a, imm32
+  (ITestRR a b)                 ; 3 bytes: test a, b
+  (ITestRI a imm32)             ; 7 bytes: test a, imm32
+  (ISetCC cc dst)               ; 4 bytes: setcc dst_lo8 (REX + 0F 90+cc modrm)
+  (IMovZX8R dst src)            ; 4 bytes: movzx dst, src_lo8
+  (IPushR reg)                  ; 2 bytes (REX.B + 50+lo)
+  (IPopR reg)                   ; 2 bytes (REX.B + 58+lo)
+  (IJmp id)                     ; 5 bytes: jmp rel32
+  (IJcc cc id)                  ; 6 bytes: jcc rel32
+  (ICall id)                    ; 5 bytes: call rel32
+  (ICallR reg)                  ; 3 bytes: call reg
+  (IRet)                        ; 1 byte: ret
+  (ISyscall))                   ; 2 bytes: 0F 05
+
+(define (mem-extra base) (if (= (reg-lo base) 4) 1 0))
+
+(define (inst-size ins)
+  (match ins
+    ((ILabel id) 0)
+    ((IRaw bs) (b-len bs))
+    ((ILabelAddr id) 8)
+    ((IMovRI dst imm) 10)
+    ((IMovRLab dst id) 10)
+    ((IMovRR dst src) 3)
+    ((IMovRM dst base disp) (+ 7 (mem-extra base)))
+    ((IMovMR base disp src) (+ 7 (mem-extra base)))
+    ((IMovMR8 base disp src) (+ 7 (mem-extra base)))
+    ((IMovZX8 dst base disp) (+ 8 (mem-extra base)))
+    ((IAddRR dst src) 3)
+    ((IAddRI dst imm) 7)
+    ((ISubRR dst src) 3)
+    ((ISubRI dst imm) 7)
+    ((IImulRR dst src) 4)
+    ((ICqo) 2)
+    ((IIdivR src) 3)
+    ((INegR dst) 3)
+    ((IAndRR dst src) 3)
+    ((IAndRI dst imm) 7)
+    ((IOrRR dst src) 3)
+    ((IOrRI dst imm) 7)
+    ((IShlRI dst imm) 4)
+    ((ISarRI dst imm) 4)
+    ((ICmpRR a b) 3)
+    ((ICmpRI a imm) 7)
+    ((ITestRR a b) 3)
+    ((ITestRI a imm) 7)
+    ((ISetCC cc dst) 4)
+    ((IMovZX8R dst src) 4)
+    ((IPushR reg) 2)
+    ((IPopR reg) 2)
+    ((IJmp id) 5)
+    ((IJcc cc id) 6)
+    ((ICall id) 5)
+    ((ICallR reg) 3)
+    ((IRet) 1)
+    ((ISyscall) 2)))
+
+; Binary radix trie for O(log N) worst-case label lookup (even for sequential IDs!)
+(data LabTrie
+  (LTNil)
+  (LTNode val left right)) ; val is -1 if unset, else offset >= 0
+
+(define (lt-insert trie key val)
+  (if (= key 0)
+    (match trie
+      ((LTNil) (LTNode val (LTNil) (LTNil)))
+      ((LTNode _old l r) (LTNode val l r)))
+    (let* ((bit (mod key 2))
+           (next (div key 2)))
+      (match trie
+        ((LTNil)
+         (if (= bit 0)
+           (LTNode -1 (lt-insert (LTNil) next val) (LTNil))
+           (LTNode -1 (LTNil) (lt-insert (LTNil) next val))))
+        ((LTNode v l r)
+         (if (= bit 0)
+           (LTNode v (lt-insert l next val) r)
+           (LTNode v l (lt-insert r next val))))))))
+
+(define (lab-lookup trie key)
+  (match trie
+    ((LTNil) (abort (TypeError) key))
+    ((LTNode v l r)
+     (if (= key 0)
+       (if (< v 0) (abort (TypeError) key) v)
+       (if (= (mod key 2) 0)
+         (lab-lookup l (div key 2))
+         (lab-lookup r (div key 2)))))))
+
+(define (pass1-labels insts off acc)
+  (match insts
+    ((Nil) acc)
+    ((Cons ins rest)
+     (match ins
+       ((ILabel id) (pass1-labels rest off (lt-insert acc id off)))
+       (_ (pass1-labels rest (+ off (inst-size ins)) acc))))))
+
+(define (encode-inst ins pc tbl base-vaddr)
+  (match ins
+    ((ILabel id) (Nil))
+    ((IRaw bs) bs)
+    ((ILabelAddr id) (u64-le (+ base-vaddr (lab-lookup tbl id))))
+    ((IMovRI dst imm)
+     (b-append (list (rex 1 0 0 (reg-hi dst)) (+ 184 (reg-lo dst))) (u64-le imm)))
+    ((IMovRLab dst id)
+     (let addr (+ base-vaddr (lab-lookup tbl id))
+       (b-append (list (rex 1 0 0 (reg-hi dst)) (+ 184 (reg-lo dst))) (u64-le addr))))
+    ((IMovRR dst src)
+     (list (rex 1 (reg-hi src) 0 (reg-hi dst)) 137 (modrm 3 src dst)))
+    ((IMovRM dst base disp)
+     (b-append (list (rex 1 (reg-hi dst) 0 (reg-hi base)) 139) (modrm-mem-disp32 dst base disp)))
+    ((IMovMR base disp src)
+     (b-append (list (rex 1 (reg-hi src) 0 (reg-hi base)) 137) (modrm-mem-disp32 src base disp)))
+    ((IMovMR8 base disp src)
+     (b-append (list (rex 0 (reg-hi src) 0 (reg-hi base)) 136) (modrm-mem-disp32 src base disp)))
+    ((IMovZX8 dst base disp)
+     (b-append (list (rex 1 (reg-hi dst) 0 (reg-hi base)) 15 182) (modrm-mem-disp32 dst base disp)))
+    ((IAddRR dst src)
+     (list (rex 1 (reg-hi src) 0 (reg-hi dst)) 1 (modrm 3 src dst)))
+    ((IAddRI dst imm)
+     (b-append (list (rex 1 0 0 (reg-hi dst)) 129 (modrm 3 0 dst)) (u32-le imm)))
+    ((ISubRR dst src)
+     (list (rex 1 (reg-hi src) 0 (reg-hi dst)) 41 (modrm 3 src dst)))
+    ((ISubRI dst imm)
+     (b-append (list (rex 1 0 0 (reg-hi dst)) 129 (modrm 3 5 dst)) (u32-le imm)))
+    ((IImulRR dst src)
+     (list (rex 1 (reg-hi dst) 0 (reg-hi src)) 15 175 (modrm 3 dst src)))
+    ((ICqo) (list 72 153))
+    ((IIdivR src)
+     (list (rex 1 0 0 (reg-hi src)) 247 (modrm 3 7 src)))
+    ((INegR dst)
+     (list (rex 1 0 0 (reg-hi dst)) 247 (modrm 3 3 dst)))
+    ((IAndRR dst src)
+     (list (rex 1 (reg-hi src) 0 (reg-hi dst)) 33 (modrm 3 src dst)))
+    ((IAndRI dst imm)
+     (b-append (list (rex 1 0 0 (reg-hi dst)) 129 (modrm 3 4 dst)) (u32-le imm)))
+    ((IOrRR dst src)
+     (list (rex 1 (reg-hi src) 0 (reg-hi dst)) 9 (modrm 3 src dst)))
+    ((IOrRI dst imm)
+     (b-append (list (rex 1 0 0 (reg-hi dst)) 129 (modrm 3 1 dst)) (u32-le imm)))
+    ((IShlRI dst imm)
+     (list (rex 1 0 0 (reg-hi dst)) 193 (modrm 3 4 dst) (mod imm 256)))
+    ((ISarRI dst imm)
+     (list (rex 1 0 0 (reg-hi dst)) 193 (modrm 3 7 dst) (mod imm 256)))
+    ((ICmpRR a b)
+     (list (rex 1 (reg-hi b) 0 (reg-hi a)) 57 (modrm 3 b a)))
+    ((ICmpRI a imm)
+     (b-append (list (rex 1 0 0 (reg-hi a)) 129 (modrm 3 7 a)) (u32-le imm)))
+    ((ITestRR a b)
+     (list (rex 1 (reg-hi b) 0 (reg-hi a)) 133 (modrm 3 b a)))
+    ((ITestRI a imm)
+     (b-append (list (rex 1 0 0 (reg-hi a)) 247 (modrm 3 0 a)) (u32-le imm)))
+    ((ISetCC cc dst)
+     (list (rex 0 0 0 (reg-hi dst)) 15 (+ 144 cc) (modrm 3 0 dst)))
+    ((IMovZX8R dst src)
+     (list (rex 1 (reg-hi dst) 0 (reg-hi src)) 15 182 (modrm 3 dst src)))
+    ((IPushR reg)
+     (list (rex 0 0 0 (reg-hi reg)) (+ 80 (reg-lo reg))))
+    ((IPopR reg)
+     (list (rex 0 0 0 (reg-hi reg)) (+ 88 (reg-lo reg))))
+    ((IJmp id)
+     (let rel (- (lab-lookup tbl id) (+ pc 5))
+       (b-append (list 233) (u32-le rel))))
+    ((IJcc cc id)
+     (let rel (- (lab-lookup tbl id) (+ pc 6))
+       (b-append (list 15 (+ 128 cc)) (u32-le rel))))
+    ((ICall id)
+     (let rel (- (lab-lookup tbl id) (+ pc 5))
+       (b-append (list 232) (u32-le rel))))
+    ((ICallR reg)
+     (list (rex 0 0 0 (reg-hi reg)) 255 (modrm 3 2 reg)))
+    ((IRet) (list 195))
+    ((ISyscall) (list 15 5))))
+
+(define (pass2-encode insts pc tbl base-vaddr rchunks)
+  (match insts
+    ((Nil) (b-concat (b-rev rchunks)))
+    ((Cons ins rest)
+     (let sz (inst-size ins)
+       (let bs (encode-inst ins pc tbl base-vaddr)
+         (pass2-encode rest (+ pc sz) tbl base-vaddr (Cons bs rchunks)))))))
+
+(define (asm-encode insts base-vaddr)
+  (let tbl (pass1-labels insts 0 (LTNil))
+    (pass2-encode insts 0 tbl base-vaddr (Nil))))

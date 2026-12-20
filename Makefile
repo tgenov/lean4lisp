@@ -436,3 +436,20 @@ no-trusted-prelude-test: exe kc-c
 dist-certifier: kc-c kc-native ndjson-fast
 	$(SBCL) --script scripts/build-variants.lisp
 	python3 -I scripts/package-certifier.py --self-test
+
+# Pure-KC -> native x86-64 static ELF64 self-bootstrapped compiler M1 & M2 targets.
+kc-self-test:
+	$(SBCL) --script scripts/kc-self-test.lisp
+
+kc-bootstrap:
+	$(SBCL) --script scripts/kc-bootstrap-fixedpoint.lisp build/kc-cc-1
+	(for f in compiler/bytes.kc compiler/elf.kc compiler/x86.kc compiler/parse.kc compiler/runtime.kc compiler/codegen.kc compiler/driver.kc; do cat "$$f"; printf '\n'; done) | ./build/kc-cc-1 > build/kc-cc-2
+	chmod +x build/kc-cc-2
+	cmp build/kc-cc-1 build/kc-cc-2
+	sha256sum build/kc-cc-1 build/kc-cc-2
+
+# Standalone 100% pure-Lisp self-compiled native x86-64 Lean 4 proof kernel (zero C, zero libc, zero SBCL).
+kc-self-kernel: kc-bootstrap
+	(for f in kernel/*.kc compiler/kernel-cli.kc; do cat "$$f"; printf '\n'; done) | ./build/kc-cc-2 > build/lean4lisp-native-kernel
+	chmod +x build/lean4lisp-native-kernel
+

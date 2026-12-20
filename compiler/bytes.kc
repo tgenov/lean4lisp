@@ -1,0 +1,58 @@
+; compiler/bytes.kc -- pure-KC byte list utilities for ELF64 & x86-64 emission.
+;
+; A byte buffer is (List Int) with each element in 0..255.
+; KC integers are arbitrary-precision Z with floor div/mod (calculus.md §3).
+
+(define (b-rev-acc xs acc)
+  (match xs
+    ((Nil) acc)
+    ((Cons h t) (b-rev-acc t (Cons h acc)))))
+
+(define (b-rev xs) (b-rev-acc xs (Nil)))
+
+(define (b-append-rev rxs ys)
+  (match rxs
+    ((Nil) ys)
+    ((Cons h t) (b-append-rev t (Cons h ys)))))
+
+(define (b-append xs ys) (b-append-rev (b-rev xs) ys))
+
+(define (b-concat-rev rchunks acc)
+  (match rchunks
+    ((Nil) acc)
+    ((Cons h t) (b-concat-rev t (b-append h acc)))))
+
+(define (b-concat chunks) (b-concat-rev (b-rev chunks) (Nil)))
+
+(define (b-len-acc xs n)
+  (match xs
+    ((Nil) n)
+    ((Cons h t) (b-len-acc t (+ n 1)))))
+
+(define (b-len xs) (b-len-acc xs 0))
+
+(define (b-zeros-acc n acc)
+  (if (= n 0) acc (b-zeros-acc (- n 1) (Cons 0 acc))))
+
+(define (b-zeros n) (b-zeros-acc n (Nil)))
+
+; Unsigned / two's-complement little-endian encoders (KC mod is floor-mod,
+; so (mod -1 256) = 255 and (div -1 256) = -1, giving exact two's complement!).
+(define (u8 n) (list (mod n 256)))
+
+(define (u16-le n)
+  (let b0 (mod n 256)
+    (let q0 (div n 256)
+      (list b0 (mod q0 256)))))
+
+(define (u32-le n)
+  (let* ((b0 (mod n 256)) (q0 (div n 256))
+         (b1 (mod q0 256)) (q1 (div q0 256))
+         (b2 (mod q1 256)) (q2 (div q1 256))
+         (b3 (mod q2 256)))
+    (list b0 b1 b2 b3)))
+
+(define (u64-le n)
+  (let* ((lo (mod n 4294967296))
+         (hi (div n 4294967296)))
+    (b-append (u32-le lo) (u32-le hi))))

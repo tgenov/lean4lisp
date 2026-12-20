@@ -1,0 +1,391 @@
+; compiler/parse.kc -- pure-KC S-expression reader, desugarer, and program AST.
+;
+; Reads (List Int) UTF-8 bytes into SExp, desugars derived forms (calculus.md §2),
+; and extracts (Prog ctors defs).
+
+(data SExp
+  (SInt val)
+  (SSym name)    ; name is (List Int)
+  (SStr chars)   ; chars is (List Int)
+  (SList elems)) ; elems is (List SExp)
+
+(data ParseRes
+  (PR val rest))
+
+(data CtorDeclT
+  (CtorDecl name arity))
+
+(data FnDeclT
+  (FnDecl name params body)) ; name: (List Int), params: (List (List Int)), body: SExp
+
+(data ProgT
+  (Prog ctors fns))
+
+(define (str-eq a b) (equal a b))
+
+; Character predicates (ASCII codes)
+(define (is-ws c)
+  (or (= c 32) (or (= c 9) (or (= c 10) (or (= c 13) (= c 12))))))
+
+(define (is-digit c)
+  (and (not-lt c 48) (< c 58)))
+
+(define (not-lt a b) (if (< a b) (False) (True)))
+
+(define (is-sym-char c)
+  (or (and (not-lt c 97) (< c 123))       ; a-z
+  (or (and (not-lt c 65) (< c 91))        ; A-Z
+  (or (is-digit c)                        ; 0-9
+  (or (= c 95) (or (= c 33) (or (= c 63)  ; _ ! ?
+  (or (= c 42) (or (= c 60) (or (= c 62)  ; * < >
+  (or (= c 61) (or (= c 43) (= c 45))))))))))))) ; = + -
+
+(define (skip-line cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons h t) (if (= h 10) t (skip-line t)))))
+
+(define (skip-ws cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons h t)
+     (cond
+       ((is-ws h) (skip-ws t))
+       ((= h 59) (skip-ws (skip-line t))) ; ';' comment
+       (else cs)))))
+
+(define (read-str-chars cs acc)
+  (match cs
+    ((Nil) (abort (TypeError) "unterminated string"))
+    ((Cons h t)
+     (cond
+       ((= h 34) (PR (b-rev acc) t))
+       ((= h 92) ; backslash escape
+        (match t
+          ((Nil) (abort (TypeError) "bad escape"))
+          ((Cons h2 t2) (read-str-chars t2 (Cons h2 acc)))))
+       (else (read-str-chars t (Cons h acc)))))))
+
+(define (read-tok-chars cs acc)
+  (match cs
+    ((Nil) (PR (b-rev acc) (Nil)))
+    ((Cons h t)
+     (if (is-sym-char h)
+       (read-tok-chars t (Cons h acc))
+       (PR (b-rev acc) cs)))))
+
+(define (all-digits cs)
+  (match cs
+    ((Nil) (True))
+    ((Cons h t) (if (is-digit h) (all-digits t) (False)))))
+
+(define (parse-uint cs acc)
+  (match cs
+    ((Nil) acc)
+    ((Cons h t) (parse-uint t (+ (* acc 10) (- h 48))))))
+
+(define (classify-tok cs)
+  (match cs
+    ((Nil) (abort (TypeError) "empty token"))
+    ((Cons h t)
+     (cond
+       ((and (= h 45) (match t ((Nil) (False)) ((Cons _1 _2) (all-digits t))))
+        (SInt (- 0 (parse-uint t 0))))
+       ((all-digits cs)
+        (SInt (parse-uint cs 0)))
+       (else (SSym cs))))))
+
+(define (read-list cs acc)
+  (let cs1 (skip-ws cs)
+    (match cs1
+      ((Nil) (abort (TypeError) "unbalanced ("))
+      ((Cons h t)
+       (if (= h 41) ; ')'
+         (PR (SList (b-rev acc)) t)
+         (match (read-sexp cs1)
+           ((PR e rest) (read-list rest (Cons e acc)))))))))
+
+(define (read-sexp cs)
+  (let cs1 (skip-ws cs)
+    (match cs1
+      ((Nil) (abort (TypeError) "unexpected EOF"))
+      ((Cons h t)
+       (cond
+         ((= h 40) (read-list t (Nil))) ; '('
+         ((= h 34) ; '"'
+          (match (read-str-chars t (Nil))
+            ((PR chars rest) (PR (SStr chars) rest))))
+         ((is-sym-char h)
+          (match (read-tok-chars cs1 (Nil))
+            ((PR tok rest) (PR (classify-tok tok) rest))))
+         (else (abort (TypeError) h)))))))
+
+(define (read-all-acc cs acc)
+  (let cs1 (skip-ws cs)
+    (match cs1
+      ((Nil) (b-rev acc))
+      (_
+       (match (read-sexp cs1)
+         ((PR e rest) (read-all-acc rest (Cons e acc))))))))
+
+(define (read-all cs) (read-all-acc cs (Nil)))
+
+; --- Desugaring (calculus.md §2) ---
+
+(define (mk-sym s) (SSym s))
+(define (mk-app2 f a b) (SList (list (mk-sym f) a b)))
+(define (mk-app1 f a) (SList (list (mk-sym f) a)))
+(define (mk-con0 name) (SList (list (mk-sym name))))
+
+(define (chars-to-list-sexp cs)
+  (match cs
+    ((Nil) (mk-con0 "Nil"))
+    ((Cons h t) (SList (list (mk-sym "Cons") (SInt h) (chars-to-list-sexp t))))))
+
+(define (desugar-list es)
+  (match es
+    ((Nil) (Nil))
+    ((Cons h t) (Cons (desugar-sexp h) (desugar-list t)))))
+
+(define (desugar-list-form es)
+  (match es
+    ((Nil) (mk-con0 "Nil"))
+    ((Cons h t) (SList (list (mk-sym "Cons") (desugar-sexp h) (desugar-list-form t))))))
+
+(define (desugar-letstar bindings body)
+  (match bindings
+    ((Nil) (desugar-sexp body))
+    ((Cons b rest)
+     (match b
+       ((SList pair)
+        (match pair
+          ((Cons v pair1)
+           (match pair1
+             ((Cons e pair2)
+              (match pair2
+                ((Nil) (SList (list (mk-sym "let") v (desugar-sexp e) (desugar-letstar rest body))))
+                (_ (abort (TypeError) "bad let* binding"))))
+             (_ (abort (TypeError) "bad let* binding"))))
+          (_ (abort (TypeError) "bad let* binding"))))
+       (_ (abort (TypeError) "bad let* binding"))))))
+
+(define (desugar-cond clauses)
+  (match clauses
+    ((Nil) (abort (TypeError) "empty cond"))
+    ((Cons c rest)
+     (match c
+       ((SList pair)
+        (match pair
+          ((Cons test pair1)
+           (match pair1
+             ((Cons body pair2)
+              (match pair2
+                ((Nil)
+                 (match test
+                   ((SSym nm)
+                    (if (str-eq nm "else")
+                      (desugar-sexp body)
+                      (desugar-if test body (desugar-cond rest))))
+                   (_ (desugar-if test body (desugar-cond rest)))))
+                (_ (abort (TypeError) "bad cond clause"))))
+             (_ (abort (TypeError) "bad cond clause"))))
+          (_ (abort (TypeError) "bad cond clause"))))
+       (_ (abort (TypeError) "bad cond clause"))))))
+
+(define (desugar-if c t e)
+  (SList (list (mk-sym "match") (desugar-sexp c)
+               (SList (list (mk-con0 "True") (desugar-sexp t)))
+               (SList (list (mk-con0 "False") (desugar-sexp e))))))
+
+(define (desugar-clauses cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons c rest)
+     (match c
+       ((SList pair)
+        (match pair
+          ((Cons pat pair1)
+           (match pair1
+             ((Cons body pair2)
+              (match pair2
+                ((Nil) (Cons (SList (list pat (desugar-sexp body))) (desugar-clauses rest)))
+                (_ (abort (TypeError) "bad match clause"))))
+             (_ (abort (TypeError) "bad match clause"))))
+          (_ (abort (TypeError) "bad match clause"))))
+       (_ (abort (TypeError) "bad match clause"))))))
+
+(define (desugar-sexp e)
+  (match e
+    ((SInt n) (SInt n))
+    ((SSym s) (SSym s))
+    ((SStr cs) (chars-to-list-sexp cs))
+    ((SList elems)
+     (match elems
+       ((Nil) (abort (TypeError) "empty list expr"))
+       ((Cons hd args)
+        (match hd
+          ((SSym nm)
+           (cond
+             ((str-eq nm "if")
+              (match args
+                ((Cons c a1)
+                 (match a1
+                   ((Cons t a2)
+                    (match a2
+                      ((Cons f a3)
+                       (match a3
+                         ((Nil) (desugar-if c t f))
+                         (_ (abort (TypeError) "bad if"))))
+                      (_ (abort (TypeError) "bad if"))))
+                   (_ (abort (TypeError) "bad if"))))
+                (_ (abort (TypeError) "bad if"))))
+             ((str-eq nm "and")
+              (match args
+                ((Cons a a1)
+                 (match a1
+                   ((Cons b a2)
+                    (match a2
+                      ((Nil) (desugar-if a b (mk-con0 "False")))
+                      (_ (abort (TypeError) "bad and"))))
+                   (_ (abort (TypeError) "bad and"))))
+                (_ (abort (TypeError) "bad and"))))
+             ((str-eq nm "or")
+              (match args
+                ((Cons a a1)
+                 (match a1
+                   ((Cons b a2)
+                    (match a2
+                      ((Nil) (desugar-if a (mk-con0 "True") b))
+                      (_ (abort (TypeError) "bad or"))))
+                   (_ (abort (TypeError) "bad or"))))
+                (_ (abort (TypeError) "bad or"))))
+             ((str-eq nm "let*")
+              (match args
+                ((Cons bs-exp a1)
+                 (match bs-exp
+                   ((SList bs)
+                    (match a1
+                      ((Cons body a2)
+                       (match a2
+                         ((Nil) (desugar-letstar bs body))
+                         (_ (abort (TypeError) "bad let*"))))
+                      (_ (abort (TypeError) "bad let*"))))
+                   (_ (abort (TypeError) "bad let*"))))
+                (_ (abort (TypeError) "bad let*"))))
+             ((str-eq nm "cond") (desugar-cond args))
+             ((str-eq nm "list") (desugar-list-form args))
+             ((str-eq nm "lambda")
+              (match args
+                ((Cons ps a1)
+                 (match a1
+                   ((Cons body a2)
+                    (match a2
+                      ((Nil) (SList (list hd ps (desugar-sexp body))))
+                      (_ (abort (TypeError) "bad lambda"))))
+                   (_ (abort (TypeError) "bad lambda"))))
+                (_ (abort (TypeError) "bad lambda"))))
+             ((str-eq nm "let")
+              (match args
+                ((Cons v a1)
+                 (match a1
+                   ((Cons e1 a2)
+                    (match a2
+                      ((Cons e2 a3)
+                       (match a3
+                         ((Nil) (SList (list hd v (desugar-sexp e1) (desugar-sexp e2))))
+                         (_ (abort (TypeError) "bad let"))))
+                      (_ (abort (TypeError) "bad let"))))
+                   (_ (abort (TypeError) "bad let"))))
+                (_ (abort (TypeError) "bad let"))))
+             ((str-eq nm "match")
+              (match args
+                ((Cons scr cls)
+                 (SList (Cons hd (Cons (desugar-sexp scr) (desugar-clauses cls)))))
+                (_ (abort (TypeError) "bad match"))))
+             (else (SList (Cons hd (desugar-list args))))))
+          (_ (abort (TypeError) "bad head"))))))))
+
+; --- Program Extraction ---
+
+(define (sym-list-names xs)
+  (match xs
+    ((Nil) (Nil))
+    ((Cons h t)
+     (match h
+       ((SSym nm) (Cons nm (sym-list-names t)))
+       (_ (abort (TypeError) "expected symbol"))))))
+
+(define (extract-ctors cs acc)
+  (match cs
+    ((Nil) acc)
+    ((Cons c rest)
+     (match c
+       ((SList xs)
+        (match xs
+          ((Cons hd fields)
+           (match hd
+             ((SSym cname)
+              (extract-ctors rest (Cons (CtorDecl cname (b-len fields)) acc)))
+             (_ (abort (TypeError) "bad ctor decl"))))
+          (_ (abort (TypeError) "bad ctor decl"))))
+       (_ (abort (TypeError) "bad ctor decl"))))))
+
+(define (extract-decls forms ctors fns)
+  (match forms
+    ((Nil) (Prog (b-rev ctors) (b-rev fns)))
+    ((Cons d rest)
+     (match d
+       ((SList xs)
+        (match xs
+          ((Cons hd args)
+           (match hd
+             ((SSym kw)
+              (cond
+                ((str-eq kw "data")
+                 (match args
+                   ((Cons _tname cdecls)
+                    (extract-decls rest (extract-ctors cdecls ctors) fns))
+                   (_ (abort (TypeError) "bad data decl"))))
+                ((or (str-eq kw "define") (str-eq kw "define-memo"))
+                 (match args
+                   ((Cons sig a1)
+                    (match sig
+                      ((SList sig-xs)
+                       (match sig-xs
+                         ((Cons fn-hd ps)
+                          (match fn-hd
+                            ((SSym fname)
+                             (match a1
+                               ((Cons body a2)
+                                (match a2
+                                  ((Nil)
+                                   (extract-decls rest ctors
+                                     (Cons (FnDecl fname (sym-list-names ps) (desugar-sexp body)) fns)))
+                                  (_ (abort (TypeError) "bad define decl"))))
+                               (_ (abort (TypeError) "bad define decl"))))
+                            (_ (abort (TypeError) "bad define decl"))))
+                         (_ (abort (TypeError) "bad define decl"))))
+                      (_ (abort (TypeError) "bad define decl"))))
+                   (_ (abort (TypeError) "bad define decl"))))
+                (else (abort (TypeError) "unknown top-level form"))))
+             (_ (abort (TypeError) "bad top-level form"))))
+          (_ (abort (TypeError) "bad top-level form"))))
+       (_ (abort (TypeError) "bad top-level form"))))))
+
+(define (builtin-ctors)
+  (list
+    (CtorDecl "False" 0)
+    (CtorDecl "True" 0)
+    (CtorDecl "Nil" 0)
+    (CtorDecl "Cons" 2)
+    (CtorDecl "TypeError" 0)
+    (CtorDecl "MatchFailure" 0)
+    (CtorDecl "OutOfFuel" 0)))
+
+(define (parse-program src-bytes)
+  (let forms (read-all src-bytes)
+    (extract-decls forms (b-rev (builtin-ctors)) (Nil))))
+
+(define (parse-single-expr src-bytes)
+  (match (read-sexp src-bytes)
+    ((PR e _rest) (desugar-sexp e))))

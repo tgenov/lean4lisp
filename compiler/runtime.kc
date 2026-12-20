@@ -1,0 +1,712 @@
+; compiler/runtime.kc -- emits native x86-64 runtime stubs & _start.
+;
+; Reserved fixed labels (0..99):
+;   0:  _start
+;   1:  rt_alloc            (rdi = bytes -> rax = ptr, r15 += rdi)
+;   2:  rt_write_buf        (rsi = ptr, rdx = len)
+;   3:  rt_write_char       (rdi = byte)
+;   4:  rt_print_int        (rax = raw signed int64)
+;   5:  rt_print_val        (rax = tagged Val)
+;   6:  rt_equal            (rdi = Val a, rsi = Val b -> rax = Bool, rdx = 0/1)
+;   7:  rt_div              (rdi = Val a, rsi = Val b -> rax = Val, rdx = 0/1)
+;   8:  rt_mod              (rdi = Val a, rsi = Val b -> rax = Val, rdx = 0/1)
+;   9:  rt_mk_con0          (rdi = ctor_id -> rax = tagged ConObj)
+;   10: rt_abort_type_err2  (rdi = Val a, rsi = Val b -> rax=(TypeError), rcx=(Cons a (Cons b (Nil))), rdx=1)
+;   11: rt_ctor_table
+;   12: rt_main_entry
+;   13: rt_str_value_open   "(value "
+;   14: rt_str_abort_open   "(abort "
+;   15: rt_str_closure_open "#<closure "
+;   16: rt_has_closure      (rdi = Val -> rax = 0/1)
+;   17: rt_eq_struct        (rdi = Val a, rsi = Val b -> rax = 0/1)
+;   20..79: internal runtime labels
+
+(define (lab-start) 0)
+(define (lab-alloc) 1)
+(define (lab-write-buf) 2)
+(define (lab-write-char) 3)
+(define (lab-print-int) 4)
+(define (lab-print-val) 5)
+(define (lab-equal) 6)
+(define (lab-div) 7)
+(define (lab-mod) 8)
+(define (lab-mk-con0) 9)
+(define (lab-abort-te2) 10)
+(define (lab-ctor-table) 11)
+(define (lab-main-entry) 12)
+(define (lab-str-value) 13)
+(define (lab-str-abort) 14)
+(define (lab-str-closure) 15)
+(define (lab-has-closure) 16)
+(define (lab-eq-struct) 17)
+
+; Emit _start:
+;   1. mmap(NULL, 64 MiB, PROT_READ|PROT_WRITE(3), MAP_PRIVATE|MAP_ANONYMOUS(0x22), -1, 0)
+;      -> r15 = heap ptr
+;   2. r14 = fuel
+;   3. r13 = vaddr(rt_ctor_table)
+;   4. call rt_main_entry
+;   5. if rdx == 0: print "(value ", print_val(rax), print ")\n"
+;      else:        print "(abort ", print_val(rax), print " ", print_val(rcx), print ")\n"
+;   6. exit(0)
+(define (emit-start fuel)
+  (list
+    (ILabel (lab-start))
+    ; mmap syscall (9)
+    (IMovRI (r-rax) 9)
+    (IMovRI (r-rdi) 0)
+    (IMovRI (r-rsi) 67108864)  ; 64 MiB
+    (IMovRI (r-rdx) 3)         ; PROT_READ | PROT_WRITE
+    (IMovRI (r-r10) 34)        ; MAP_PRIVATE | MAP_ANONYMOUS (0x22)
+    (IMovRI (r-r8) -1)
+    (IMovRI (r-r9) 0)
+    (ISyscall)
+    (IMovRR (r-r15) (r-rax))
+    (IMovRI (r-r14) fuel)
+    (IMovRLab (r-r13) (lab-ctor-table))
+    (ICall (lab-main-entry))
+    ; Save result rax, rcx, rdx
+    (ITestRR (r-rdx) (r-rdx))
+    (IJcc (cc-ne) 20)
+    ; Normal value: "(value " + val + ")\n"
+    (IPushR (r-rax))
+    (IMovRLab (r-rsi) (lab-str-value))
+    (IMovRI (r-rdx) 7)
+    (ICall (lab-write-buf))
+    (IPopR (r-rax))
+    (ICall (lab-print-val))
+    (IMovRI (r-rdi) 41) ; ')'
+    (ICall (lab-write-char))
+    (IMovRI (r-rdi) 10) ; '\n'
+    (ICall (lab-write-char))
+    (IJmp 21)
+    ; Abort: "(abort " + tag + " " + payload + ")\n"
+    (ILabel 20)
+    (IPushR (r-rcx))
+    (IPushR (r-rax))
+    (IMovRLab (r-rsi) (lab-str-abort))
+    (IMovRI (r-rdx) 7)
+    (ICall (lab-write-buf))
+    (IPopR (r-rax))
+    (ICall (lab-print-val))
+    (IMovRI (r-rdi) 32) ; ' '
+    (ICall (lab-write-char))
+    (IPopR (r-rax))
+    (ICall (lab-print-val))
+    (IMovRI (r-rdi) 41) ; ')'
+    (ICall (lab-write-char))
+    (IMovRI (r-rdi) 10) ; '\n'
+    (ICall (lab-write-char))
+    ; exit(0)
+    (ILabel 21)
+    (IMovRI (r-rax) 60)
+    (IMovRI (r-rdi) 0)
+    (ISyscall)))
+
+; rt_alloc: rdi = size -> rax = ptr, r15 += rdi
+(define (emit-rt-alloc)
+  (list
+    (ILabel (lab-alloc))
+    (IMovRR (r-rax) (r-r15))
+    (IAddRR (r-r15) (r-rdi))
+    (IRet)))
+
+; rt_mk_con0: rdi = ctor_id -> rax = tagged ConObj (tag 1)
+(define (emit-rt-mk-con0)
+  (list
+    (ILabel (lab-mk-con0))
+    (IMovRR (r-rax) (r-r15))
+    (IAddRI (r-r15) 16)
+    (IMovMR (r-rax) 0 (r-rdi))
+    (IMovRI (r-r11) 0)
+    (IMovMR (r-rax) 8 (r-r11))
+    (IOrRI (r-rax) 1)
+    (IRet)))
+
+; rt_abort_type_err2: rdi = a, rsi = b
+;   -> rax = (TypeError), rcx = (Cons a (Cons b (Nil))), rdx = 1
+(define (emit-rt-abort-te2)
+  (list
+    (ILabel (lab-abort-te2))
+    (IPushR (r-rdi))
+    (IPushR (r-rsi))
+    ; (Nil) = ctor 2
+    (IMovRI (r-rdi) 2)
+    (ICall (lab-mk-con0))
+    (IMovRR (r-r8) (r-rax)) ; r8 = (Nil)
+    ; (Cons b (Nil)) = ctor 3, arity 2, 32 bytes
+    (IPopR (r-rsi))
+    (IMovRR (r-r9) (r-r15))
+    (IAddRI (r-r15) 32)
+    (IMovRI (r-r11) 3)
+    (IMovMR (r-r9) 0 (r-r11))
+    (IMovRI (r-r11) 2)
+    (IMovMR (r-r9) 8 (r-r11))
+    (IMovMR (r-r9) 16 (r-rsi))
+    (IMovMR (r-r9) 24 (r-r8))
+    (IOrRI (r-r9) 1)
+    ; (Cons a (Cons b (Nil)))
+    (IPopR (r-rdi))
+    (IMovRR (r-rcx) (r-r15))
+    (IAddRI (r-r15) 32)
+    (IMovRI (r-r11) 3)
+    (IMovMR (r-rcx) 0 (r-r11))
+    (IMovRI (r-r11) 2)
+    (IMovMR (r-rcx) 8 (r-r11))
+    (IMovMR (r-rcx) 16 (r-rdi))
+    (IMovMR (r-rcx) 24 (r-r9))
+    (IOrRI (r-rcx) 1)
+    ; (TypeError) = ctor 4
+    (IPushR (r-rcx))
+    (IMovRI (r-rdi) 4)
+    (ICall (lab-mk-con0))
+    (IPopR (r-rcx))
+    (IMovRI (r-rdx) 1)
+    (IRet)))
+
+; rt_write_buf: rsi = ptr, rdx = len (handles partial writes, preserves caller regs)
+(define (emit-rt-write-buf)
+  (list
+    (ILabel (lab-write-buf))
+    (IPushR (r-rax))
+    (IPushR (r-rcx))
+    (IPushR (r-rdi))
+    (IPushR (r-rsi))
+    (IPushR (r-rdx))
+    (IPushR (r-r11))
+    (ILabel 22)
+    (ICmpRI (r-rdx) 0)
+    (IJcc (cc-le) 23)
+    (IMovRI (r-rax) 1) ; sys_write
+    (IMovRI (r-rdi) 1) ; stdout
+    (ISyscall)
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-le) 23)
+    (IAddRR (r-rsi) (r-rax))
+    (ISubRR (r-rdx) (r-rax))
+    (IJmp 22)
+    (ILabel 23)
+    (IPopR (r-r11))
+    (IPopR (r-rdx))
+    (IPopR (r-rsi))
+    (IPopR (r-rdi))
+    (IPopR (r-rcx))
+    (IPopR (r-rax))
+    (IRet)))
+
+; rt_write_char: rdi = byte
+(define (emit-rt-write-char)
+  (list
+    (ILabel (lab-write-char))
+    (IPushR (r-rsi))
+    (IPushR (r-rdx))
+    (IPushR (r-rdi))
+    (IMovRR (r-rsi) (r-rsp))
+    (IMovRI (r-rdx) 1)
+    (ICall (lab-write-buf))
+    (IPopR (r-rdi))
+    (IPopR (r-rdx))
+    (IPopR (r-rsi))
+    (IRet)))
+
+; rt_print_int: rax = raw signed int64
+(define (emit-rt-print-int)
+  (list
+    (ILabel (lab-print-int))
+    (IPushR (r-rbp))
+    (IMovRR (r-rbp) (r-rsp))
+    (IPushR (r-rbx))
+    (IPushR (r-rcx))
+    (IPushR (r-rdx))
+    (IPushR (r-rsi))
+    (IPushR (r-rdi))
+    (ISubRI (r-rsp) 32) ; local digit buffer at [rsp..rsp+31]
+    ; check if rax < 0
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-ge) 25)
+    (IPushR (r-rax))
+    (IMovRI (r-rdi) 45) ; '-'
+    (ICall (lab-write-char))
+    (IPopR (r-rax))
+    (INegR (r-rax))
+    (ILabel 25)
+    ; check if rax == 0
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-ne) 26)
+    (IMovRI (r-rdi) 48) ; '0'
+    (ICall (lab-write-char))
+    (IJmp 28)
+    ; convert digits backwards into buffer ending at rsp+32
+    (ILabel 26)
+    (IMovRR (r-rsi) (r-rsp))
+    (IAddRI (r-rsi) 32)
+    (IMovRI (r-rcx) 0)  ; len
+    (IMovRI (r-rbx) 10)
+    (ILabel 27)
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-e) 29)
+    (ICqo)
+    (IIdivR (r-rbx))    ; rax = q, rdx = r
+    (IAddRI (r-rdx) 48) ; '0' + r
+    (ISubRI (r-rsi) 1)
+    (IMovMR8 (r-rsi) 0 (r-rdx))
+    (IAddRI (r-rcx) 1)
+    (IJmp 27)
+    (ILabel 29)
+    (IMovRR (r-rdx) (r-rcx))
+    (ICall (lab-write-buf))
+    (ILabel 28)
+    (IAddRI (r-rsp) 32)
+    (IPopR (r-rdi))
+    (IPopR (r-rsi))
+    (IPopR (r-rdx))
+    (IPopR (r-rcx))
+    (IPopR (r-rbx))
+    (IPopR (r-rbp))
+    (IRet)))
+
+; rt_print_val: rax = tagged Val
+(define (emit-rt-print-val)
+  (list
+    (ILabel (lab-print-val))
+    (IPushR (r-rbx))
+    (IPushR (r-rcx))
+    (IPushR (r-rdx))
+    (IPushR (r-rsi))
+    (IPushR (r-rdi))
+    (IPushR (r-r8))
+    (IPushR (r-r9))
+    (IMovRR (r-rbx) (r-rax))
+    (IAndRI (r-rbx) 3)
+    ; tag == 0: fixnum
+    (ICmpRI (r-rbx) 0)
+    (IJcc (cc-ne) 30)
+    (ISarRI (r-rax) 2)
+    (ICall (lab-print-int))
+    (IJmp 35)
+    ; tag == 1: ConObj
+    (ILabel 30)
+    (ICmpRI (r-rbx) 1)
+    (IJcc (cc-ne) 33)
+    (ISubRI (r-rax) 1)      ; untag ptr
+    (IMovRR (r-r8) (r-rax)) ; r8 = ConObj ptr
+    (IMovRI (r-rdi) 40)     ; '('
+    (ICall (lab-write-char))
+    ; look up ctor name: entry_ptr = [r13 + ctor_id * 8]
+    (IMovRM (r-rax) (r-r8) 0) ; ctor_id
+    (IShlRI (r-rax) 3)
+    (IAddRR (r-rax) (r-r13))
+    (IMovRM (r-rax) (r-rax) 0) ; ptr to [u64 len][bytes...]
+    (IMovRM (r-rdx) (r-rax) 0) ; len
+    (IMovRR (r-rsi) (r-rax))
+    (IAddRI (r-rsi) 8)         ; bytes ptr
+    (ICall (lab-write-buf))
+    ; loop fields i = 0 .. arity-1
+    (IMovRM (r-r9) (r-r8) 8)   ; arity
+    (IMovRI (r-rcx) 0)         ; i = 0
+    (ILabel 31)
+    (ICmpRR (r-rcx) (r-r9))
+    (IJcc (cc-ge) 32)
+    (IMovRI (r-rdi) 32)        ; ' '
+    (ICall (lab-write-char))
+    (IMovRR (r-rax) (r-rcx))
+    (IShlRI (r-rax) 3)
+    (IAddRR (r-rax) (r-r8))
+    (IMovRM (r-rax) (r-rax) 16)
+    (IPushR (r-rcx))
+    (IPushR (r-r8))
+    (IPushR (r-r9))
+    (ICall (lab-print-val))
+    (IPopR (r-r9))
+    (IPopR (r-r8))
+    (IPopR (r-rcx))
+    (IAddRI (r-rcx) 1)
+    (IJmp 31)
+    (ILabel 32)
+    (IMovRI (r-rdi) 41)        ; ')'
+    (ICall (lab-write-char))
+    (IJmp 35)
+    ; tag == 2: ClosureObj -> "#<closure <arity>>"
+    (ILabel 33)
+    (ISubRI (r-rax) 2)
+    (IMovRM (r-r8) (r-rax) 8)  ; arity
+    (IMovRLab (r-rsi) (lab-str-closure))
+    (IMovRI (r-rdx) 10)
+    (ICall (lab-write-buf))
+    (IMovRR (r-rax) (r-r8))
+    (ICall (lab-print-int))
+    (IMovRI (r-rdi) 62)        ; '>'
+    (ICall (lab-write-char))
+    (ILabel 35)
+    (IPopR (r-r9))
+    (IPopR (r-r8))
+    (IPopR (r-rdi))
+    (IPopR (r-rsi))
+    (IPopR (r-rdx))
+    (IPopR (r-rcx))
+    (IPopR (r-rbx))
+    (IRet)))
+
+; rt_has_closure: rdi = Val -> rax = 1 if contains closure, 0 otherwise
+(define (emit-rt-has-closure)
+  (list
+    (ILabel (lab-has-closure))
+    (IMovRR (r-rax) (r-rdi))
+    (IAndRI (r-rax) 3)
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-ne) 40)
+    (IMovRI (r-rax) 0)
+    (IRet)
+    (ILabel 40)
+    (ICmpRI (r-rax) 2)
+    (IJcc (cc-ne) 41)
+    (IMovRI (r-rax) 1)
+    (IRet)
+    ; ConObj: recursively check fields
+    (ILabel 41)
+    (IPushR (r-rbx))
+    (IPushR (r-rcx))
+    (IPushR (r-r8))
+    (IMovRR (r-rbx) (r-rdi))
+    (ISubRI (r-rbx) 1)
+    (IMovRM (r-r8) (r-rbx) 8) ; arity
+    (IMovRI (r-rcx) 0)
+    (ILabel 42)
+    (ICmpRR (r-rcx) (r-r8))
+    (IJcc (cc-ge) 43)
+    (IMovRR (r-rdi) (r-rcx))
+    (IShlRI (r-rdi) 3)
+    (IAddRR (r-rdi) (r-rbx))
+    (IMovRM (r-rdi) (r-rdi) 16)
+    (IPushR (r-rbx))
+    (IPushR (r-rcx))
+    (IPushR (r-r8))
+    (ICall (lab-has-closure))
+    (IPopR (r-r8))
+    (IPopR (r-rcx))
+    (IPopR (r-rbx))
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-ne) 44)
+    (IAddRI (r-rcx) 1)
+    (IJmp 42)
+    (ILabel 43)
+    (IMovRI (r-rax) 0)
+    (ILabel 44)
+    (IPopR (r-r8))
+    (IPopR (r-rcx))
+    (IPopR (r-rbx))
+    (IRet)))
+
+; rt_eq_struct: rdi = Val a, rsi = Val b (both closure-free) -> rax = 1 or 0
+(define (emit-rt-eq-struct)
+  (list
+    (ILabel (lab-eq-struct))
+    (ICmpRR (r-rdi) (r-rsi))
+    (IJcc (cc-ne) 45)
+    (IMovRI (r-rax) 1)
+    (IRet)
+    (ILabel 45)
+    ; both must be tag 1 (ConObj); if either is fixnum, since rdi != rsi they are unequal
+    (IMovRR (r-rax) (r-rdi))
+    (IAndRI (r-rax) 3)
+    (ICmpRI (r-rax) 1)
+    (IJcc (cc-ne) 48)
+    (IMovRR (r-rax) (r-rsi))
+    (IAndRI (r-rax) 3)
+    (ICmpRI (r-rax) 1)
+    (IJcc (cc-ne) 48)
+    ; untag both
+    (IPushR (r-rbx))
+    (IPushR (r-rcx))
+    (IPushR (r-r8))
+    (IPushR (r-r9))
+    (IMovRR (r-r8) (r-rdi))
+    (ISubRI (r-r8) 1)
+    (IMovRR (r-r9) (r-rsi))
+    (ISubRI (r-r9) 1)
+    ; compare ctor_id
+    (IMovRM (r-rax) (r-r8) 0)
+    (IMovRM (r-rbx) (r-r9) 0)
+    (ICmpRR (r-rax) (r-rbx))
+    (IJcc (cc-ne) 49)
+    ; compare arity
+    (IMovRM (r-rbx) (r-r8) 8)
+    (IMovRM (r-rax) (r-r9) 8)
+    (ICmpRR (r-rax) (r-rbx))
+    (IJcc (cc-ne) 49)
+    ; loop fields
+    (IMovRI (r-rcx) 0)
+    (ILabel 46)
+    (ICmpRR (r-rcx) (r-rbx))
+    (IJcc (cc-ge) 47)
+    (IMovRR (r-rdi) (r-rcx))
+    (IShlRI (r-rdi) 3)
+    (IAddRR (r-rdi) (r-r8))
+    (IMovRM (r-rdi) (r-rdi) 16)
+    (IMovRR (r-rsi) (r-rcx))
+    (IShlRI (r-rsi) 3)
+    (IAddRR (r-rsi) (r-r9))
+    (IMovRM (r-rsi) (r-rsi) 16)
+    (IPushR (r-rbx))
+    (IPushR (r-rcx))
+    (IPushR (r-r8))
+    (IPushR (r-r9))
+    (ICall (lab-eq-struct))
+    (IPopR (r-r9))
+    (IPopR (r-r8))
+    (IPopR (r-rcx))
+    (IPopR (r-rbx))
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-e) 49)
+    (IAddRI (r-rcx) 1)
+    (IJmp 46)
+    (ILabel 47)
+    (IMovRI (r-rax) 1)
+    (IJmp 50)
+    (ILabel 49)
+    (IMovRI (r-rax) 0)
+    (ILabel 50)
+    (IPopR (r-r9))
+    (IPopR (r-r8))
+    (IPopR (r-rcx))
+    (IPopR (r-rbx))
+    (IRet)
+    (ILabel 48)
+    (IMovRI (r-rax) 0)
+    (IRet)))
+
+; rt_equal: rdi = a, rsi = b -> rax = (True)/(False), rdx = 0 or abort (TypeError)
+(define (emit-rt-equal)
+  (list
+    (ILabel (lab-equal))
+    (IPushR (r-rdi))
+    (IPushR (r-rsi))
+    (ICall (lab-has-closure))
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-ne) 51)
+    (IMovRM (r-rdi) (r-rsp) 0) ; rsi (b)
+    (ICall (lab-has-closure))
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-ne) 51)
+    ; neither has closure -> structural eq
+    (IPopR (r-rsi))
+    (IPopR (r-rdi))
+    (ICall (lab-eq-struct))
+    (IMovRR (r-rdi) (r-rax)) ; 0=False, 1=True (matches builtin ctor IDs 0 and 1!)
+    (ICall (lab-mk-con0))
+    (IMovRI (r-rdx) 0)
+    (IRet)
+    (ILabel 51)
+    (IPopR (r-rsi))
+    (IPopR (r-rdi))
+    (IJmp (lab-abort-te2))))
+
+; rt_div & rt_mod: floor division / floor modulo (calculus.md §3)
+(define (emit-rt-divmod is-mod lab-id l-err l-rneg l-adj l-done)
+  (list
+    (ILabel lab-id)
+    ; check both fixnums (tag 00) and b != 0
+    (IMovRR (r-rax) (r-rdi))
+    (IOrRR (r-rax) (r-rsi))
+    (ITestRI (r-rax) 3)
+    (IJcc (cc-ne) l-err)
+    (ICmpRI (r-rsi) 0)
+    (IJcc (cc-e) l-err)
+    ; unbox
+    (IPushR (r-rbx))
+    (IMovRR (r-rax) (r-rdi))
+    (ISarRI (r-rax) 2)
+    (IMovRR (r-rbx) (r-rsi))
+    (ISarRI (r-rbx) 2)
+    (ICqo)
+    (IIdivR (r-rbx)) ; rax = q, rdx = r
+    ; adjust to floor division if r != 0 and sign(r) != sign(b)
+    (ICmpRI (r-rdx) 0)
+    (IJcc (cc-e) l-done)
+    (ICmpRI (r-rdx) 0)
+    (IJcc (cc-l) l-rneg)
+    ; r > 0: adjust iff b < 0
+    (ICmpRI (r-rbx) 0)
+    (IJcc (cc-ge) l-done)
+    (IJmp l-adj)
+    (ILabel l-rneg)
+    ; r < 0: adjust iff b > 0
+    (ICmpRI (r-rbx) 0)
+    (IJcc (cc-l) l-done)
+    (ILabel l-adj)
+    (ISubRI (r-rax) 1)
+    (IAddRR (r-rdx) (r-rbx))
+    (ILabel l-done)
+    (IPopR (r-rbx))
+    (if is-mod
+      (IMovRR (r-rax) (r-rdx))
+      (IMovRR (r-rax) (r-rax)))
+    (IShlRI (r-rax) 2)
+    (IMovRI (r-rdx) 0)
+    (IRet)
+    (ILabel l-err)
+    (IJmp (lab-abort-te2))))
+
+; String constants for rt_print_val / _start
+(define (emit-rt-strings)
+  (list
+    (ILabel (lab-str-value))
+    (IRaw "(value ")
+    (ILabel (lab-str-abort))
+    (IRaw "(abort ")
+    (ILabel (lab-str-closure))
+    (IRaw "#<closure ")))
+
+; Emit _start for --cli mode (stdin bytes -> (cli-main input-bytes) -> stdout bytes):
+;   1. mmap 512 MiB anonymous region: first 16 MiB is raw I/O buffer, rest is bump heap (r15)
+;   2. read(0, io_buf + total, 65536) loop until EOF
+;   3. build KC (List Int) backwards in rbx
+;   4. push rbx, call rt_main_entry (cli-main), add rsp, 8
+;   5. if rdx != 0: print "(abort <tag> <payload>)\n" and exit(1)
+;   6. else: stream returned (List Int) bytes to stdout via io_buf and exit(0)
+(define (emit-start-cli fuel)
+  (list
+    (ILabel (lab-start))
+    ; mmap(NULL, 4 GiB, RW, PRIVATE|ANON, -1, 0) -- demand-paged virtual arena
+    (IMovRI (r-rax) 9)
+    (IMovRI (r-rdi) 0)
+    (IMovRI (r-rsi) 4294967296) ; 4 GiB
+    (IMovRI (r-rdx) 3)
+    (IMovRI (r-r10) 34)
+    (IMovRI (r-r8) -1)
+    (IMovRI (r-r9) 0)
+    (ISyscall)
+    (IMovRR (r-r8) (r-rax))    ; r8 = io_buf (16 MiB)
+    (IMovRR (r-r15) (r-rax))
+    (IAddRI (r-r15) 16777216)  ; r15 = heap starts at io_buf + 16 MiB
+    (IMovRI (r-r14) fuel)
+    (IMovRLab (r-r13) (lab-ctor-table))
+    ; Read all of stdin into [r8 .. r8 + r9)
+    (IMovRI (r-r9) 0)
+    (ILabel 70)
+    (IMovRI (r-rax) 0)         ; sys_read
+    (IMovRI (r-rdi) 0)         ; stdin
+    (IMovRR (r-rsi) (r-r8))
+    (IAddRR (r-rsi) (r-r9))
+    (IMovRI (r-rdx) 65536)
+    (IPushR (r-r8))
+    (IPushR (r-r9))
+    (ISyscall)
+    (IPopR (r-r9))
+    (IPopR (r-r8))
+    (ICmpRI (r-rax) 0)
+    (IJcc (cc-le) 71)
+    (IAddRR (r-r9) (r-rax))
+    (IJmp 70)
+    ; Build KC (List Int) backwards from r9-1 down to 0
+    (ILabel 71)
+    (IMovRI (r-rdi) 2) ; (Nil) = ctor 2
+    (ICall (lab-mk-con0))
+    (IMovRR (r-rbx) (r-rax))   ; rbx = acc list
+    (ILabel 72)
+    (ICmpRI (r-r9) 0)
+    (IJcc (cc-le) 73)
+    (ISubRI (r-r9) 1)
+    (IMovRR (r-rax) (r-r8))
+    (IAddRR (r-rax) (r-r9))
+    (IMovZX8 (r-rax) (r-rax) 0) ; byte 0..255
+    (IShlRI (r-rax) 2)          ; tag as fixnum
+    ; allocate Cons(rax, rbx) on heap r15
+    (IMovRR (r-rcx) (r-r15))
+    (IAddRI (r-r15) 32)
+    (IMovRI (r-r11) 3)          ; Cons = ctor 3
+    (IMovMR (r-rcx) 0 (r-r11))
+    (IMovRI (r-r11) 2)          ; arity = 2
+    (IMovMR (r-rcx) 8 (r-r11))
+    (IMovMR (r-rcx) 16 (r-rax))
+    (IMovMR (r-rcx) 24 (r-rbx))
+    (IOrRI (r-rcx) 1)
+    (IMovRR (r-rbx) (r-rcx))
+    (IJmp 72)
+    ; Save io_buf (r8) on stack, push input-bytes (rbx), call cli-main
+    (ILabel 73)
+    (IPushR (r-r8))
+    (IPushR (r-rbx))
+    (ICall (lab-main-entry))
+    (IAddRI (r-rsp) 8)
+    (IPopR (r-r8))
+    ; Check abort
+    (ITestRR (r-rdx) (r-rdx))
+    (IJcc (cc-ne) 74)
+    ; Normal return: rax is (List Int) of output bytes; buffer into r8 & flush to stdout
+    (IMovRI (r-rcx) 0) ; buffered len
+    (ILabel 75)
+    (ISubRI (r-rax) 1) ; untag ConObj
+    (IMovRM (r-r9) (r-rax) 0) ; ctor_id
+    (ICmpRI (r-r9) 2)         ; Nil?
+    (IJcc (cc-e) 76)
+    (IMovRM (r-rdx) (r-rax) 16) ; head fixnum
+    (ISarRI (r-rdx) 2)
+    (IMovRR (r-r9) (r-r8))
+    (IAddRR (r-r9) (r-rcx))
+    (IMovMR8 (r-r9) 0 (r-rdx))
+    (IAddRI (r-rcx) 1)
+    (IMovRM (r-rax) (r-rax) 24) ; tail
+    (ICmpRI (r-rcx) 65536)
+    (IJcc (cc-l) 75)
+    ; flush 65536 bytes
+    (IMovRR (r-rsi) (r-r8))
+    (IMovRR (r-rdx) (r-rcx))
+    (ICall (lab-write-buf))
+    (IMovRI (r-rcx) 0)
+    (IJmp 75)
+    ; Final flush & exit(0)
+    (ILabel 76)
+    (ICmpRI (r-rcx) 0)
+    (IJcc (cc-le) 77)
+    (IMovRR (r-rsi) (r-r8))
+    (IMovRR (r-rdx) (r-rcx))
+    (ICall (lab-write-buf))
+    (ILabel 77)
+    (IMovRI (r-rax) 60)
+    (IMovRI (r-rdi) 0)
+    (ISyscall)
+    ; Abort: print "(abort <tag> <payload>)\n" and exit(1)
+    (ILabel 74)
+    (IPushR (r-rcx))
+    (IPushR (r-rax))
+    (IMovRLab (r-rsi) (lab-str-abort))
+    (IMovRI (r-rdx) 7)
+    (ICall (lab-write-buf))
+    (IPopR (r-rax))
+    (ICall (lab-print-val))
+    (IMovRI (r-rdi) 32)
+    (ICall (lab-write-char))
+    (IPopR (r-rax))
+    (ICall (lab-print-val))
+    (IMovRI (r-rdi) 41)
+    (ICall (lab-write-char))
+    (IMovRI (r-rdi) 10)
+    (ICall (lab-write-char))
+    (IMovRI (r-rax) 60)
+    (IMovRI (r-rdi) 1)
+    (ISyscall)))
+
+(define (emit-runtime-with-start start-ins)
+  (b-concat
+    (list
+      start-ins
+      (emit-rt-alloc)
+      (emit-rt-mk-con0)
+      (emit-rt-abort-te2)
+      (emit-rt-write-buf)
+      (emit-rt-write-char)
+      (emit-rt-print-int)
+      (emit-rt-print-val)
+      (emit-rt-has-closure)
+      (emit-rt-eq-struct)
+      (emit-rt-equal)
+      (emit-rt-divmod (False) (lab-div) 55 56 57 58)
+      (emit-rt-divmod (True)  (lab-mod) 60 61 62 63)
+      (emit-rt-strings))))
+
+(define (emit-runtime fuel)
+  (emit-runtime-with-start (emit-start fuel)))
+
+(define (emit-runtime-cli fuel)
+  (emit-runtime-with-start (emit-start-cli fuel)))
