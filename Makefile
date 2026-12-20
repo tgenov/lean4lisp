@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-c-san kc-diff kc-diff-rs limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-rt kc-rt-rustc kc-c-san kc-diff kc-diff-rs kc-diff-rt limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -325,6 +325,24 @@ kc-rs:
 
 kc-diff-rs: kc-rs
 	KC_C_INTERP=$(CURDIR)/build/kc-interp-rs python3 kc/test/diff.py --c-vs-py --fail-fast
+
+# Rattle KC reference certifier (kc/ref-rt): fast rustc preflight + verified Rattle x86-64 O3 build.
+kc-rt-rustc:
+	mkdir -p build
+	rustc -C opt-level=3 --edition 2024 kc/ref-rt/src/main.rs -o build/kc-interp-rt
+
+kc-rt:
+	mkdir -p build
+	cd kc/ref-rt && bazel build //:kc_interp_rt
+	install -m 755 kc/ref-rt/bazel-bin/kc_interp_rt build/kc-interp-rt
+
+kc-diff-rt:
+	@if [ -x corpus/rattle/rattle/build/rattle ] && command -v bazel >/dev/null 2>&1; then \
+	  $(MAKE) kc-rt; \
+	else \
+	  $(MAKE) kc-rt-rustc; \
+	fi
+	KC_C_INTERP=$(CURDIR)/build/kc-interp-rt python3 -I kc/test/diff.py --c-vs-py --fail-fast
 
 # Standing ASan+UBSan + 64 KiB GC + narrowed-counter + C TCB audit gate (IP-3, R-KC-10).
 kc-c-san:

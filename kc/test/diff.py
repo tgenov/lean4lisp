@@ -33,6 +33,7 @@ import time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PY_INTERP = os.path.join(ROOT, "kc", "ref", "interp.py")
 C_INTERP = os.environ.get("KC_C_INTERP", os.path.join(ROOT, "build", "kc-interp"))
+RT_INTERP = os.environ.get("KC_RT_INTERP", os.path.join(ROOT, "build", "kc-interp-rt"))
 DEFAULT_FUEL = 10000000000  # C-9; kc/ref/interp.py (ADR-034)
 
 
@@ -250,6 +251,13 @@ def run_c(files, fn, args, fuel, json=""):
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
+def run_rt(files, fn, args, fuel, json=""):
+    cmd = [RT_INTERP] + files + ["--call", fn, "--args", args, "--fuel", str(fuel)]
+    if json:
+        cmd += ["--json-file", json]
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
 def main(argv):
     seed, count, keep = 1, 300, None
     c_vs_py, fail_fast = False, False
@@ -281,6 +289,7 @@ def main(argv):
         cases += random_cases(seed, count, work)
     t0 = time.time()
     use_c = os.path.exists(C_INTERP)
+    use_rt = os.path.exists(RT_INTERP) and os.path.abspath(RT_INTERP) != os.path.abspath(C_INTERP)
     if c_vs_py and not use_c:
         print("FAIL: build/kc-interp not found")
         return 1
@@ -317,7 +326,14 @@ def main(argv):
             dt_c = time.time() - tc0
         else:
             c_out = py
-        return cid, py, c_out, dt_py, dt_c
+        dt_rt = 0.0
+        if use_rt:
+            tr0 = time.time()
+            rt_out = run_rt(files, fn, args, fuel, json)
+            dt_rt = time.time() - tr0
+        else:
+            rt_out = py
+        return cid, py, c_out, rt_out, dt_py, dt_c, dt_rt
 
     lisp_results = {}
     py_c_results = {}
@@ -345,31 +361,33 @@ def main(argv):
             lisp_results.update(res)
         t_lisp_done = time.time()
 
-        t_py, t_c = 0.0, 0.0
+        t_py, t_c, t_rt = 0.0, 0.0, 0.0
         for fut in pyc_futs:
-            cid, py, c_out, dt_py, dt_c = fut.result()
-            py_c_results[cid] = (py, c_out)
+            cid, py, c_out, rt_out, dt_py, dt_c, dt_rt = fut.result()
+            py_c_results[cid] = (py, c_out, rt_out)
             t_py += dt_py
             t_c += dt_c
+            t_rt += dt_rt
 
     t_wall = time.time() - t0
     failures, counts = 0, {}
     for cid, files, fn, args, fuel, expected, json in cases:
-        py, c_out = py_c_results[cid]
+        py, c_out, rt_out = py_c_results[cid]
         ref, comp = (py, py) if c_vs_py else lisp_results.get(cid, ("<missing>", "<missing>"))
         kind = py.split(" ", 1)[0].strip("()")
         counts[kind] = counts.get(kind, 0) + 1
-        bad = not (py == ref == comp == c_out) or (expected is not None and py != expected)
+        bad = not (py == ref == comp == c_out == rt_out) or (expected is not None and py != expected)
         if bad:
             failures += 1
-            print("FAIL %s\n  python:   %s\n  c-ref:    %s\n  lisp-ref: %s\n  compiled: %s\n  expected: %s"
-                  % (cid, py[:300], c_out[:300], ref[:300], comp[:300], expected))
+            print("FAIL %s\n  python:   %s\n  c-ref:    %s\n  rt-ref:   %s\n  lisp-ref: %s\n  compiled: %s\n  expected: %s"
+                  % (cid, py[:300], c_out[:300], rt_out[:300], ref[:300], comp[:300], expected))
             if fail_fast:
                 break
     c_note = ", c %.1fs" % t_c if use_c else ""
-    print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; wall %.1fs (lisp %.1fs, python-cpu %.1fs%s)"
+    rt_note = ", rt %.1fs" % t_rt if use_rt else ""
+    print("kc-diff: %d cases (%s), %d random (seed %d), %d failures; wall %.1fs (lisp %.1fs, python-cpu %.1fs%s%s)"
           % (len(cases), ", ".join("%s %d" % kv for kv in sorted(counts.items())), count, seed, failures,
-             t_wall, t_lisp_done - t0, t_py, c_note))
+             t_wall, t_lisp_done - t0, t_py, c_note, rt_note))
     return 1 if failures else 0
 
 

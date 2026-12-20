@@ -1,0 +1,7 @@
+"""Rattle Bazel module for Lean4Lisp's KC Reference Certifier (kc/ref-rt)."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../../corpus/rattle/rattle",
+)

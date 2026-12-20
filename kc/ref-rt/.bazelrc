@@ -1,0 +1,3 @@
+build --keep_going
+test --test_output=errors
+try-import %workspace%/../../corpus/rattle/rattle/user.bazelrc
