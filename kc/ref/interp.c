@@ -734,8 +734,74 @@ static uint32_t S_EX_BVAR, S_EX_FVAR, S_EX_SORT, S_EX_CONST, S_EX_APP, S_EX_LAM,
 static uint32_t S_NM_ANON, S_NM_STR, S_NM_NUM, S_NM_EXT;
 static uint32_t S_ORD_LT, S_ORD_EQ, S_ORD_GT;
 static uint32_t S_TR_LEAF, S_TR_NODE, S_OPT_NONE, S_OPT_SOME;
-static Val g_val_lt, g_val_eq, g_val_gt, g_val_none;
+static uint32_t S_LVL_ZERO, S_LVL_SUCC, S_LVL_MAX, S_LVL_IMAX, S_LVL_PARAM;
+static uint32_t S_RD_FAST_TBL;
+static Val g_val_lt, g_val_eq, g_val_gt, g_val_none, g_val_anon, g_val_zero;
 static bool g_ex_syms_init = false;
+
+/* Dense-array fast NDJSON index tables (kc-native only, 0 LOC in kernel KC files). */
+#define RD_MAX_DENSE (32U << 20)
+typedef struct { uint64_t key; Val val; } RdOvf;
+static bool g_rd_active = false;
+static Val *g_rd_tbl[3] = { NULL, NULL, NULL };
+static size_t g_rd_cap[3] = { 0, 0, 0 };
+static size_t g_rd_max[3] = { 0, 0, 0 };
+static RdOvf *g_rd_ovf[3] = { NULL, NULL, NULL };
+static size_t g_rd_ovf_len[3] = { 0, 0, 0 }, g_rd_ovf_cap[3] = { 0, 0, 0 };
+
+static inline bool rd_key_to_u64(Val name, uint64_t *out) {
+    if (!val_is_con(name)) return false;
+    ConObj *c = (ConObj *)VAL_TO_OBJ(name);
+    if (c->hdr.tag != S_NM_NUM || c->hdr.len != 2) return false;
+    if (!val_is_con(c->fields[0]) || VAL_TO_OBJ(c->fields[0])->tag != S_NM_ANON) return false;
+    if (!VAL_IS_SMALL(c->fields[1])) return false;
+    int64_t i = VAL_TO_SMALL(c->fields[1]);
+    if (i < 0) return false;
+    *out = (uint64_t)i;
+    return true;
+}
+
+static inline Val rd_tbl_get(int tid, uint64_t idx) {
+    if (idx < g_rd_cap[tid]) return g_rd_tbl[tid][idx];
+    for (size_t k = 0; k < g_rd_ovf_len[tid]; k++) {
+        if (g_rd_ovf[tid][k].key == idx) return g_rd_ovf[tid][k].val;
+    }
+    return 0;
+}
+
+static inline void rd_tbl_set(int tid, uint64_t idx, Val v) {
+    if (idx < RD_MAX_DENSE) {
+        if (idx >= g_rd_cap[tid]) {
+            size_t nc = g_rd_cap[tid] ? g_rd_cap[tid] : 4096;
+            while (nc <= idx) nc *= 2;
+            if (nc > RD_MAX_DENSE) nc = RD_MAX_DENSE;
+            Val *nt = (Val *)xrealloc(g_rd_tbl[tid], nc * sizeof(Val));
+            memset(nt + g_rd_cap[tid], 0, (nc - g_rd_cap[tid]) * sizeof(Val));
+            g_rd_tbl[tid] = nt;
+            g_rd_cap[tid] = nc;
+        }
+        g_rd_tbl[tid][idx] = v;
+        if (idx + 1 > g_rd_max[tid]) g_rd_max[tid] = (size_t)(idx + 1);
+        return;
+    }
+    for (size_t k = 0; k < g_rd_ovf_len[tid]; k++) {
+        if (g_rd_ovf[tid][k].key == idx) { g_rd_ovf[tid][k].val = v; return; }
+    }
+    if (g_rd_ovf_len[tid] == g_rd_ovf_cap[tid]) {
+        g_rd_ovf_cap[tid] = g_rd_ovf_cap[tid] ? g_rd_ovf_cap[tid] * 2 : 16;
+        g_rd_ovf[tid] = (RdOvf *)xrealloc(g_rd_ovf[tid], g_rd_ovf_cap[tid] * sizeof(RdOvf));
+    }
+    g_rd_ovf[tid][g_rd_ovf_len[tid]++] = (RdOvf){ idx, v };
+}
+
+static void rd_fast_free(void) {
+    for (int t = 0; t < 3; t++) {
+        free(g_rd_tbl[t]); g_rd_tbl[t] = NULL; g_rd_cap[t] = g_rd_max[t] = 0;
+        free(g_rd_ovf[t]); g_rd_ovf[t] = NULL; g_rd_ovf_len[t] = g_rd_ovf_cap[t] = 0;
+    }
+    g_rd_active = false;
+}
+
 static inline void init_expr_meta_syms(void) {
     S_EX_BVAR = intern("BVar"); S_EX_FVAR = intern("FVar");
     S_EX_SORT = intern("Sort"); S_EX_CONST = intern("Const");
@@ -748,14 +814,20 @@ static inline void init_expr_meta_syms(void) {
     S_ORD_LT  = intern("LT");   S_ORD_EQ = intern("EQ"); S_ORD_GT = intern("GT");
     S_TR_LEAF = intern("Leaf"); S_TR_NODE = intern("Node");
     S_OPT_NONE = intern("None"); S_OPT_SOME = intern("Some");
+    S_LVL_ZERO = intern("Zero"); S_LVL_SUCC = intern("Succ");
+    S_LVL_MAX  = intern("Max");  S_LVL_IMAX = intern("IMax"); S_LVL_PARAM = intern("Param");
+    S_RD_FAST_TBL = intern("__RdFastTbl");
     g_val_lt = mk_perm_con(S_ORD_LT);
     g_val_eq = mk_perm_con(S_ORD_EQ);
     g_val_gt = mk_perm_con(S_ORD_GT);
     g_val_none = mk_perm_con(S_OPT_NONE);
+    g_val_anon = mk_perm_con(S_NM_ANON);
+    g_val_zero = mk_perm_con(S_LVL_ZERO);
     const char *no_hc_names[] = {
         "Node", "JObj", "JArr", "Ok", "RdState",
         "Constant", "Declaration", "Check", "Pending", "LocalDecl", "LocalDef",
-        "IndType", "IndCtor", "TypeInfo", "CtorInfo", "Block", "GenRec"
+        "IndType", "IndCtor", "TypeInfo", "CtorInfo", "Block", "GenRec",
+        "Some", "MkPair", "Scope"
     };
     for (size_t i = 0; i < sizeof(no_hc_names) / sizeof(no_hc_names[0]); i++) {
         g_syms[intern(no_hc_names[i])].no_hc = true;
@@ -892,6 +964,14 @@ static inline bool kc_fast_name_cmp(Val a, Val b, int *out) {
 
 static inline bool kc_fast_tree_lookup(Val t, Val name, Val *out) {
     if (!g_ex_syms_init) return false;
+    if (g_rd_active && val_is_con(t) && VAL_TO_OBJ(t)->tag == S_RD_FAST_TBL) {
+        int tid = (int)VAL_TO_SMALL(((ConObj *)VAL_TO_OBJ(t))->fields[0]);
+        uint64_t idx = 0;
+        if (!rd_key_to_u64(name, &idx)) return false;
+        Val v = rd_tbl_get(tid, idx);
+        *out = v ? mk_con(S_OPT_SOME, 1, &v) : g_val_none;
+        return true;
+    }
     for (;;) {
         if (!val_is_con(t)) return false;
         Obj *o = VAL_TO_OBJ(t);
@@ -904,6 +984,18 @@ static inline bool kc_fast_tree_lookup(Val t, Val name, Val *out) {
         else if (c > 0) { t = nd->fields[4]; }
         else { *out = mk_con(S_OPT_SOME, 1, &nd->fields[3]); return true; }
     }
+}
+static inline bool kc_fast_tree_insert(Val t, Val name, Val val, Val *out) {
+    if (g_rd_active && val_is_con(t) && VAL_TO_OBJ(t)->tag == S_RD_FAST_TBL) {
+        int tid = (int)VAL_TO_SMALL(((ConObj *)VAL_TO_OBJ(t))->fields[0]);
+        uint64_t idx = 0;
+        if (rd_key_to_u64(name, &idx)) {
+            rd_tbl_set(tid, idx, val);
+            *out = t;
+            return true;
+        }
+    }
+    return false;
 }
 static inline void fill_expr_meta(ConObj *c, uint32_t sym, uint32_t n, const Val *fields) {
     c->hdr.expr_flags = 0;
@@ -996,6 +1088,16 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
         return v;
     }
     CHECK(n <= MAX_CON_ARITY, "constructor arity limit exceeded");
+#ifdef KC_NATIVE_GENERATED
+    uint64_t h = g_syms[sym].hash ^ 0x9e3779b97f4a7c15ULL;
+    uint64_t cbit = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t fi = val_info(fields[i]);
+        h = (h ^ fi) * 0x9e3779b97f4a7c15ULL;
+        cbit |= (fi & INFO_CLOSURE_BIT);
+    }
+    h ^= h >> 32;
+#else
     uint64_t h = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash);
     uint64_t cbit = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -1003,6 +1105,7 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
         h = mix64(h, fi);
         cbit |= (fi & INFO_CLOSURE_BIT);
     }
+#endif
     uint64_t info = (h & ~INFO_CLOSURE_BIT) | cbit;
     if (g_syms[sym].no_hc) {
         ConObj *c = (ConObj *)valloc(sizeof(ConObj) + (size_t)n * sizeof(Val));
@@ -1535,12 +1638,31 @@ static void gc_finish(GcState *gs) {
     g_gc_threshold = (gs->new_bytes * 2 > base) ? (gs->new_bytes * 2) : base;
 }
 
+#ifdef KC_NATIVE_GENERATED
+static void rd_fast_gc_update(GcState *gs) {
+    if (!g_rd_active || gs->dest_pad != 0) return;
+    for (int t = 0; t < 3; t++) {
+        size_t m = g_rd_max[t];
+        Val *arr = g_rd_tbl[t];
+        for (size_t i = 0; i < m; i++) {
+            if (arr[i]) arr[i] = gc_copy_one(arr[i], gs);
+        }
+        for (size_t k = 0; k < g_rd_ovf_len[t]; k++) {
+            if (g_rd_ovf[t][k].val) g_rd_ovf[t][k].val = gc_copy_one(g_rd_ovf[t][k].val, gs);
+        }
+    }
+}
+#endif
+
 static void gc_collect(Val *roots, size_t nroots) {
     GcState gs = { 0 };
     gs.dest_pad = (uint8_t)g_alloc_pad;
     memo_clear();
     hc_reseed_builtins();
     for (size_t i = 0; i < nroots; i++) roots[i] = gc_copy_one(roots[i], &gs);
+#ifdef KC_NATIVE_GENERATED
+    rd_fast_gc_update(&gs);
+#endif
     gc_drain(&gs);
     gc_finish(&gs);
 }
@@ -1574,6 +1696,9 @@ static void gc_collect_promote(Val *lasting_root, Val *draft_roots, size_t n_dra
     GcState gd = { 0 };
     gd.dest_pad = (uint8_t)g_alloc_pad;
     for (size_t i = 0; i < n_draft; i++) draft_roots[i] = gc_copy_one(draft_roots[i], &gd);
+#ifdef KC_NATIVE_GENERATED
+    rd_fast_gc_update(&gd);
+#endif
     gc_drain(&gd);
     gc_finish(&gd);
 }
@@ -1652,6 +1777,91 @@ typedef struct {
     uint32_t arity;
 } MemoEntry; /* 64 bytes: 1 cache line */
 
+#ifdef KC_NATIVE_GENERATED
+/* Fast L3-resident 2-way set-associative generation-tagged memo cache (kc-native).
+ * S-2 is a pure cache: 2-way eviction never affects soundness and eliminates
+ * 256 MB DRAM-bound linear probing, memo_grow(), and mid-run cache wipes. */
+#define NATIVE_MEMO_SETS (1U << 16) /* 65,536 sets x 2 ways = 131,072 entries (8 MB/thread) */
+static _Thread_local MemoEntry *g_memo = NULL;
+static _Thread_local uint32_t g_memo_gen = 1, g_memo_rr = 0;
+static _Thread_local bool g_memo_dirty = false;
+
+static void memo_clear(void) {
+    if (!g_memo) {
+        g_memo = (MemoEntry *)xcalloc(NATIVE_MEMO_SETS * 2, sizeof(MemoEntry));
+        g_memo_gen = 1;
+    } else if (g_memo_dirty) {
+        g_memo_gen++;
+        if (g_memo_gen == 0) {
+            memset(g_memo, 0, (size_t)NATIVE_MEMO_SETS * 2 * sizeof(MemoEntry));
+            g_memo_gen = 1;
+        }
+        g_memo_dirty = false;
+    }
+}
+
+static inline bool memo_entry_eq(const MemoEntry *e, uint32_t n, const Val *vals) {
+    if (n <= 4) {
+        for (uint32_t i = 0; i < n; i++) {
+            if (e->u.a[i] != vals[i] && !kc_equal(e->u.a[i], vals[i])) return false;
+        }
+    } else {
+        for (uint32_t i = 0; i < n; i++) {
+            if (e->u.args[i] != vals[i] && !kc_equal(e->u.args[i], vals[i])) return false;
+        }
+    }
+    return true;
+}
+
+static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_out, Val *res_out) {
+    uint64_t h = g_syms[gsym].hash ^ 0x243f6a8885a308d3ULL;
+    for (uint32_t i = 0; i < n; i++) {
+        Val v = vals[i];
+        if (val_has_closure(v)) { *h_out = 0; return false; }
+        h = (h ^ val_info(v)) * 0x9e3779b97f4a7c15ULL;
+    }
+    h ^= h >> 32;
+    if (h == 0) h = 1;
+    *h_out = h;
+    uint32_t base = ((uint32_t)h & (NATIVE_MEMO_SETS - 1)) << 1;
+    uint32_t gen = g_memo_gen;
+    MemoEntry *e0 = &g_memo[base];
+    if (e0->gen == gen && e0->hash == h && e0->gsym == gsym && e0->arity == n && memo_entry_eq(e0, n, vals)) {
+        *res_out = e0->res;
+        return true;
+    }
+    MemoEntry *e1 = e0 + 1;
+    if (e1->gen == gen && e1->hash == h && e1->gsym == gsym && e1->arity == n && memo_entry_eq(e1, n, vals)) {
+        *res_out = e1->res;
+        return true;
+    }
+    return false;
+}
+
+static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, Val res) {
+    uint32_t base = ((uint32_t)h & (NATIVE_MEMO_SETS - 1)) << 1;
+    uint32_t gen = g_memo_gen;
+    MemoEntry *e0 = &g_memo[base];
+    MemoEntry *e1 = e0 + 1;
+    MemoEntry *e;
+    if (e0->gen != gen || (e0->hash == h && e0->gsym == gsym)) e = e0;
+    else if (e1->gen != gen || (e1->hash == h && e1->gsym == gsym)) e = e1;
+    else e = (g_memo_rr++ & 1U) ? e1 : e0;
+    e->hash = h;
+    e->gen = gen;
+    e->gsym = gsym;
+    e->res = res;
+    e->arity = n;
+    if (n <= 4) {
+        for (uint32_t i = 0; i < n; i++) e->u.a[i] = vals[i];
+    } else {
+        Val *copy = (Val *)valloc((size_t)n * sizeof(Val));
+        memcpy(copy, vals, (size_t)n * sizeof(Val));
+        e->u.args = copy;
+    }
+    g_memo_dirty = true;
+}
+#else
 static _Thread_local MemoEntry *g_memo = NULL;
 static _Thread_local uint32_t g_memo_cap = 0, g_memo_count = 0, g_memo_gen = 1;
 
@@ -1743,6 +1953,7 @@ static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, V
     }
     g_memo_count++;
 }
+#endif
 
 /* =====================================================================
  * UTF-8 decoding helper (strict, shared by KC source and JSON step)
@@ -3569,7 +3780,11 @@ static void *par_worker_main(void *arg) {
     arena_free(g_varena);
     g_varena = NULL;
     free(g_hc_tab); g_hc_tab = NULL; g_hc_dirty = false;
+#ifdef KC_NATIVE_GENERATED
+    free(g_memo); g_memo = NULL; g_memo_dirty = false;
+#else
     free(g_memo); g_memo = NULL; g_memo_cap = g_memo_count = 0;
+#endif
 #ifndef KC_NATIVE_GENERATED
     free(g_stk); g_stk = NULL; g_stk_cap = 0;
     free(g_vstk); g_vstk = NULL; g_vstk_cap = 0;
@@ -4463,6 +4678,300 @@ static bool axiom_is_allowed(Val a, bool restrict_axioms, char **allowed_keys, s
     return ok;
 }
 
+#ifdef KC_NATIVE_GENERATED
+/* Fast dense-array NDJSON index-line parser (kc-native only).
+ * Parses standard lean4export {"in":...}, {"il":...}, {"ie":...} lines directly
+ * into ConObj values in g_rd_tbl[0..2] with zero JObj/JArr/JField or AVL allocations.
+ * Conservatively returns false on any non-standard/escaped/malformed/duplicate/declaration
+ * line so kernel/export.kc handles all edge cases identically. */
+typedef struct { const uint8_t *p, *end; } FastP;
+
+static inline bool fp_lit(FastP *fp, const char *s, size_t n) {
+    if ((size_t)(fp->end - fp->p) < n || memcmp(fp->p, s, n) != 0) return false;
+    fp->p += n;
+    return true;
+}
+
+static inline bool fp_u64(FastP *fp, uint64_t *out) {
+    if (fp->p >= fp->end) return false;
+    uint8_t c = *fp->p;
+    if (c < '0' || c > '9') return false;
+    if (c == '0') {
+        fp->p++;
+        if (fp->p < fp->end && *fp->p >= '0' && *fp->p <= '9') return false;
+        *out = 0;
+        return true;
+    }
+    uint64_t v = 0;
+    while (fp->p < fp->end && *fp->p >= '0' && *fp->p <= '9') {
+        if (v > (UINT64_MAX - 9) / 10) return false;
+        v = v * 10 + (uint64_t)(*fp->p++ - '0');
+    }
+    *out = v;
+    return true;
+}
+
+static inline bool fp_binfo(FastP *fp) {
+    if (fp_lit(fp, "\"default\"", 9)) return true;
+    if (fp_lit(fp, "\"implicit\"", 10)) return true;
+    if (fp_lit(fp, "\"instImplicit\"", 14)) return true;
+    if (fp_lit(fp, "\"strictImplicit\"", 16)) return true;
+    return false;
+}
+
+static inline bool fp_ascii_str_list(FastP *fp, Val *out) {
+    if (fp->p >= fp->end || *fp->p != '"') return false;
+    fp->p++;
+    const uint8_t *s = fp->p;
+    while (fp->p < fp->end && *fp->p != '"') {
+        uint8_t c = *fp->p;
+        if (c < 0x20 || c >= 0x80 || c == '\\') return false;
+        fp->p++;
+    }
+    if (fp->p >= fp->end) return false;
+    size_t len = (size_t)(fp->p - s);
+    fp->p++; /* closing '"' */
+    Val acc = g_val_nil;
+    for (size_t i = len; i-- > 0;) {
+        Val pair[2] = { VAL_SMALL((int64_t)s[i]), acc };
+        acc = mk_con(S_CONS, 2, pair);
+    }
+    *out = acc;
+    return true;
+}
+
+static bool rd_fast_try_index_line(const uint8_t *line, size_t len) {
+    if (len < 10 || line[0] != '{' || line[len - 1] != '}') return false;
+    FastP fp = { line + 1, line + len - 1 };
+    /* Alphabetical-key lean4export formats (keys < "ie" come first). */
+    if (fp_lit(&fp, "\"app\":{\"arg\":", 13)) {
+        uint64_t a = 0, f = 0, idx = 0;
+        if (!fp_u64(&fp, &a) || !fp_lit(&fp, ",\"fn\":", 6) || !fp_u64(&fp, &f) ||
+            !fp_lit(&fp, "},\"ie\":", 7) || !fp_u64(&fp, &idx) || fp.p != fp.end) return false;
+        if (idx >= RD_MAX_DENSE || rd_tbl_get(2, idx) != 0) return false;
+        Val fv = rd_tbl_get(2, f), av = rd_tbl_get(2, a);
+        if (!fv || !av) return false;
+        Val fs[2] = { fv, av };
+        rd_tbl_set(2, idx, mk_con(S_EX_APP, 2, fs));
+        return true;
+    }
+    if (fp_lit(&fp, "\"bvar\":", 7)) {
+        uint64_t k = 0, idx = 0;
+        if (!fp_u64(&fp, &k) || !fp_lit(&fp, ",\"ie\":", 6) || !fp_u64(&fp, &idx) || fp.p != fp.end) return false;
+        if (k > (uint64_t)SMALL_INT_MAX || idx >= RD_MAX_DENSE || rd_tbl_get(2, idx) != 0) return false;
+        Val kv = VAL_SMALL((int64_t)k);
+        rd_tbl_set(2, idx, mk_con(S_EX_BVAR, 1, &kv));
+        return true;
+    }
+    if (fp_lit(&fp, "\"const\":{\"name\":", 16)) {
+        uint64_t nm = 0, idx = 0;
+        if (!fp_u64(&fp, &nm) || !fp_lit(&fp, ",\"us\":[", 7)) return false;
+        Val nmv = rd_tbl_get(0, nm);
+        if (!nmv) return false;
+        Val ubuf[32]; size_t nu = 0;
+        if (fp.p < fp.end && *fp.p != ']') {
+            for (;;) {
+                uint64_t lu = 0;
+                if (nu >= 32 || !fp_u64(&fp, &lu)) return false;
+                Val lv = rd_tbl_get(1, lu);
+                if (!lv) return false;
+                ubuf[nu++] = lv;
+                if (fp.p < fp.end && *fp.p == ',') { fp.p++; continue; }
+                break;
+            }
+        }
+        if (!fp_lit(&fp, "]},\"ie\":", 8) || !fp_u64(&fp, &idx) || fp.p != fp.end) return false;
+        if (idx >= RD_MAX_DENSE || rd_tbl_get(2, idx) != 0) return false;
+        Val ulist = g_val_nil;
+        for (size_t i = nu; i-- > 0;) {
+            Val p2[2] = { ubuf[i], ulist };
+            ulist = mk_con(S_CONS, 2, p2);
+        }
+        Val fs[2] = { nmv, ulist };
+        rd_tbl_set(2, idx, mk_con(S_EX_CONST, 2, fs));
+        return true;
+    }
+    if (fp_lit(&fp, "\"forallE\":{\"binderInfo\":", 24)) {
+        uint64_t bd = 0, nm = 0, ty = 0, idx = 0;
+        if (!fp_binfo(&fp) || !fp_lit(&fp, ",\"body\":", 8) || !fp_u64(&fp, &bd) ||
+            !fp_lit(&fp, ",\"name\":", 8) || !fp_u64(&fp, &nm) ||
+            !fp_lit(&fp, ",\"type\":", 8) || !fp_u64(&fp, &ty) ||
+            !fp_lit(&fp, "},\"ie\":", 7) || !fp_u64(&fp, &idx) || fp.p != fp.end) return false;
+        if (idx >= RD_MAX_DENSE || rd_tbl_get(2, idx) != 0 || !rd_tbl_get(0, nm)) return false;
+        Val tv = rd_tbl_get(2, ty), bv = rd_tbl_get(2, bd);
+        if (!tv || !bv) return false;
+        Val fs[2] = { tv, bv };
+        rd_tbl_set(2, idx, mk_con(S_EX_PI, 2, fs));
+        return true;
+    }
+    if (fp_lit(&fp, "\"ie\":", 5)) {
+        uint64_t idx = 0;
+        if (!fp_u64(&fp, &idx) || idx >= RD_MAX_DENSE || rd_tbl_get(2, idx) != 0) return false;
+        Val res = 0;
+        if (fp_lit(&fp, ",\"lam\":{\"binderInfo\":", 21)) {
+            uint64_t bd = 0, nm = 0, ty = 0;
+            if (!fp_binfo(&fp) || !fp_lit(&fp, ",\"body\":", 8) || !fp_u64(&fp, &bd) ||
+                !fp_lit(&fp, ",\"name\":", 8) || !fp_u64(&fp, &nm) ||
+                !fp_lit(&fp, ",\"type\":", 8) || !fp_u64(&fp, &ty) || !fp_lit(&fp, "}", 1)) return false;
+            if (!rd_tbl_get(0, nm)) return false;
+            Val tv = rd_tbl_get(2, ty), bv = rd_tbl_get(2, bd);
+            if (!tv || !bv) return false;
+            Val fs[2] = { tv, bv };
+            res = mk_con(S_EX_LAM, 2, fs);
+        } else if (fp_lit(&fp, ",\"letE\":{\"body\":", 16)) {
+            uint64_t bd = 0, nm = 0, ty = 0, vl = 0;
+            if (!fp_u64(&fp, &bd) || !fp_lit(&fp, ",\"name\":", 8) || !fp_u64(&fp, &nm) ||
+                !fp_lit(&fp, ",\"nondep\":", 10)) return false;
+            if (!fp_lit(&fp, "true", 4) && !fp_lit(&fp, "false", 5)) return false;
+            if (!fp_lit(&fp, ",\"type\":", 8) || !fp_u64(&fp, &ty) ||
+                !fp_lit(&fp, ",\"value\":", 9) || !fp_u64(&fp, &vl) || !fp_lit(&fp, "}", 1)) return false;
+            if (!rd_tbl_get(0, nm)) return false;
+            Val tv = rd_tbl_get(2, ty), vv = rd_tbl_get(2, vl), bv = rd_tbl_get(2, bd);
+            if (!tv || !vv || !bv) return false;
+            Val fs[3] = { tv, vv, bv };
+            res = mk_con(S_EX_LET, 3, fs);
+        } else if (fp_lit(&fp, ",\"sort\":", 8)) {
+            uint64_t l = 0;
+            if (!fp_u64(&fp, &l)) return false;
+            Val lv = rd_tbl_get(1, l);
+            if (!lv) return false;
+            res = mk_con(S_EX_SORT, 1, &lv);
+        } else if (fp_lit(&fp, ",\"proj\":{\"idx\":", 15)) {
+            uint64_t pi = 0, st = 0, nm = 0;
+            if (!fp_u64(&fp, &pi) || !fp_lit(&fp, ",\"struct\":", 10) || !fp_u64(&fp, &st) ||
+                !fp_lit(&fp, ",\"typeName\":", 12) || !fp_u64(&fp, &nm) || !fp_lit(&fp, "}", 1)) return false;
+            if (pi > (uint64_t)SMALL_INT_MAX) return false;
+            Val nmv = rd_tbl_get(0, nm), stv = rd_tbl_get(2, st);
+            if (!nmv || !stv) return false;
+            Val fs[3] = { nmv, VAL_SMALL((int64_t)pi), stv };
+            res = mk_con(S_EX_PROJ, 3, fs);
+        } else if (fp_lit(&fp, ",\"natVal\":\"", 11)) {
+            uint64_t nv = 0;
+            if (!fp_u64(&fp, &nv) || nv > (uint64_t)SMALL_INT_MAX || !fp_lit(&fp, "\"", 1)) return false;
+            Val v = VAL_SMALL((int64_t)nv);
+            res = mk_con(S_EX_NATLIT, 1, &v);
+        } else {
+            return false;
+        }
+        if (fp.p != fp.end) return false;
+        rd_tbl_set(2, idx, res);
+        return true;
+    }
+    if (fp_lit(&fp, "\"in\":", 5)) {
+        uint64_t idx = 0;
+        if (!fp_u64(&fp, &idx) || idx >= RD_MAX_DENSE || rd_tbl_get(0, idx) != 0) return false;
+        Val res = 0;
+        if (fp_lit(&fp, ",\"str\":{\"pre\":", 14)) {
+            uint64_t pre = 0; Val cs = 0;
+            if (!fp_u64(&fp, &pre) || !fp_lit(&fp, ",\"str\":", 7) || !fp_ascii_str_list(&fp, &cs) || !fp_lit(&fp, "}", 1)) return false;
+            Val pv = rd_tbl_get(0, pre);
+            if (!pv) return false;
+            Val fs[2] = { pv, cs };
+            res = mk_con(S_NM_STR, 2, fs);
+        } else if (fp_lit(&fp, ",\"num\":{\"i\":", 12)) {
+            uint64_t num = 0, pre = 0;
+            if (!fp_u64(&fp, &num) || !fp_lit(&fp, ",\"pre\":", 7) || !fp_u64(&fp, &pre) || !fp_lit(&fp, "}", 1)) return false;
+            if (num > (uint64_t)SMALL_INT_MAX) return false;
+            Val pv = rd_tbl_get(0, pre);
+            if (!pv) return false;
+            Val fs[2] = { pv, VAL_SMALL((int64_t)num) };
+            res = mk_con(S_NM_NUM, 2, fs);
+        } else {
+            return false;
+        }
+        if (fp.p != fp.end) return false;
+        rd_tbl_set(0, idx, res);
+        return true;
+    }
+    if (fp_lit(&fp, "\"il\":", 5)) {
+        uint64_t idx = 0;
+        if (!fp_u64(&fp, &idx) || idx >= RD_MAX_DENSE || rd_tbl_get(1, idx) != 0) return false;
+        Val res = 0;
+        if (fp_lit(&fp, ",\"succ\":", 8)) {
+            uint64_t l = 0;
+            if (!fp_u64(&fp, &l)) return false;
+            Val lv = rd_tbl_get(1, l);
+            if (!lv) return false;
+            res = mk_con(S_LVL_SUCC, 1, &lv);
+        } else if (fp_lit(&fp, ",\"max\":[", 8)) {
+            uint64_t a = 0, b = 0;
+            if (!fp_u64(&fp, &a) || !fp_lit(&fp, ",", 1) || !fp_u64(&fp, &b) || !fp_lit(&fp, "]", 1)) return false;
+            Val av = rd_tbl_get(1, a), bv = rd_tbl_get(1, b);
+            if (!av || !bv) return false;
+            Val fs[2] = { av, bv };
+            res = mk_con(S_LVL_MAX, 2, fs);
+        } else if (fp_lit(&fp, ",\"imax\":[", 9)) {
+            uint64_t a = 0, b = 0;
+            if (!fp_u64(&fp, &a) || !fp_lit(&fp, ",", 1) || !fp_u64(&fp, &b) || !fp_lit(&fp, "]", 1)) return false;
+            Val av = rd_tbl_get(1, a), bv = rd_tbl_get(1, b);
+            if (!av || !bv) return false;
+            Val fs[2] = { av, bv };
+            res = mk_con(S_LVL_IMAX, 2, fs);
+        } else if (fp_lit(&fp, ",\"param\":", 9)) {
+            uint64_t nm = 0;
+            if (!fp_u64(&fp, &nm)) return false;
+            Val nmv = rd_tbl_get(0, nm);
+            if (!nmv) return false;
+            res = mk_con(S_LVL_PARAM, 1, &nmv);
+        } else {
+            return false;
+        }
+        if (fp.p != fp.end) return false;
+        rd_tbl_set(1, idx, res);
+        return true;
+    }
+    if (fp_lit(&fp, "\"imax\":[", 8)) {
+        uint64_t a = 0, b = 0, idx = 0;
+        if (!fp_u64(&fp, &a) || !fp_lit(&fp, ",", 1) || !fp_u64(&fp, &b) ||
+            !fp_lit(&fp, "],\"il\":", 7) || !fp_u64(&fp, &idx) || fp.p != fp.end) return false;
+        if (idx >= RD_MAX_DENSE || rd_tbl_get(1, idx) != 0) return false;
+        Val av = rd_tbl_get(1, a), bv = rd_tbl_get(1, b);
+        if (!av || !bv) return false;
+        Val fs[2] = { av, bv };
+        rd_tbl_set(1, idx, mk_con(S_LVL_IMAX, 2, fs));
+        return true;
+    }
+    return false;
+}
+
+static Val rd_fast_init(uint32_t S_RDSTATE) {
+    rd_fast_free();
+    g_rd_active = true;
+    rd_tbl_set(0, 0, g_val_anon);
+    rd_tbl_set(1, 0, g_val_zero);
+    Val a0 = VAL_SMALL(0), a1 = VAL_SMALL(1), a2 = VAL_SMALL(2);
+    Val t0 = mk_con(S_RD_FAST_TBL, 1, &a0);
+    Val t1 = mk_con(S_RD_FAST_TBL, 1, &a1);
+    Val t2 = mk_con(S_RD_FAST_TBL, 1, &a2);
+    Val fs[4] = { t0, t1, t2, g_val_nil };
+    return mk_con(S_RDSTATE, 4, fs);
+}
+
+static Result rd_fast_process_chunk(const uint8_t *cbuf, size_t clen, int64_t line_no, Val st, int64_t fuel) {
+    size_t pos = 0;
+    int64_t cur = line_no;
+    while (pos < clen) {
+        size_t s = pos;
+        while (pos < clen && cbuf[pos] != 10) pos++;
+        size_t e = pos;
+        if (pos < clen && cbuf[pos] == 10) pos++;
+        if (rd_fast_try_index_line(cbuf + s, e - s)) {
+            cur++;
+            continue;
+        }
+        Val jl = json_line(cbuf, s, e);
+        Val one_line[2] = { jl, g_val_nil };
+        Val lines = mk_con(S_CONS, 2, one_line);
+        Val rl_args[3] = { lines, VAL_SMALL(cur), st };
+        Result rl = kc_run("read-lines", rl_args, 3, fuel);
+        if (rl.is_abort) return rl;
+        st = rl.v1;
+        cur++;
+    }
+    return (Result){ false, st, 0 };
+}
+#endif
+
 static int run_check_export(const char *path, int64_t fuel, bool progress, bool emit_tsv,
                             bool restrict_axioms, bool standard_axioms, char **allowed_axioms, size_t n_allowed,
                             int jobs, const char *show_name, bool hashes, bool strict_names,
@@ -4518,6 +5027,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         return 2;
     }
     Val st = rh.v1;
+#ifdef KC_NATIVE_GENERATED
+    st = rd_fast_init(S_RDSTATE);
+#endif
 
     /* Streaming chunked read-lines (20,000 lines per chunk, ADR-038).
      * When jobs == 1, read upfront before checking; when jobs > 1, pipeline
@@ -4543,6 +5055,12 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             double t1 = now_sec();
             t_io += t1 - t0;
             if (clen == 0) break;
+#ifdef KC_NATIVE_GENERATED
+            Result rl = rd_fast_process_chunk(cbuf, clen, line_no, st, fuel);
+            double t2 = now_sec();
+            double t3 = t2;
+            t_rl += t3 - t1;
+#else
             Val lines = kc_json_lines(cbuf, clen);
             double t2 = now_sec();
             t_json += t2 - t1;
@@ -4550,8 +5068,12 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             Result rl = kc_run("read-lines", rl_args, 3, fuel);
             double t3 = now_sec();
             t_rl += t3 - t2;
+#endif
             if (rl.is_abort) {
                 free(cbuf); fclose(f);
+#ifdef KC_NATIVE_GENERATED
+                rd_fast_free();
+#endif
                 g_ext_roots = NULL; g_next_roots = 0;
                 uint32_t tag = val_is_con(rl.v1) ? VAL_TO_OBJ(rl.v1)->tag : 0;
                 if (tag == S_REJECT || tag == S_MALFORMED) {
@@ -4581,6 +5103,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         }
         items = ((ConObj *)VAL_TO_OBJ(ri.v1))->fields[0];
         st = g_val_nil;
+#ifdef KC_NATIVE_GENERATED
+        rd_fast_free();
+#endif
         read_done = true;
         t_read = now_sec() - t_start;
         if (progress) {
@@ -4845,6 +5370,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                     free(cbuf); cbuf = NULL;
                     fclose(f); f = NULL;
                     st = g_val_nil;
+#ifdef KC_NATIVE_GENERATED
+                    rd_fast_free();
+#endif
                     t_read = t_io + t_json + t_rl + t_rgc;
                     tsv_flush(&tsv_buf);
                     if (progress) {
@@ -4854,6 +5382,12 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                     }
                     continue;
                 }
+#ifdef KC_NATIVE_GENERATED
+                Result rl = rd_fast_process_chunk(cbuf, clen, line_no, st, fuel);
+                double t2 = now_sec();
+                double t3 = t2;
+                t_rl += t3 - t1;
+#else
                 Val lines = kc_json_lines(cbuf, clen);
                 double t2 = now_sec();
                 t_json += t2 - t1;
@@ -4861,6 +5395,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 Result rl = kc_run("read-lines", rl_args, 3, fuel);
                 double t3 = now_sec();
                 t_rl += t3 - t2;
+#endif
                 if (rl.is_abort) {
                     read_failed = true;
                     read_abort = rl;
@@ -5224,6 +5759,9 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         rc = kc_show_declaration(env, show_name, fuel, hashes, strict_names);
     }
     arena_free(g_lasting); g_lasting = NULL; g_lasting_bytes = 0;
+#ifdef KC_NATIVE_GENERATED
+    rd_fast_free();
+#endif
     shelf_free_all();
     return rc;
 }
