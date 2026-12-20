@@ -434,7 +434,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--plain] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--plain] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp grade (--problem OFFICIAL.ndjson | --pin PIN.json) [--submission CANDIDATE.ndjson] --theorem THM [options]~%       lean4lisp slice|opaque-probe|opaque-slice|propose-outline|check-outline|referee-packet|check-spec|axiom-strata|bottlenecks [args...]~%       lean4lisp census [FILE.ndjson ...] [--target THM [--opaque-prune]] [-o OUT.json] [--jobs N]~%       lean4lisp rules~%"))
 
 (defun %find-comprehension-script ()
   (find-if #'probe-file
@@ -455,13 +455,33 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
       (let ((code (sb-ext:process-exit-code proc)))
         (if (and (integerp code) (<= 0 code 4)) code 3)))))
 
+(defun %find-census-script ()
+  (find-if #'probe-file
+           (remove nil
+                   (list (sb-ext:posix-getenv "L4L_CENSUS_SCRIPT")
+                         "scripts/census.py"
+                         (handler-case
+                             (namestring (asdf:system-relative-pathname "lean4lisp" "scripts/census.py"))
+                           (error () nil))))))
+
+(defun %run-census-cmd (args)
+  (let ((script (%find-census-script)))
+    (unless script
+      (format *error-output* "error: cannot locate scripts/census.py~%")
+      (return-from %run-census-cmd 3))
+    (let ((proc (sb-ext:run-program "python3" (list* "-I" script args)
+                                    :search t :input t :output t :error t :wait t)))
+      (let ((code (sb-ext:process-exit-code proc)))
+        (if (and (integerp code) (<= 0 code 4)) code 3)))))
+
 (defun main (&optional (args (rest sb-ext:*posix-argv*)))
   "Entry point.  Return an exit code."
   (handler-case
       (let ((cmd (first args)) (args (rest args)))
         (cond
           ((equal cmd "rules") (print-rules *standard-output*) 0)
-          ((member cmd '("slice" "opaque-probe" "check-outline" "axiom-strata" "bottlenecks") :test #'equal)
+          ((equal cmd "census") (%run-census-cmd args))
+          ((member cmd '("slice" "opaque-probe" "opaque-slice" "propose-outline" "check-outline" "referee-packet" "check-spec" "axiom-strata" "bottlenecks" "grade") :test #'equal)
            (%run-comprehension-cmd cmd args))
           ((or (equal cmd "check") (equal cmd "show"))
            (let ((is-show (equal cmd "show"))

@@ -342,6 +342,34 @@ static const char *PTX_SRC =
 "    and.pred %p4, %p4, %p5;\n"
 "    @%p4 mov.u32 %tag, 11;\n"
 "    @%p4 bra PARSE_FIELDS;\n"
+"\n"
+"    /* app: 'a'(97) 'p'(112) (when \"ie\" is emitted first) */\n"
+"    setp.eq.u32 %p4, %b1, 97;\n"
+"    setp.eq.u32 %p5, %b2, 112;\n"
+"    and.pred %p4, %p4, %p5;\n"
+"    @%p4 mov.u32 %tag, 4;\n"
+"    @%p4 bra PARSE_FIELDS;\n"
+"\n"
+"    /* bvar: 'b'(98) 'v'(118) */\n"
+"    setp.eq.u32 %p4, %b1, 98;\n"
+"    setp.eq.u32 %p5, %b2, 118;\n"
+"    and.pred %p4, %p4, %p5;\n"
+"    @%p4 mov.u32 %tag, 1;\n"
+"    @%p4 bra PARSE_FIELDS;\n"
+"\n"
+"    /* const: 'c'(99) 'o'(111) */\n"
+"    setp.eq.u32 %p4, %b1, 99;\n"
+"    setp.eq.u32 %p5, %b2, 111;\n"
+"    and.pred %p4, %p4, %p5;\n"
+"    @%p4 mov.u32 %tag, 3;\n"
+"    @%p4 bra PARSE_FIELDS;\n"
+"\n"
+"    /* forallE: 'f'(102) 'o'(111) */\n"
+"    setp.eq.u32 %p4, %b1, 102;\n"
+"    setp.eq.u32 %p5, %b2, 111;\n"
+"    and.pred %p4, %p4, %p5;\n"
+"    @%p4 mov.u32 %tag, 6;\n"
+"    @%p4 bra PARSE_FIELDS;\n"
 "    bra NEXT;\n"
 "\n"
 "PARSE_IE_LATE:\n"
@@ -750,6 +778,150 @@ static const char *PTX_SRC =
 "\n"
 "DDONE:\n"
 "    ret;\n"
+"}\n"
+"\n"
+"/* Kernel 4 (OP-6): Parallel GPU wavefront expression reachability & constant extraction.\n"
+" * d_reach[i]: 0 = unreached, 1 = active frontier, 2 = expanded.\n"
+" * Propagates reachability top-down in O(depth) wavefronts and marks referenced\n"
+" * Const/Proj name_ids in d_nmark[] plus NatLit/StrLit flags in d_lits[0..1]. */\n"
+".visible .entry expr_reach_step(\n"
+"    .param .u32 p_n,\n"
+"    .param .u64 p_tag,\n"
+"    .param .u64 p_a0,\n"
+"    .param .u64 p_a1,\n"
+"    .param .u64 p_a2,\n"
+"    .param .u64 p_reach,\n"
+"    .param .u32 p_ncap,\n"
+"    .param .u64 p_nmark,\n"
+"    .param .u64 p_lits,\n"
+"    .param .u64 p_changed\n"
+")\n"
+"{\n"
+"    .reg .pred %p<10>;\n"
+"    .reg .u32 %rtid, %rntid, %rctaid, %gid, %nthreads, %n, %ncap, %i;\n"
+"    .reg .u32 %r, %cr, %tag, %a0, %a1, %a2, %l_chg, %tmp32;\n"
+"    .reg .u64 %ptag, %pa0, %pa1, %pa2, %preach, %pnmark, %plits, %pchg, %ptr, %off64, %off4;\n"
+"\n"
+"    ld.param.u32 %n, [p_n];\n"
+"    ld.param.u64 %ptag, [p_tag];\n"
+"    ld.param.u64 %pa0, [p_a0];\n"
+"    ld.param.u64 %pa1, [p_a1];\n"
+"    ld.param.u64 %pa2, [p_a2];\n"
+"    ld.param.u64 %preach, [p_reach];\n"
+"    ld.param.u32 %ncap, [p_ncap];\n"
+"    ld.param.u64 %pnmark, [p_nmark];\n"
+"    ld.param.u64 %plits, [p_lits];\n"
+"    ld.param.u64 %pchg, [p_changed];\n"
+"\n"
+"    mov.u32 %rtid, %tid.x;\n"
+"    mov.u32 %rntid, %ntid.x;\n"
+"    mov.u32 %rctaid, %ctaid.x;\n"
+"    mad.lo.u32 %gid, %rctaid, %rntid, %rtid;\n"
+"    mov.u32 %nthreads, %nctaid.x;\n"
+"    mul.lo.u32 %nthreads, %nthreads, %rntid;\n"
+"\n"
+"    mov.u32 %l_chg, 0;\n"
+"    mov.u32 %i, %gid;\n"
+"\n"
+"RLOOP:\n"
+"    setp.ge.u32 %p0, %i, %n;\n"
+"    @%p0 bra RDONE;\n"
+"\n"
+"    cvt.u64.u32 %off64, %i;\n"
+"    add.u64 %ptr, %preach, %off64;\n"
+"    ld.global.u8 %r, [%ptr];\n"
+"    setp.ne.u32 %p1, %r, 1;\n"
+"    @%p1 bra RNEXT;\n"
+"\n"
+"    /* Mark expanded (2) */\n"
+"    st.global.u8 [%ptr], 2;\n"
+"    add.u64 %ptr, %ptag, %off64;\n"
+"    ld.global.u8 %tag, [%ptr];\n"
+"    mul.wide.u32 %off4, %i, 4;\n"
+"\n"
+"    /* Const (3) */\n"
+"    setp.eq.u32 %p2, %tag, 3;\n"
+"    @!%p2 bra R_NAT;\n"
+"    add.u64 %ptr, %pa0, %off4; ld.global.u32 %a0, [%ptr];\n"
+"    setp.ge.u32 %p3, %a0, %ncap; @%p3 bra RNEXT;\n"
+"    cvt.u64.u32 %ptr, %a0; add.u64 %ptr, %pnmark, %ptr; st.global.u8 [%ptr], 1;\n"
+"    bra RNEXT;\n"
+"\n"
+"R_NAT:\n"
+"    setp.eq.u32 %p2, %tag, 9;\n"
+"    @%p2 st.global.u32 [%plits+0], 1;\n"
+"    @%p2 bra RNEXT;\n"
+"    setp.eq.u32 %p2, %tag, 10;\n"
+"    @%p2 st.global.u32 [%plits+4], 1;\n"
+"    @%p2 bra RNEXT;\n"
+"\n"
+"    /* App(4), Lam(5), Pi(6): children a0, a1 */\n"
+"    setp.eq.u32 %p2, %tag, 4;\n"
+"    setp.eq.u32 %p3, %tag, 5; or.pred %p2, %p2, %p3;\n"
+"    setp.eq.u32 %p3, %tag, 6; or.pred %p2, %p2, %p3;\n"
+"    @!%p2 bra R_LET;\n"
+"    add.u64 %ptr, %pa0, %off4; ld.global.u32 %a0, [%ptr];\n"
+"    setp.ge.u32 %p4, %a0, %n; @%p4 bra R_A1;\n"
+"    cvt.u64.u32 %ptr, %a0; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"R_A1:\n"
+"    add.u64 %ptr, %pa1, %off4; ld.global.u32 %a1, [%ptr];\n"
+"    setp.ge.u32 %p4, %a1, %n; @%p4 bra RNEXT;\n"
+"    cvt.u64.u32 %ptr, %a1; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"    bra RNEXT;\n"
+"\n"
+"R_LET:\n"
+"    /* Let(7): children a0, a1, a2 */\n"
+"    setp.eq.u32 %p2, %tag, 7;\n"
+"    @!%p2 bra R_PROJ;\n"
+"    add.u64 %ptr, %pa0, %off4; ld.global.u32 %a0, [%ptr];\n"
+"    setp.ge.u32 %p4, %a0, %n; @%p4 bra R_L1;\n"
+"    cvt.u64.u32 %ptr, %a0; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"R_L1:\n"
+"    add.u64 %ptr, %pa1, %off4; ld.global.u32 %a1, [%ptr];\n"
+"    setp.ge.u32 %p4, %a1, %n; @%p4 bra R_L2;\n"
+"    cvt.u64.u32 %ptr, %a1; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"R_L2:\n"
+"    add.u64 %ptr, %pa2, %off4; ld.global.u32 %a2, [%ptr];\n"
+"    setp.ge.u32 %p4, %a2, %n; @%p4 bra RNEXT;\n"
+"    cvt.u64.u32 %ptr, %a2; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"    bra RNEXT;\n"
+"\n"
+"R_PROJ:\n"
+"    /* Proj(8): a0 = typeName, a2 = struct */\n"
+"    setp.eq.u32 %p2, %tag, 8;\n"
+"    @!%p2 bra R_MDATA;\n"
+"    add.u64 %ptr, %pa0, %off4; ld.global.u32 %a0, [%ptr];\n"
+"    setp.ge.u32 %p4, %a0, %ncap; @%p4 bra R_P2;\n"
+"    cvt.u64.u32 %ptr, %a0; add.u64 %ptr, %pnmark, %ptr; st.global.u8 [%ptr], 1;\n"
+"R_P2:\n"
+"    add.u64 %ptr, %pa2, %off4; ld.global.u32 %a2, [%ptr];\n"
+"    setp.ge.u32 %p4, %a2, %n; @%p4 bra RNEXT;\n"
+"    cvt.u64.u32 %ptr, %a2; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"    bra RNEXT;\n"
+"\n"
+"R_MDATA:\n"
+"    /* MData(11): child a0 */\n"
+"    setp.eq.u32 %p2, %tag, 11;\n"
+"    @!%p2 bra RNEXT;\n"
+"    add.u64 %ptr, %pa0, %off4; ld.global.u32 %a0, [%ptr];\n"
+"    setp.ge.u32 %p4, %a0, %n; @%p4 bra RNEXT;\n"
+"    cvt.u64.u32 %ptr, %a0; add.u64 %ptr, %preach, %ptr; ld.global.u8 %cr, [%ptr];\n"
+"    setp.eq.u32 %p5, %cr, 0; @%p5 st.global.u8 [%ptr], 1; @%p5 mov.u32 %l_chg, 1;\n"
+"\n"
+"RNEXT:\n"
+"    add.u32 %i, %i, %nthreads;\n"
+"    bra RLOOP;\n"
+"\n"
+"RDONE:\n"
+"    setp.ne.u32 %p8, %l_chg, 0;\n"
+"    @%p8 atom.global.add.u32 %tmp32, [%pchg], %l_chg;\n"
+"    ret;\n"
 "}\n";
 
 typedef struct {
@@ -765,14 +937,18 @@ static int cmp_decl_off(const void *a, const void *b) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s FILE.ndjson [--verify] [--advice OUT.bin]\n", argv[0]);
+        fprintf(stderr, "usage: %s FILE.ndjson [--verify] [--advice OUT.bin] [--reach-roots E1,E2,...] [--reach-out OUT.json]\n", argv[0]);
         return 1;
     }
     int verify = 0;
     const char *advice_path = NULL;
+    const char *reach_roots_csv = NULL;
+    const char *reach_out_path = NULL;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--verify") == 0) verify = 1;
         else if (strcmp(argv[i], "--advice") == 0 && i + 1 < argc) advice_path = argv[++i];
+        else if (strcmp(argv[i], "--reach-roots") == 0 && i + 1 < argc) reach_roots_csv = argv[++i];
+        else if (strcmp(argv[i], "--reach-out") == 0 && i + 1 < argc) reach_out_path = argv[++i];
     }
 
     void *lib = dlopen("libcuda.so.1", RTLD_NOW);
@@ -803,10 +979,11 @@ int main(int argc, char **argv) {
     void *ovals[2] = { errlog, (void *)(uintptr_t)sizeof(errlog) };
     CUresult jr = p_cuModuleLoadDataEx(&mod, PTX_SRC, 2, opts, ovals);
     if (jr != 0) { fprintf(stderr, "PTX JIT error %d:\n%s\n", jr, errlog); return 1; }
-    CUfunction fn_parse, fn_meta, fn_decls;
+    CUfunction fn_parse, fn_meta, fn_decls, fn_reach;
     CU_CHECK(p_cuModuleGetFunction(&fn_parse, mod, "ndjson_parse_ie"));
     CU_CHECK(p_cuModuleGetFunction(&fn_meta, mod, "expr_dag_meta_step"));
     CU_CHECK(p_cuModuleGetFunction(&fn_decls, mod, "ndjson_parse_decls"));
+    CU_CHECK(p_cuModuleGetFunction(&fn_reach, mod, "expr_reach_step"));
     double t_jit = now_sec() - t_jit0;
 
     /* Read file into host RAM */
@@ -927,6 +1104,125 @@ int main(int argc, char **argv) {
     }
     free(drecs); free(hdoff); free(hdkind); free(hdw);
     p_cuMemFree_v2(d_doff); p_cuMemFree_v2(d_dkind); p_cuMemFree_v2(d_dw); p_cuMemFree_v2(d_nd);
+
+    if ((reach_roots_csv || verify) && n_nodes > 0) {
+        uint32_t ncap = (uint32_t)(fsize / 24 + 65536);
+        CUdeviceptr d_reach = 0, d_nmark = 0, d_lits = 0;
+        CU_CHECK(p_cuMemAlloc_v2(&d_reach, n_nodes));
+        CU_CHECK(p_cuMemAlloc_v2(&d_nmark, ncap));
+        CU_CHECK(p_cuMemAlloc_v2(&d_lits, 2 * sizeof(uint32_t)));
+        CU_CHECK(p_cuMemsetD8_v2(d_reach, 0, n_nodes));
+        CU_CHECK(p_cuMemsetD8_v2(d_nmark, 0, ncap));
+        CU_CHECK(p_cuMemsetD32_v2(d_lits, 0, 2));
+
+        uint8_t *hseed = (uint8_t *)calloc(n_nodes, 1);
+        uint32_t n_seeds = 0;
+        if (reach_roots_csv) {
+            char *cp = strdup(reach_roots_csv);
+            for (char *tok = strtok(cp, ","); tok; tok = strtok(NULL, ",")) {
+                uint32_t r = (uint32_t)strtoul(tok, NULL, 10);
+                if (r < n_nodes && !hseed[r]) { hseed[r] = 1; n_seeds++; }
+            }
+            free(cp);
+        } else {
+            /* Default --verify seed: top root node max_ie */
+            hseed[max_ie] = 1;
+            n_seeds = 1;
+        }
+        CU_CHECK(p_cuMemcpyHtoD_v2(d_reach, hseed, n_nodes));
+        void *pr[10] = { &n_nodes, &d_tag, &d_a0, &d_a1, &d_a2, &d_reach, &ncap, &d_nmark, &d_lits, &d_chg };
+        double t_r0 = now_sec();
+        int rpasses = 0;
+        for (;;) {
+            CU_CHECK(p_cuMemsetD32_v2(d_chg, 0, 1));
+            CU_CHECK(p_cuLaunchKernel(fn_reach, 256, 1, 1, 256, 1, 1, 0, NULL, pr, NULL));
+            uint32_t chg = 0;
+            CU_CHECK(p_cuMemcpyDtoH_v2(&chg, d_chg, sizeof(chg)));
+            rpasses++;
+            if (chg == 0 || rpasses > 65536) break;
+        }
+        double t_reach = now_sec() - t_r0;
+        uint8_t *hreach = (uint8_t *)malloc(n_nodes);
+        uint8_t *hnmark = (uint8_t *)malloc(ncap);
+        uint32_t hlits[2] = {0, 0};
+        CU_CHECK(p_cuMemcpyDtoH_v2(hreach, d_reach, n_nodes));
+        CU_CHECK(p_cuMemcpyDtoH_v2(hnmark, d_nmark, ncap));
+        CU_CHECK(p_cuMemcpyDtoH_v2(hlits, d_lits, sizeof(hlits)));
+
+        uint32_t reached_ie = 0, reached_names = 0;
+        for (uint32_t i = 0; i < n_nodes; i++) if (hreach[i]) reached_ie++;
+        for (uint32_t i = 0; i < ncap; i++) if (hnmark[i]) reached_names++;
+        printf("  GPU reach:    %6.2f ms (%d wavefronts, %u seeds -> %u exprs, %u consts, nat=%u, str=%u)\n",
+               t_reach * 1000.0, rpasses, n_seeds, reached_ie, reached_names, hlits[0], hlits[1]);
+
+        if (reach_out_path) {
+            FILE *rf = fopen(reach_out_path, "w");
+            if (!rf) { perror(reach_out_path); return 1; }
+            fprintf(rf, "{\"reached_exprs\":%u,\"has_natlit\":%s,\"has_strlit\":%s,\"name_ids\":[",
+                    reached_ie, hlits[0] ? "true" : "false", hlits[1] ? "true" : "false");
+            int first = 1;
+            for (uint32_t i = 0; i < ncap; i++) {
+                if (hnmark[i]) {
+                    fprintf(rf, "%s%u", first ? "" : ",", i);
+                    first = 0;
+                }
+            }
+            fprintf(rf, "]}\n");
+            fclose(rf);
+        }
+
+        if (verify) {
+            /* Bit-exact CPU DFS cross-check of Kernel 4 reachability + constant extraction */
+            uint8_t *htag2 = (uint8_t *)malloc(n_nodes);
+            uint32_t *ha0_2 = (uint32_t *)malloc((size_t)n_nodes * 4);
+            uint32_t *ha1_2 = (uint32_t *)malloc((size_t)n_nodes * 4);
+            uint32_t *ha2_2 = (uint32_t *)malloc((size_t)n_nodes * 4);
+            CU_CHECK(p_cuMemcpyDtoH_v2(htag2, d_tag, n_nodes));
+            CU_CHECK(p_cuMemcpyDtoH_v2(ha0_2, d_a0, (size_t)n_nodes * 4));
+            CU_CHECK(p_cuMemcpyDtoH_v2(ha1_2, d_a1, (size_t)n_nodes * 4));
+            CU_CHECK(p_cuMemcpyDtoH_v2(ha2_2, d_a2, (size_t)n_nodes * 4));
+            uint8_t *creach = (uint8_t *)calloc(n_nodes, 1);
+            uint8_t *cnmark = (uint8_t *)calloc(ncap, 1);
+            uint32_t *cstk = (uint32_t *)malloc((size_t)n_nodes * sizeof(uint32_t));
+            size_t csp = 0;
+            for (uint32_t i = 0; i < n_nodes; i++) {
+                if (hseed[i]) { creach[i] = 1; cstk[csp++] = i; }
+            }
+            while (csp > 0) {
+                uint32_t u = cstk[--csp];
+                uint8_t t = htag2[u];
+                if (t == TAG_CONST) {
+                    if (ha0_2[u] < ncap) cnmark[ha0_2[u]] = 1;
+                } else if (t == TAG_APP || t == TAG_LAM || t == TAG_PI) {
+                    uint32_t c0 = ha0_2[u], c1 = ha1_2[u];
+                    if (c0 < n_nodes && !creach[c0]) { creach[c0] = 1; cstk[csp++] = c0; }
+                    if (c1 < n_nodes && !creach[c1]) { creach[c1] = 1; cstk[csp++] = c1; }
+                } else if (t == TAG_LET) {
+                    uint32_t c0 = ha0_2[u], c1 = ha1_2[u], c2 = ha2_2[u];
+                    if (c0 < n_nodes && !creach[c0]) { creach[c0] = 1; cstk[csp++] = c0; }
+                    if (c1 < n_nodes && !creach[c1]) { creach[c1] = 1; cstk[csp++] = c1; }
+                    if (c2 < n_nodes && !creach[c2]) { creach[c2] = 1; cstk[csp++] = c2; }
+                } else if (t == TAG_PROJ) {
+                    if (ha0_2[u] < ncap) cnmark[ha0_2[u]] = 1;
+                    uint32_t c2 = ha2_2[u];
+                    if (c2 < n_nodes && !creach[c2]) { creach[c2] = 1; cstk[csp++] = c2; }
+                } else if (t == TAG_MDATA) {
+                    uint32_t c0 = ha0_2[u];
+                    if (c0 < n_nodes && !creach[c0]) { creach[c0] = 1; cstk[csp++] = c0; }
+                }
+            }
+            uint32_t rmism = 0, nmism = 0;
+            for (uint32_t i = 0; i < n_nodes; i++) if ((hreach[i] != 0) != (creach[i] != 0)) rmism++;
+            for (uint32_t i = 0; i < ncap; i++) if ((hnmark[i] != 0) != (cnmark[i] != 0)) nmism++;
+            printf("  Reach verify: expr_mismatches=%u  const_mismatches=%u\n", rmism, nmism);
+            if (rmism != 0 || nmism != 0) return 2;
+            free(cstk); free(cnmark); free(creach);
+            free(htag2); free(ha0_2); free(ha1_2); free(ha2_2);
+        }
+
+        free(hnmark); free(hreach); free(hseed);
+        p_cuMemFree_v2(d_lits); p_cuMemFree_v2(d_nmark); p_cuMemFree_v2(d_reach);
+    }
 
     if (verify && n_nodes > 0) {
         uint8_t *htag = (uint8_t *)malloc(n_nodes);

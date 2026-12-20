@@ -66,20 +66,95 @@
 ;; CONTRACT  defeq-reduce
 ;;   pre:  as defeq; the quick checks did not decide
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
-;;   rule: C-RED, C-PROOF-IRREL
-;;   uses: reduce-core, defeq, proof-irrel?, lazy-delta
-;; whnf-core of each side is computed once: reduce-core returns (None) when
-;; no head step applies.
+;;   rule: C-PROJ, C-APP, C-RED, C-PROOF-IRREL
+;;   uses: beta-zeta, defeq, lazy-delta, proj-congr?, proof-irrel?, reduce-core
+;; Projection-headed spines (after head beta/zeta, before R-PROJ forces full
+;; whnf of projected structures) compare their structures lazily (OP-8,
+;; ADR-031); a (False) falls through unchanged to full reduce-core.
 (define (defeq-reduce s a b)
-  (let* ((ra (reduce-core s a)) (rb (reduce-core s b)))
-    (match ra
-      ((Some a1) (match rb
-                   ((Some b1) (defeq s a1 b1))                 ; C-RED
-                   ((None) (defeq s a1 b))))                   ; C-RED
-      ((None) (match rb
-                ((Some b1) (defeq s a b1))                     ; C-RED
-                ((None) (or (proof-irrel? s a b)               ; C-PROOF-IRREL
-                            (lazy-delta s a b))))))))
+  (or (proj-congr? s (beta-zeta s a) (beta-zeta s b))          ; C-RED, C-PROJ, C-APP
+      (let* ((ra (reduce-core s a)) (rb (reduce-core s b)))
+        (match ra
+          ((Some a1) (match rb
+                       ((Some b1) (defeq s a1 b1))             ; C-RED
+                       ((None) (defeq s a1 b))))               ; C-RED
+          ((None) (match rb
+                    ((Some b1) (defeq s a b1))                 ; C-RED
+                    ((None) (or (proof-irrel? s a b)           ; C-PROOF-IRREL
+                                (lazy-delta s a b)))))))))
+
+;; CONTRACT  beta-zeta
+;;   pre:  s a scope; e satisfies ENC-2 and ENC-3 in s
+;;   post: e' with e ~>* e' by head R-BETA, R-ZETA and R-ZETA-FVAR only
+;;         (never R-PROJ, R-IOTA or R-DELTA)
+;;   rule: R-BETA, R-ZETA, R-ZETA-FVAR (O-RED-1)
+;;   uses: app-args, app-head, apply-args, beta-zeta, instantiate, scope-local
+(define (beta-zeta s e)
+  (let* ((f (app-head e)) (args (app-args e)))
+    (match f
+      ((Lam d b) (match args
+                   ((Cons a rest) (beta-zeta s (apply-args (instantiate b a) rest)))
+                   ((Nil) e)))
+      ((Let t v b) (beta-zeta s (apply-args (instantiate b v) args)))
+      ((FVar k) (match (scope-local s k)
+                  ((LocalDef t v) (beta-zeta s (apply-args v args)))
+                  ((LocalDecl t) e)))
+      (_ e))))
+
+;; CONTRACT  proj-congr?
+;;   pre:  a, b well typed in s
+;;   post: (True) only if a = (Proj sa ia xa) x1 … xk,
+;;         b = (Proj sa ia xb) y1 … yk, xa ≡ xb and xi ≡ yi; then a ≡ b
+;;   rule: C-PROJ, C-APP
+;;   uses: app-args, app-head, args-defeq?, beta-zeta, equal, length,
+;;         proj-struct-eq?
+(define (proj-congr? s a b)
+  (match (app-head a)
+    ((Proj sa ia xa)
+     (match (app-head b)
+       ((Proj sb ib xb)
+        (and (equal sa sb)
+             (and (= ia ib)
+                  (let* ((xs (app-args a)) (ys (app-args b)))
+                    (and (= (length xs) (length ys))
+                         (and (proj-struct-eq? s (beta-zeta s xa) (beta-zeta s xb))
+                              (args-defeq? s xs ys)))))))
+       (_ (False))))
+    (_ (False))))
+
+;; CONTRACT  proj-struct-eq?
+;;   pre:  x, y well typed in s
+;;   post: (True) only if E; Δ; Γ ⊢ x ≡ y
+;;   rule: C-REFL, C-PROJ, C-CONST, C-APP, C-RED (R-DELTA, beta-zeta)
+;;   uses: app-congruence?, beta-zeta, constructor-app?, delta-class,
+;;         delta-info, delta-order, equal, head-levels, levels-equiv?, not,
+;;         proj-congr?, proj-struct-eq?, same-const-equiv?, same-head-const?,
+;;         unfold
+(define (proj-struct-eq? s x y)
+  (or (equal x y)                                                  ; C-REFL
+      (match (delta-info s x)
+        ((None)
+         (match (delta-info s y)
+           ((None) (proj-congr? s x y))                            ; C-PROJ, C-APP
+           ((Some cy)
+            (and (not (constructor-app? s x))
+                 (proj-struct-eq? s x (beta-zeta s (unfold cy y))))))) ; C-RED
+        ((Some cx)
+         (match (delta-info s y)
+           ((None)
+            (and (not (constructor-app? s y))
+                 (proj-struct-eq? s (beta-zeta s (unfold cx x)) y)))   ; C-RED
+           ((Some cy)
+            (or (same-const-equiv? x y)                            ; C-CONST
+                (or (and (same-head-const? x y)                    ; C-APP + C-CONST
+                         (and (= (delta-class cx) 1)
+                              (and (levels-equiv? (head-levels x) (head-levels y))
+                                   (app-congruence? s x y))))
+                    (match (delta-order cx cy)
+                      ((GT) (proj-struct-eq? s (beta-zeta s (unfold cx x)) y)) ; C-RED
+                      ((LT) (proj-struct-eq? s x (beta-zeta s (unfold cy y)))) ; C-RED
+                      ((EQ) (proj-struct-eq? s (beta-zeta s (unfold cx x))
+                                             (beta-zeta s (unfold cy y))))))))))))) ; C-RED
 
 ;; CONTRACT  binder-defeq
 ;;   pre:  (Lam da ba) and (Lam db bb) well typed in s, or the same with Pi

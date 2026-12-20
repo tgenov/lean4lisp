@@ -183,6 +183,72 @@ table from B to the result [PERF].  Keys are compared with EXPR-EQUAL
             (%cache-put a b (if result :equal :unequal))
             (and result t))))))
 
+(defun beta-zeta (e)
+  "Head R-BETA, R-ZETA and R-ZETA-FVAR reduction only (no R-PROJ, R-IOTA or R-DELTA)."
+  (loop
+    (let ((fn (get-app-fn e)) (args (get-app-args e)))
+      (cond
+        ((and (lam-p fn) args)
+         (tick)
+         (with-rule (beta)
+           (setf e (apply #'mk-app* (instantiate1 (binder-body fn) (first args)) (rest args)))))
+        ((let-expr-p fn)
+         (tick)
+         (with-rule (zeta)
+           (setf e (apply #'mk-app* (instantiate1 (let-body fn) (let-value fn)) args))))
+        ((and (fvar-p fn) (fvar-value fn))
+         (tick)
+         (with-rule (zeta-fvar)
+           (setf e (apply #'mk-app* (fvar-value fn) args))))
+        (t (return e))))))
+
+(defun proj-struct-eq-p (x y)
+  "Lazy delta comparison of projected structures X and Y without forcing
+full WHNF of constructors/recursors (OP-8, ADR-031)."
+  (with-rule (conv-reduce)
+    (loop
+      (tick)
+      (when (expr-equal x y) (return (with-rule (conv-refl) t)))
+      (let ((dx (delta-info x)) (dy (delta-info y)))
+        (cond
+          ((and (null dx) (null dy))
+           (return (proj-congr-p x y)))
+          ((null dx)
+           (if (constructor-app-p x)
+               (return nil)
+               (setf y (beta-zeta (unfold y dy)))))
+          ((null dy)
+           (if (constructor-app-p y)
+               (return nil)
+               (setf x (beta-zeta (unfold x dx)))))
+          ((and (const-p x) (const-p y) (eq (const-name x) (const-name y))
+                (with-rule (conv-const) (levels-equiv-p (const-levels x) (const-levels y))))
+           (return t))
+          ((and (app-p x) (app-p y) (same-head-const-p x y)
+                (or (not *use-hints*) (= (delta-class dx) 1))
+                (levels-equiv-p (const-levels (get-app-fn x)) (const-levels (get-app-fn y)))
+                (app-congruence-p x y))
+           (return t))
+          (t (case (delta-order dx dy)
+               (:a (setf x (beta-zeta (unfold x dx))))
+               (:b (setf y (beta-zeta (unfold y dy))))
+               (t (setf x (beta-zeta (unfold x dx))
+                        y (beta-zeta (unfold y dy)))))))))))
+
+(defun proj-congr-p (a b)
+  "Compare projection-headed spines (Proj S i xa) x1..xk and (Proj S i xb) y1..yk
+via lazy structure comparison before WHNF-CORE forces full R-PROJ (OP-8)."
+  (let ((ha (get-app-fn a)) (hb (get-app-fn b)))
+    (and (proj-p ha) (proj-p hb)
+         (eq (proj-struct-name ha) (proj-struct-name hb))
+         (= (proj-index ha) (proj-index hb))
+         (let ((xs (get-app-args a)) (ys (get-app-args b)))
+           (and (= (length xs) (length ys))
+                (with-rule (conv-proj)
+                  (proj-struct-eq-p (beta-zeta (proj-struct ha))
+                                    (beta-zeta (proj-struct hb))))
+                (with-rule (conv-app) (every #'defeq-p xs ys)))))))
+
 (defun %defeq-p (a b)
   (cond
     ;; Quick checks, no reduction.
@@ -191,6 +257,7 @@ table from B to the result [PERF].  Keys are compared with EXPR-EQUAL
      (with-rule (conv-sort) (level-equiv (sort-level a) (sort-level b))))
     ((or (and (lam-p a) (lam-p b)) (and (pi-p a) (pi-p b)))
      (binder-defeq-p a b))
+    ((proj-congr-p (beta-zeta a) (beta-zeta b)) t)
     (t
      (let ((a1 (whnf-core a)) (b1 (whnf-core b)))
        (cond
@@ -245,8 +312,10 @@ uses one nesting level, not one level per delta step."
           (:equal (return t))
           (:stuck (return (structural-p a b)))
           (t (setf a (car step) b (cdr step)))))
-      ;; Quick checks on the new pair, no reduction: C-REFL, and the cache of
-      ;; earlier results (R-CACHE-1).
+      ;; Quick checks on the new pair, before full whnf-core forces R-PROJ:
+      (when (expr-equal a b) (return (with-rule (conv-refl) t)))
+      (when (proj-congr-p a b) (return t))
+      (setf a (whnf-core a) b (whnf-core b))
       (when (expr-equal a b) (return (with-rule (conv-refl) t)))
       (let ((cached (%cache-get a b)))
         (when cached (return (eq cached :equal)))))))
@@ -254,11 +323,11 @@ uses one nesting level, not one level per delta step."
 (defun lazy-delta-step (a b)
   "One step of lazy delta on A and B (both in whnf-core).  Return :EQUAL if
 a rule shows A ≡ B, :STUCK if neither side can unfold, or a cons (A' . B') of
-the next pair, where each side is the side itself or the whnf-core of its
-one-step unfolding."
+the next pair, where each side is the side itself or the beta-zeta reduct of
+its one-step unfolding."
   (let ((da (delta-info a)) (db (delta-info b)))
-    (flet ((next-a () (whnf-core (unfold a da)))
-           (next-b () (whnf-core (unfold b db))))
+    (flet ((next-a () (beta-zeta (unfold a da)))
+           (next-b () (beta-zeta (unfold b db))))
       (cond
         ((and (null da) (null db)) :stuck)
         ;; The same constant on both sides, with no arguments: C-CONST.

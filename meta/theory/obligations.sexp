@@ -94,7 +94,8 @@
 (defobligation O-CONV-1
   :status proved
   :proof "doc/proofs/O-CORE.md"
-  :functions (defeq defeq-in defeq-reduce binder-defeq lazy-delta delta-step
+  :functions (defeq defeq-in defeq-reduce beta-zeta proj-congr? proj-struct-eq?
+              binder-defeq lazy-delta delta-step
               structural structural-rest app-congruence? proof-irrel?
               proposition? eta?)
   :depends (O-RED-1 O-LVL-1 O-SUB-1 O-STR-1)

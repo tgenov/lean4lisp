@@ -1,0 +1,287 @@
+{
+  "suite": "lean4lisp-no-trusted-prelude",
+  "version": "1.0.0",
+  "total_cases": 30,
+  "good_cases": 2,
+  "bad_cases": 25,
+  "policy_cases": 3,
+  "cases": [
+    {
+      "id": "bad/nat-as-axiom-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Nat declared as an axiom rather than the canonical 2-constructor inductive; natVal(5) must be rejected.",
+      "sha256": "bf1b2d9f33e551d7e4c637687ca2917e08cff7f9a18acbf69689ddc2022384aa",
+      "bytes": 523
+    },
+    {
+      "id": "bad/nat-as-def-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Nat declared as a transparent definition `def Nat : Type := Prop`; natVal(0) must be rejected.",
+      "sha256": "cbaf1c8c9a69d53b27377229d6d80b61c853eedfa83224f457a64ba7d3ccbc25",
+      "bytes": 580
+    },
+    {
+      "id": "bad/nat-zero-ctors-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Zero-axiom `theorem contradiction : False` from uninhabited 0-constructor `inductive Nat : Type` inhabited by `natVal(0)`.",
+      "sha256": "b5215f5eec19297ca8024d7a866dacce575c69d94bccc06d6dbed81c417c55b3",
+      "bytes": 2591
+    },
+    {
+      "id": "bad/nat-one-ctor-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "1-constructor `inductive Nat : Type | zero : Nat` (missing Nat.succ); natVal(1) must be rejected.",
+      "sha256": "07615d4b2e33da657dabe2f40417838b20afd8adf73dba6536c2184725cf6ab2",
+      "bytes": 1756
+    },
+    {
+      "id": "bad/nat-wrong-ctor-names-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Inductive `Nat` with renamed constructors `Nat.z` and `Nat.s`; natVal(1) must be rejected.",
+      "sha256": "21fe994738afe5285136a17909d4ac43d758a979613e21c3922cbfa1813013da",
+      "bytes": 3113
+    },
+    {
+      "id": "bad/nat-swapped-ctor-order-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Inductive `Nat` with swapped constructors (`Nat.succ` first, `Nat.zero` second); natVal(0) must be rejected.",
+      "sha256": "c7e2a225644ffb6ef7c58750b20950b162050f349d2247e11e27d3b25a7ade56",
+      "bytes": 3115
+    },
+    {
+      "id": "bad/nat-in-prop-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Inductive `Nat : Prop` (proof-irrelevant `Nat` where `0 = 1` by proof irrelevance!); natVal(2) must be rejected.",
+      "sha256": "9d6c23e3d600e96d252fb2aaf13235a77e387a9591ad94fea03215d938e3c9cf",
+      "bytes": 3021
+    },
+    {
+      "id": "bad/nat-univ-poly-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NAT-SHAPE",
+      "description": "Universe-polymorphic `Nat.{v}`; natVal(0) must be rejected because canonical Nat has 0 universe parameters.",
+      "sha256": "94a93261eb351f3bf7e55b2bb00bbe358e5ff30e72c3cd2f20376f1263c7e4ff",
+      "bytes": 3226
+    },
+    {
+      "id": "bad/str-empty-type-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "STR-SHAPE",
+      "description": "Zero-axiom `theorem contradiction : False` from uninhabited 0-constructor `inductive String : Type` inhabited by `strVal(\"\")`.",
+      "sha256": "f17ae0e9025082bf446e578eb48e5d2b9d93bdb98e1cac6e6109cd8f1501d2f5",
+      "bytes": 2593
+    },
+    {
+      "id": "bad/str-wrong-ctor-lit",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "STR-SHAPE",
+      "description": "1-nullary-constructor `String` (without canonical `String` backing structure); strVal(\"abc\") must be rejected.",
+      "sha256": "99a4623dd352948ccf696d0cf1cea74b96205ccc04e4e7c4810b959cf7b88c3d",
+      "bytes": 4314
+    },
+    {
+      "id": "bad/forged-nat-add-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.add := 0` vs hardware `0 + 1 = 1`.",
+      "sha256": "355bd2c32faedbebb4d70bd3fd0f26e6eb1c61153b475d5f351d6d6ef8a6f30e",
+      "bytes": 11415
+    },
+    {
+      "id": "bad/forged-nat-sub-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.sub := 1` vs hardware `1 - 1 = 0`.",
+      "sha256": "1476918ed1d020f9384e7e9efb3fe8283a321e422e56ffea85b461e28a90b085",
+      "bytes": 11896
+    },
+    {
+      "id": "bad/forged-nat-mul-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.mul := 0` vs hardware `1 * 1 = 1`.",
+      "sha256": "5ecc1000b1615135437ecbc180ebcc2bba09c311d017da98b8aca5887e3609b4",
+      "bytes": 11415
+    },
+    {
+      "id": "bad/forged-nat-pow-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.pow := 0` vs hardware `1 ^ 0 = 1`.",
+      "sha256": "96592ab82dc38a41e6e464b8897b5acda1448a216c64e0aa3360d19434e5df9a",
+      "bytes": 11415
+    },
+    {
+      "id": "bad/forged-nat-div-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.div := 0` vs hardware `1 / 1 = 1`.",
+      "sha256": "3b0368c8fa5878a687bf3b6755e89b527937835b6c7a5a686ba5216507cb6dda",
+      "bytes": 11415
+    },
+    {
+      "id": "bad/forged-nat-mod-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.mod := 0` vs hardware `1 % 2 = 1`.",
+      "sha256": "aa21b62299656db64782094f0fce5086c0422c4367828ce380b9590add9989e5",
+      "bytes": 11440
+    },
+    {
+      "id": "bad/forged-nat-gcd-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.gcd := 0` vs hardware `gcd(1, 1) = 1`.",
+      "sha256": "6897b23e5add3ea973e0b6fbbc2541b29f99b68a164c35df83ac07b118b2fcbd",
+      "bytes": 11415
+    },
+    {
+      "id": "bad/forged-nat-xor-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.xor := 0` vs hardware `0 ^^^ 1 = 1`.",
+      "sha256": "72180d2e4ce02bcfad384a3f655f00d4c5976ff2c747a4943c50855c116e691f",
+      "bytes": 11415
+    },
+    {
+      "id": "bad/forged-nat-land-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.land := 0` vs hardware `1 &&& 1 = 1`.",
+      "sha256": "f68e99db4452c06a2b5d136b9ec1b2d4b66447bb8bde48b79c9b091cbe171ea4",
+      "bytes": 11416
+    },
+    {
+      "id": "bad/forged-nat-shiftleft-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.shiftLeft := 0` vs hardware `1 <<< 0 = 1`.",
+      "sha256": "870ac2254b377cce4d8b2315585d747d8dea5bedab68c8adea26cf1fae8ebcb4",
+      "bytes": 11421
+    },
+    {
+      "id": "bad/forged-nat-beq-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "NATOP-VALID",
+      "description": "Zero-axiom `theorem contradiction : False` exploit using forged `Nat.beq := Bool.false` vs `Nat.beq 0 0 = Bool.true`.",
+      "sha256": "776e6ff98ed4088acdd420366337fb80bb37f0b980455294d5d5004279859045",
+      "bytes": 11145
+    },
+    {
+      "id": "bad/forged-bool-swapped-beq-false",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "BOOL-SHAPE",
+      "description": "Swapped `Bool` constructor order (`Bool.true` at cidx 0, `Bool.false` at cidx 1) attempting `Bool.false = Bool.true -> False`.",
+      "sha256": "e712f6460e8f3e6301eaf1585435047689cb2ea7f4a8ff7d238c5d848ea00c0f",
+      "bytes": 12211
+    },
+    {
+      "id": "bad/forged-quot-def-prereq",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "R-QUOT-1",
+      "description": "Forged `def Quot` followed by `quot Quot.mk`; must be rejected by quotient provenance (Q-INIT).",
+      "sha256": "d3e1e5b48ae0e34653aaddd8727ef42b7ddf64937092fc7a4624ce5ed0683672",
+      "bytes": 6243
+    },
+    {
+      "id": "bad/forged-quot-mk-axiom-prereq",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "R-QUOT-1",
+      "description": "Genuine `quot Quot`, forged `axiom Quot.mk`, followed by `quot Quot.ind`; must be rejected because `Quot.mk` is not `quot`-kind.",
+      "sha256": "935c619ef2988e14a49cab21e9636f7d75bfbeed50b3b168aa3951a762bcbbc8",
+      "bytes": 6089
+    },
+    {
+      "id": "bad/quot-without-eq",
+      "bucket": "bad",
+      "expected": "reject",
+      "rule": "Q-INIT",
+      "description": "`quot Quot` emitted in an environment with no `Eq` inductive; must be rejected by Q-INIT prerequisite check.",
+      "sha256": "5260574528d75180f2fa71cf3c1ac5b902524dd9d2c3de815a47de5c4a667751",
+      "bytes": 3471
+    },
+    {
+      "id": "good/valid-minimal-natop-add-mul",
+      "bucket": "good",
+      "expected": "accept",
+      "rule": "NATOP-VALID",
+      "description": "Minimal self-contained prelude (Eq, Bool, Nat, Nat.add, Nat.mul) proving `12 * 13 = 156` with zero axioms.",
+      "sha256": "d08eab9fb1693969a01326696d8dd78867e58a633180559551c00707904acfc1",
+      "bytes": 9760
+    },
+    {
+      "id": "good/valid-minimal-quot-lift",
+      "bucket": "good",
+      "expected": "accept",
+      "rule": "Q-INIT",
+      "description": "Minimal self-contained prelude (Eq + 4 Quot primitives) proving `Quot.lift f h (Quot.mk r a) = f a` with zero axioms.",
+      "sha256": "42bc8af3931ac04d286645e1c8d42e2af07f1915df82d8f332ebb592d07c837d",
+      "bytes": 8139
+    },
+    {
+      "id": "policy/forged-propext-false",
+      "bucket": "policy",
+      "expected": "reject",
+      "rule": "STD-AXIOM-SHAPE",
+      "description": "Forged `axiom propext : False` must be rejected under `--allow-standard-axioms` (canonical AST mismatch).",
+      "sha256": "2a3aee930a1c6f005a952851e4a6982d9f10d59c46b5f37246bcc8365326d069",
+      "bytes": 1403,
+      "policy_flag": "--allow-standard-axioms",
+      "policy_expected": "reject"
+    },
+    {
+      "id": "policy/forged-classical-choice-false",
+      "bucket": "policy",
+      "expected": "reject",
+      "rule": "STD-AXIOM-SHAPE",
+      "description": "Forged `axiom Classical.choice.{u} : (α : Sort u) -> α` (missing `Nonempty α`) must be rejected under `--allow-standard-axioms`.",
+      "sha256": "022e72bf03dce8e057aad120ed24edb9231f9a5f075dc57a1faf3318d557b317",
+      "bytes": 1668,
+      "policy_flag": "--allow-standard-axioms",
+      "policy_expected": "reject"
+    },
+    {
+      "id": "policy/bidi-spoofed-name",
+      "bucket": "policy",
+      "expected": "reject",
+      "rule": "STRICT-NAMES",
+      "description": "Theorem name containing Unicode Trojan-Source bidi override U+202E must fail `--show --strict-names`.",
+      "sha256": "d6e04925e65a690322f23b74eeefa2827c23c07ad087a5fdce79ddea15375b8b",
+      "bytes": 1269,
+      "policy_flag": "--strict-names",
+      "target_name": "safe‮emehT",
+      "policy_expected": "reject"
+    }
+  ]
+}

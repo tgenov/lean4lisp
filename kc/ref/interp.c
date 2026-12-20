@@ -70,6 +70,19 @@
 #define HC_CAP       (1U << 16)
 #endif
 #endif
+#ifndef HC_LASTING_CAP
+#ifdef KC_TEST_SMALL_LIMITS
+#define HC_LASTING_CAP 64U
+#else
+#define HC_LASTING_CAP (1U << 15)
+#endif
+#endif
+#ifndef DRAFT_GC_THRESHOLD
+#define DRAFT_GC_THRESHOLD ((GC_THRESHOLD < (128ULL << 20)) ? GC_THRESHOLD : (128ULL << 20))
+#endif
+#ifndef READ_DRAFT_THRESHOLD
+#define READ_DRAFT_THRESHOLD ((GC_THRESHOLD < (16ULL << 20)) ? GC_THRESHOLD : (16ULL << 20))
+#endif
 #ifndef MEMO_LIMIT
 #ifdef KC_TEST_SMALL_LIMITS
 #define MEMO_LIMIT   64U
@@ -131,11 +144,13 @@ typedef struct ArenaChunk {
 static ArenaChunk *g_arena = NULL;
 static ArenaChunk *g_lasting = NULL;
 static size_t g_lasting_bytes = 0;
+static ArenaChunk *g_read_lasting = NULL;
+static size_t g_read_lasting_bytes = 0;
 static _Thread_local ArenaChunk *g_varena = NULL;
 static _Thread_local size_t g_vbytes = 0;
 static _Thread_local size_t g_gc_threshold = GC_THRESHOLD;
 static _Thread_local bool g_no_midrun_gc = false;
-static _Thread_local uint32_t g_alloc_pad = 0; /* 0 = parent, 1 = permanent, 2 = worker */
+static _Thread_local uint32_t g_alloc_pad = 0; /* 0 = parent draft, 1 = lasting/permanent, 2 = worker draft, 3 = reader lasting */
 
 static void *arena_alloc_slow(ArenaChunk **head, size_t n, size_t *counter) {
     size_t cap = n > (1U << 20) ? n : (1U << 20);
@@ -721,11 +736,27 @@ typedef struct {
 static _Thread_local HcEntry *g_hc_tab = NULL;
 static _Thread_local uint32_t g_hc_gen = 1;
 static _Thread_local bool g_hc_dirty = false;
+/* Persistent S-1 hash-cons cache for immutable g_lasting (pad == 1) objects.
+ * Written strictly when N_ACTIVE() == 0 during gc_drain(dest_pad == 1);
+ * read-only while any worker threads are active. */
+static ConObj **g_hc_lasting = NULL;
 
 static void hc_init(void) {
     g_hc_tab = (HcEntry *)xcalloc(HC_CAP, sizeof(HcEntry));
     g_hc_gen = 1;
     g_hc_dirty = false;
+}
+
+static void init_no_hc_syms(void) {
+    const char *no_hc_names[] = {
+        "Node", "JObj", "JArr", "Ok", "RdState",
+        "Constant", "Declaration", "Check", "Pending", "LocalDecl", "LocalDef",
+        "IndType", "IndCtor", "TypeInfo", "CtorInfo", "Block", "GenRec",
+        "Some", "MkPair", "Scope"
+    };
+    for (size_t i = 0; i < sizeof(no_hc_names) / sizeof(no_hc_names[0]); i++) {
+        g_syms[intern(no_hc_names[i])].no_hc = true;
+    }
 }
 
 static Val mk_perm_con(uint32_t sym);
@@ -1136,6 +1167,18 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
             if (eq) return VAL_OBJ(c);
         }
     }
+#ifndef KC_NATIVE_GENERATED
+    if (g_hc_lasting) {
+        ConObj *lc = g_hc_lasting[(uint32_t)info & (HC_LASTING_CAP - 1)];
+        if (lc && lc->hdr.info == info && lc->hdr.tag == sym && lc->hdr.len == n) {
+            bool eq = true;
+            for (uint32_t i = 0; i < n; i++) {
+                if (lc->fields[i] != fields[i]) { eq = false; break; }
+            }
+            if (eq) return VAL_OBJ(lc);
+        }
+    }
+#endif
     ConObj *c = (ConObj *)valloc(sizeof(ConObj) + (size_t)n * sizeof(Val));
     c->hdr.kind = OBJ_CON;
     c->hdr.tag = sym;
@@ -1172,6 +1215,10 @@ static Val mk_perm_con(uint32_t sym) {
 }
 
 static void hc_insert_existing(ConObj *c) {
+    if (g_plain_mode || g_syms[c->hdr.tag].no_hc) return;
+    if (c->hdr.pad == 1 && g_hc_lasting) {
+        g_hc_lasting[(uint32_t)c->hdr.info & (HC_LASTING_CAP - 1)] = c;
+    }
     HcEntry *e = &g_hc_tab[(uint32_t)c->hdr.info & (HC_CAP - 1)];
     e->c = c;
     e->gen = g_hc_gen;
@@ -1195,6 +1242,7 @@ typedef struct {
     ArenaChunk *new_arena;
     size_t new_bytes;
     uint8_t dest_pad;
+    uint8_t copy_mask;
     ConObj **con_wk; size_t con_len, con_cap;
     ClosureObj **cl_wk; size_t cl_len, cl_cap;
     Env **env_wk; size_t env_len, env_cap;
@@ -1203,7 +1251,8 @@ typedef struct {
 static Val gc_copy_one(Val v, GcState *gs) {
     if (VAL_IS_SMALL(v)) return v;
     Obj *o = VAL_TO_OBJ(v);
-    if (o->pad != g_alloc_pad) return v;
+    uint8_t mask = gs->copy_mask ? gs->copy_mask : (uint8_t)(1U << g_alloc_pad);
+    if (((1U << o->pad) & mask) == 0) return v;
     if (o->kind == OBJ_FWD) return (Val)o->info;
     if (o->kind == OBJ_BIGINT) {
         size_t sz = sizeof(BigInt) + (size_t)o->len * sizeof(uint32_t);
@@ -1481,12 +1530,20 @@ static size_t shelf_pack(Val root) {
 
 #if defined(KC_SAN_CHECKS) || defined(__SANITIZE_ADDRESS__)
     {
+        /* Do not insert round-trip verification nodes (allocated in the old
+         * draft arena about to be freed by gc_finish) into g_hc_tab! */
+        bool saved_plain = g_plain_mode;
+        g_plain_mode = true;
         Val unpacked = shelf_unpack(sid);
+        g_plain_mode = saved_plain;
         CHECK(shelf_equal_fwd(unpacked, root), "C shelf round-trip mismatch");
     }
 #else
     if (g_verify_shelf) {
+        bool saved_plain = g_plain_mode;
+        g_plain_mode = true;
         Val unpacked = shelf_unpack(sid);
+        g_plain_mode = saved_plain;
         CHECK(shelf_equal_fwd(unpacked, root), "C shelf round-trip mismatch");
     }
 #endif
@@ -1634,13 +1691,22 @@ static void gc_drain(GcState *gs) {
     }
 }
 
-static void gc_finish(GcState *gs) {
+static void gc_finish_with_base(GcState *gs, size_t base) {
     free(gs->con_wk); free(gs->cl_wk); free(gs->env_wk);
-    arena_free(g_varena);
-    g_varena = gs->new_arena;
-    g_vbytes = gs->new_bytes;
-    size_t base = (g_alloc_pad == 2) ? (128ULL << 20) : GC_THRESHOLD;
+    if (gs->new_arena == NULL) {
+        arena_reset(&g_varena);
+        g_vbytes = 0;
+    } else {
+        arena_free(g_varena);
+        g_varena = gs->new_arena;
+        g_vbytes = gs->new_bytes;
+    }
     g_gc_threshold = (gs->new_bytes * 2 > base) ? (gs->new_bytes * 2) : base;
+}
+
+static void gc_finish(GcState *gs) {
+    size_t base = (g_alloc_pad == 2) ? (128ULL << 20) : GC_THRESHOLD;
+    gc_finish_with_base(gs, base);
 }
 
 #ifdef KC_NATIVE_GENERATED
@@ -1657,7 +1723,6 @@ static void rd_fast_gc_update(GcState *gs) {
         }
     }
 }
-#endif
 
 static void gc_collect(Val *roots, size_t nroots) {
     GcState gs = { 0 };
@@ -1665,52 +1730,123 @@ static void gc_collect(Val *roots, size_t nroots) {
     memo_clear();
     hc_reseed_builtins();
     for (size_t i = 0; i < nroots; i++) roots[i] = gc_copy_one(roots[i], &gs);
-#ifdef KC_NATIVE_GENERATED
     rd_fast_gc_update(&gs);
-#endif
     gc_drain(&gs);
     gc_finish(&gs);
 }
+#endif
 
-/* IP-6: Two-generation collection — promote newly created draft nodes reachable
+/* IP-6 / OP-4: Two-generation collection — promote newly created draft nodes reachable
  * from *lasting_root (committed Env) into g_lasting (pad = 1, never scanned again),
- * then compact remaining draft_roots into a fresh draft arena g_varena (pad = 0). */
-static void gc_collect_promote(Val *lasting_root, Val *draft_roots, size_t n_draft) {
-    memo_clear();
-    hc_reseed_builtins();
-    GcState gl = { 0 };
-    gl.new_arena = g_lasting;
-    gl.new_bytes = g_lasting_bytes;
-    gl.dest_pad = 1;
-    *lasting_root = gc_copy_one(*lasting_root, &gl);
-    gc_drain(&gl);
+ * populate g_hc_lasting for O(1) cross-declaration S-1 sharing, and compact/reset
+ * remaining draft_roots in g_varena (pad = 0). */
+static void gc_ensure_hc_lasting(void) {
+    if (!g_hc_lasting && !g_plain_mode) {
+        g_hc_lasting = (ConObj **)xcalloc(HC_LASTING_CAP, sizeof(ConObj *));
+    }
+}
+
+static void gc_verify_lasting_invariants(const GcState *gl) {
 #if defined(KC_SAN_CHECKS) || defined(__SANITIZE_ADDRESS__)
-    for (size_t i = 0; i < gl.con_len; i++) {
-        ConObj *c = gl.con_wk[i];
+    for (size_t i = 0; i < gl->con_len; i++) {
+        ConObj *c = gl->con_wk[i];
         CHECK(c->hdr.pad == 1, "lasting ConObj pad != 1");
         for (uint32_t f = 0; f < c->hdr.len; f++) {
             Val fv = c->fields[f];
             if (!VAL_IS_SMALL(fv)) CHECK(VAL_TO_OBJ(fv)->pad == 1, "lasting->draft pointer violation");
         }
     }
+    if (g_hc_lasting) {
+        for (size_t s = 0; s < HC_LASTING_CAP; s++) {
+            if (g_hc_lasting[s]) CHECK(g_hc_lasting[s]->hdr.pad == 1, "hc_lasting pad != 1");
+        }
+    }
+#else
+    (void)gl;
 #endif
+}
+
+/* External root pointers active during a kc_run (for mid-run GC and promotion). */
+static _Thread_local Val **g_ext_roots = NULL;
+static _Thread_local size_t g_next_roots = 0;
+
+static void gc_collect_promote_ex(Val *lasting_root, Val *extra_lasting,
+                                  Val *draft_roots, size_t n_draft, uint8_t copy_mask) {
+    memo_clear();
+    hc_reseed_builtins();
+    gc_ensure_hc_lasting();
+    GcState gl = { 0 };
+    gl.new_arena = g_lasting;
+    gl.new_bytes = g_lasting_bytes;
+    gl.dest_pad = 1;
+    gl.copy_mask = copy_mask;
+    *lasting_root = gc_copy_one(*lasting_root, &gl);
+    if (extra_lasting) *extra_lasting = gc_copy_one(*extra_lasting, &gl);
+    gc_drain(&gl);
+    gc_verify_lasting_invariants(&gl);
     free(gl.con_wk); free(gl.cl_wk); free(gl.env_wk);
     g_lasting = gl.new_arena;
     g_lasting_bytes = gl.new_bytes;
 
     GcState gd = { 0 };
     gd.dest_pad = (uint8_t)g_alloc_pad;
+    gd.copy_mask = copy_mask;
     for (size_t i = 0; i < n_draft; i++) draft_roots[i] = gc_copy_one(draft_roots[i], &gd);
+    for (size_t i = 0; i < g_next_roots; i++) {
+        Val *rp = g_ext_roots[i];
+        if (rp && rp != lasting_root && rp != extra_lasting) *rp = gc_copy_one(*rp, &gd);
+    }
 #ifdef KC_NATIVE_GENERATED
     rd_fast_gc_update(&gd);
 #endif
     gc_drain(&gd);
-    gc_finish(&gd);
+    gc_finish_with_base(&gd, DRAFT_GC_THRESHOLD);
 }
 
-/* External root pointers active during a kc_run (for mid-run GC). */
-static _Thread_local Val **g_ext_roots = NULL;
-static _Thread_local size_t g_next_roots = 0;
+static void gc_collect_promote(Val *lasting_root, Val *draft_roots, size_t n_draft) {
+    gc_collect_promote_ex(lasting_root, NULL, draft_roots, n_draft, (uint8_t)(1U << g_alloc_pad));
+}
+
+#ifndef KC_NATIVE_GENERATED
+/* Reader two-generation promotion (pad 0 -> pad 3 in g_read_lasting): avoids O(N^2)
+ * re-copying of accumulated RdState AVL trees across 20k-line JSON chunks. */
+static void gc_promote_read_state(Val *st_root) {
+    memo_clear();
+    hc_reseed_builtins();
+    GcState gr = { 0 };
+    gr.new_arena = g_read_lasting;
+    gr.new_bytes = g_read_lasting_bytes;
+    gr.dest_pad = 3;
+    gr.copy_mask = (1U << 0);
+    *st_root = gc_copy_one(*st_root, &gr);
+    gc_drain(&gr);
+#if defined(KC_SAN_CHECKS) || defined(__SANITIZE_ADDRESS__)
+    for (size_t i = 0; i < gr.con_len; i++) {
+        ConObj *c = gr.con_wk[i];
+        CHECK(c->hdr.pad == 3, "read_lasting ConObj pad != 3");
+        for (uint32_t f = 0; f < c->hdr.len; f++) {
+            Val fv = c->fields[f];
+            if (!VAL_IS_SMALL(fv)) {
+                uint8_t fp = VAL_TO_OBJ(fv)->pad;
+                CHECK(fp == 1 || fp == 3, "read_lasting->draft pointer violation");
+            }
+        }
+    }
+#endif
+    free(gr.con_wk); free(gr.cl_wk); free(gr.env_wk);
+    g_read_lasting = gr.new_arena;
+    g_read_lasting_bytes = gr.new_bytes;
+    arena_reset(&g_varena);
+    g_vbytes = 0;
+    g_gc_threshold = READ_DRAFT_THRESHOLD;
+}
+#endif
+
+static void free_read_lasting(void) {
+    arena_free(g_read_lasting);
+    g_read_lasting = NULL;
+    g_read_lasting_bytes = 0;
+}
 
 static inline Val kc_bool(bool b) { return b ? g_val_true : g_val_false; }
 static Val kc_list(const Val *items, size_t n) {
@@ -4666,6 +4802,19 @@ static bool kc_std_axiom_valid(Val env, Val cval, int64_t fuel) {
         if (!kc_list_len1(us, &u0)) return false;
         Val u = kc_mk_param(u0);
         Val ul = kc_list(&u, 1);
+        Val eq_lvl = u;
+        Val eq_c = 0;
+        if (kc_env_lookup_cval(env, "Eq", fuel, &eq_c)) {
+            ConObj *eq_co = (ConObj *)VAL_TO_OBJ(eq_c);
+            if (val_is_con(eq_co->fields[1]) && VAL_TO_OBJ(eq_co->fields[1])->len >= 6) {
+                Val fl = ((ConObj *)VAL_TO_OBJ(eq_co->fields[1]))->fields[5];
+                if (val_is_con(fl) && VAL_TO_OBJ(fl)->tag == intern("IndFlags")) {
+                    Val mp[2] = { one, u };
+                    eq_lvl = mk_con(intern("Max"), 2, mp);
+                }
+            }
+        }
+        Val eq_ul = kc_list(&eq_lvl, 1);
         Val q = kc_mk_app(kc_mk_app(kc_mk_const("Quot", ul), kc_mk_bvar(4)), kc_mk_bvar(3));
         Val qmk_a = kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Quot.mk", ul), kc_mk_bvar(4)), kc_mk_bvar(3)), kc_mk_bvar(2));
         Val qmk_b = kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Quot.mk", ul), kc_mk_bvar(4)), kc_mk_bvar(3)), kc_mk_bvar(1));
@@ -4674,7 +4823,7 @@ static bool kc_std_axiom_valid(Val env, Val cval, int64_t fuel) {
                            kc_mk_pi(kc_mk_bvar(1),
                              kc_mk_pi(kc_mk_bvar(2),
                                kc_mk_pi(kc_mk_app(kc_mk_app(kc_mk_bvar(2), kc_mk_bvar(1)), kc_mk_bvar(0)),
-                                 kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Eq", ul), q), qmk_a), qmk_b))))));
+                                 kc_mk_app(kc_mk_app(kc_mk_app(kc_mk_const("Eq", eq_ul), q), qmk_a), qmk_b))))));
         return kc_equal(ty, expected) &&
                kc_std_inductive_shape_ok(env, "Eq", 2, 1, "Eq.refl", fuel) &&
                kc_std_quot_kind_ok(env, "Quot", "QType", fuel) &&
@@ -4954,17 +5103,20 @@ static bool rd_fast_try_index_line(const uint8_t *line, size_t len) {
     return false;
 }
 
-static Val rd_fast_init(uint32_t S_RDSTATE) {
+static Val rd_fast_init(uint32_t S_RDSTATE, Val hdr_st) {
     rd_fast_free();
     g_rd_active = true;
     rd_tbl_set(0, 0, g_val_anon);
     rd_tbl_set(1, 0, g_val_zero);
+    Val fmt = (val_is_con(hdr_st) && VAL_TO_OBJ(hdr_st)->len >= 1)
+              ? ((ConObj *)VAL_TO_OBJ(hdr_st))->fields[0]
+              : mk_con(intern("Fmt31"), 0, NULL);
     Val a0 = VAL_SMALL(0), a1 = VAL_SMALL(1), a2 = VAL_SMALL(2);
     Val t0 = mk_con(S_RD_FAST_TBL, 1, &a0);
     Val t1 = mk_con(S_RD_FAST_TBL, 1, &a1);
     Val t2 = mk_con(S_RD_FAST_TBL, 1, &a2);
-    Val fs[4] = { t0, t1, t2, g_val_nil };
-    return mk_con(S_RDSTATE, 4, fs);
+    Val fs[5] = { fmt, t0, t1, t2, g_val_nil };
+    return mk_con(S_RDSTATE, 5, fs);
 }
 
 static Result rd_fast_process_chunk(const uint8_t *cbuf, size_t clen, int64_t line_no, Val st, int64_t fuel) {
@@ -5017,6 +5169,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     uint8_t *cbuf = NULL;
     size_t ccap = 0, clen = 0, cnlines = 0;
 
+    init_no_hc_syms();
     /* Line 1 -> read-header */
     read_chunk_lines(f, &cbuf, &ccap, 1, &clen, &cnlines);
     if (clen == 0) {
@@ -5048,7 +5201,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     }
     Val st = rh.v1;
 #ifdef KC_NATIVE_GENERATED
-    st = rd_fast_init(S_RDSTATE);
+    st = rd_fast_init(S_RDSTATE, st);
 #endif
 
     /* Streaming chunked read-lines (20,000 lines per chunk, ADR-038).
@@ -5091,6 +5244,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
 #endif
             if (rl.is_abort) {
                 free(cbuf); fclose(f);
+                free_read_lasting();
 #ifdef KC_NATIVE_GENERATED
                 rd_fast_free();
 #endif
@@ -5107,16 +5261,25 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             }
             st = rl.v1;
             line_no += (int64_t)cnlines;
+#ifdef KC_NATIVE_GENERATED
             if (g_vbytes > g_gc_threshold) {
                 double t4 = now_sec();
                 gc_collect(&st, 1);
                 t_rgc += now_sec() - t4;
             }
+#else
+            if (g_vbytes > READ_DRAFT_THRESHOLD) {
+                double t4 = now_sec();
+                gc_promote_read_state(&st);
+                t_rgc += now_sec() - t4;
+            }
+#endif
         }
         free(cbuf); cbuf = NULL; fclose(f); f = NULL;
         Result ri = kc_run("read-items", &st, 1, fuel);
         g_ext_roots = NULL; g_next_roots = 0;
         if (ri.is_abort || !val_is_con(ri.v1) || VAL_TO_OBJ(ri.v1)->tag != S_ITEMS) {
+            free_read_lasting();
             if (emit_tsv) { printf("VERDICT\t?\tUNKNOWN\tINTERNAL\t\nCOUNT\t1\n"); return 3; }
             printf("RESULT UNKNOWN [internal] (read-items)\n");
             return 3;
@@ -5130,7 +5293,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         t_read = now_sec() - t_start;
         if (progress) {
             fprintf(stderr, "[kc-c] read done in %.2fs (io %.2fs, json %.2fs, read-lines %.2fs, gc %.2fs, live %.1f MB)\n",
-                    t_read, t_io, t_json, t_rl, t_rgc, (double)g_vbytes / (1024.0 * 1024.0));
+                    t_read, t_io, t_json, t_rl, t_rgc, (double)(g_vbytes + g_read_lasting_bytes) / (1024.0 * 1024.0));
             fflush(stderr);
         }
     }
@@ -5138,12 +5301,19 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     Result re = kc_run("empty-env", NULL, 0, fuel);
     if (re.is_abort) {
         free(cbuf); if (f) fclose(f);
+        free_read_lasting();
         printf("RESULT UNKNOWN [internal] (empty-env)\n");
         return 3;
     }
     Val env = re.v1;
     if (read_done) {
-        gc_collect_promote(&env, &items, 1);
+        uint8_t rmask = (1U << 0) | (1U << 3);
+        if (!g_shelve_theorems) {
+            gc_collect_promote_ex(&env, &items, NULL, 0, rmask);
+        } else {
+            gc_collect_promote_ex(&env, NULL, &items, 1, rmask);
+        }
+        free_read_lasting();
     }
 
     double t_check_start = now_sec();
@@ -5347,6 +5517,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     } while (0)
 
     for (;;) {
+        items_cur = g_val_nil;
         if (!(val_is_con(items) && VAL_TO_OBJ(items)->tag == S_CONS)) {
             if (stage.count > 0) {
                 bool rb = false;
@@ -5681,7 +5852,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
             }
             for (size_t i = 0; i < n_dax; i++) free(decl_ax[i]);
             free(decl_ax);
-            vname = g_val_nil; inames = g_val_nil;
+            vname = g_val_nil; inames = g_val_nil; items_cur = g_val_nil;
         } else {
             n_unk++;
             if (emit_tsv) tsv_emit(&tsv_buf, xstrdup("VERDICT\t?\tUNKNOWN\tINTERNAL\t\n"), read_done);
@@ -5779,6 +5950,8 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         rc = kc_show_declaration(env, show_name, fuel, hashes, strict_names);
     }
     arena_free(g_lasting); g_lasting = NULL; g_lasting_bytes = 0;
+    free_read_lasting();
+    free(g_hc_lasting); g_hc_lasting = NULL;
 #ifdef KC_NATIVE_GENERATED
     rd_fast_free();
 #endif

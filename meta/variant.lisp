@@ -17,17 +17,30 @@
   (list
    (make-kernel-variant
     :name "no-proof-irrel"
-    :doc "Disable proof irrelevance in defeq (SPEC §6.4)."
+    :doc "Disable proof irrelevance in defeq (SPEC §6.4 C-PROOF-IRREL)."
     :overrides '(("proof-irrel?" "(False)")))
    (make-kernel-variant
     :name "no-eta"
-    :doc "Disable function eta expansion in defeq (SPEC §6.3)."
+    :doc "Disable function eta expansion in defeq (SPEC §6.3 C-ETA)."
     :overrides '(("eta?" "(False)")))
    (make-kernel-variant
     :name "no-k-iota"
     :doc "Disable K-like inductive elimination flag (SPEC §7.7 I-K)."
-    :overrides '(("k-like?" "(False)"))))
-  "Built-in type-theory variant overlays for differential experimentation.")
+    :overrides '(("k-like?" "(False)")))
+   (make-kernel-variant
+    :name "no-struct-eta"
+    :doc "Disable structure eta in defeq and iota major expansion (SPEC §6.3 C-ETA-STRUCT, §5.1 R-IOTA-ETA)."
+    :overrides '(("eta-struct?" "(False)")
+                 ("eta-major" "major")))
+   (make-kernel-variant
+    :name "no-unit-eta"
+    :doc "Disable zero-field unit-like structure uniqueness in defeq (SPEC §6.3 C-UNIT)."
+    :overrides '(("unit-like?" "(False)")))
+   (make-kernel-variant
+    :name "no-natop"
+    :doc "Disable hardware Nat.* literal reduction, forcing pure unary Nat.rec iota (SPEC §5.3 R-NATOP)."
+    :overrides '(("natop-step" "(None)"))))
+  "Built-in type-theory variant overlays for differential experimentation and foundational census (OP-7).")
 
 (defun find-standard-variant (name)
   (find name *standard-variants* :key #'kernel-variant-name :test #'string=))

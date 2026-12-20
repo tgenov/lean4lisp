@@ -10,6 +10,7 @@
  *   ndjson-fast slice FILE.ndjson TARGET[,T2...] OUT.ndjson [--stop-axioms A,B,...] [--opaque D1,D2,...]
  *   ndjson-fast opaque-candidates FILE.ndjson TARGET[,T2...] [--stop-axioms A,B,...] [--prefix P] [--top N]
  *   ndjson-fast bottlenecks FILE.ndjson TARGET [--stop-axioms A,B,...] [--prefix P] [--top N] [--emit-outline OUT.sexp]
+ *   ndjson-fast propose-outline FILE.ndjson TARGET[,T2...] OUT.sexp [--milestones K] [--max-fan-in F] [--min-dom N] [--prefix P] [--include-defs] [--allow-internal]
  */
 #define _POSIX_C_SOURCE 200809L
 #include <fcntl.h>
@@ -739,10 +740,61 @@ static int cmp_bn_row(const void *a, const void *b) {
     return (x->di < y->di) ? -1 : 1;
 }
 
-/* Cooper-Harvey-Kennedy dominator tree + OP-1 / CP-6 fast analysis in C11. */
+static bool is_internal_decl_name(const char *nm) {
+    if (!nm || !*nm || nm[0] == '_') return true;
+    static const char *const subs[] = {
+        "._proof_", "._f", "._auto", "._simp_", "._unary", "._mutual",
+        ".match_", ".brecOn", ".casesOn", ".recOn", ".noConfusion", ".injEq", ".sizeOf",
+        NULL
+    };
+    for (int i = 0; subs[i]; i++) {
+        if (strstr(nm, subs[i]) != NULL) return true;
+    }
+    return false;
+}
+
+static void format_milestone_id(int idx1, const char *nm, char *out, size_t out_sz) {
+    const char *last_dot = strrchr(nm, '.');
+    const char *start = nm;
+    if (last_dot && last_dot > nm) {
+        const char *p = last_dot - 1;
+        while (p > nm && *p != '.') p--;
+        start = (*p == '.') ? (p + 1) : nm;
+    }
+    char slug[32];
+    size_t sl = 0;
+    bool prev_dash = true;
+    for (const char *p = start; *p && sl < 28; p++) {
+        unsigned char c = (unsigned char)*p;
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            slug[sl++] = (char)c;
+            prev_dash = false;
+        } else if (c >= 'a' && c <= 'z') {
+            slug[sl++] = (char)(c - 'a' + 'A');
+            prev_dash = false;
+        } else if (!prev_dash && sl < 27) {
+            slug[sl++] = '-';
+            prev_dash = true;
+        }
+    }
+    while (sl > 0 && slug[sl - 1] == '-') sl--;
+    slug[sl] = '\0';
+    if (sl == 0) strcpy(slug, "STEP");
+    snprintf(out, out_sz, "M-%02d-%s", idx1, slug);
+}
+
+typedef struct {
+    int max_milestones;
+    uint32_t max_fan_in;
+    uint32_t min_dom;
+    bool include_defs;
+    bool allow_internal;
+} ProposeOpts;
+
+/* Cooper-Harvey-Kennedy dominator tree + OP-1 / CP-6 / M2 fast analysis in C11. */
 static int cmd_graph_analyze(ExportDB *db, const char *target_csv, const char *stop_csv,
-                             const char *prefix_csv, int top_n, bool opaque_mode,
-                             const char *emit_outline_path) {
+                             const char *prefix_csv, int top_n, int mode,
+                             const char *emit_outline_path, const ProposeOpts *popts) {
     double t0 = now_sec();
     uint32_t n = db->n_decls;
     uint8_t *all_one = (uint8_t *)xmalloc(n);
@@ -882,7 +934,7 @@ static int cmd_graph_analyze(ExportDB *db, const char *target_csv, const char *s
         if (u != vroot && idom[u] != UINT32_MAX) dom_size[idom[u]] += dom_size[u];
     }
 
-    if (opaque_mode) {
+    if (mode == 1) {
         CandRow *cands = (CandRow *)xmalloc(slice_cnt * sizeof(CandRow));
         size_t nc = 0;
         for (uint32_t di = 0; di < n; di++) {
@@ -913,7 +965,7 @@ static int cmd_graph_analyze(ExportDB *db, const char *target_csv, const char *s
                    resolve_name(db, db->decls[cands[i].di].primary_nid));
         }
         free(cands);
-    } else {
+    } else if (mode == 0) {
         const char *knames[] = { "?", "axiom", "def", "thm", "opaque", "ind", "quot" };
         BnRow *rows = (BnRow *)xmalloc(slice_cnt * sizeof(BnRow));
         size_t nr = 0;
@@ -997,6 +1049,253 @@ static int cmd_graph_analyze(ExportDB *db, const char *target_csv, const char *s
             printf("Wrote starter outline to %s\n", emit_outline_path);
         }
         free(rows);
+    } else if (mode == 2 && emit_outline_path && popts) {
+        /* M2: Balanced Dominator-Tree Auto-Decomposer (propose-outline) */
+        int max_m = (popts->max_milestones >= 1) ? popts->max_milestones : 8;
+        int max_picks = (max_m > 1) ? (max_m - 1) : 0;
+        uint32_t eff_min_dom = (popts->min_dom > 0) ? popts->min_dom : ((slice_cnt / 500 > 2) ? (slice_cnt / 500) : 2);
+        uint32_t min_layer = (popts->min_dom > 0) ? ((popts->min_dom / 2 > 1) ? (popts->min_dom / 2) : 1)
+                                                  : ((slice_cnt >= 600) ? (slice_cnt / 300) : 1);
+
+        uint32_t *elig = (uint32_t *)xmalloc(slice_cnt * sizeof(uint32_t));
+        size_t n_elig = 0;
+        for (uint32_t di = 0; di < n; di++) {
+            if (!in_slice[di] || idom[di] == UINT32_MAX) continue;
+            uint8_t dk = db->decls[di].kind;
+            if (dk != DK_THM && !(popts->include_defs && dk == DK_DEF)) continue;
+            bool is_t = false;
+            for (size_t i = 0; i < n_targets; i++) if (targets[i] == di) is_t = true;
+            if (is_t) continue;
+            if (rev_cnt[di] < 1 || rev_cnt[di] > popts->max_fan_in) continue;
+            if (dom_size[di] < eff_min_dom) continue;
+            const char *nm = resolve_name(db, db->decls[di].primary_nid);
+            if (!popts->allow_internal && is_internal_decl_name(nm)) continue;
+            if (!match_any_prefix(nm, prefix_csv)) continue;
+            elig[n_elig++] = di;
+        }
+
+        uint8_t *selected = (uint8_t *)xcalloc((size_t)n + 1, 1);
+        uint32_t *near_sel = (uint32_t *)xmalloc(((size_t)n + 1) * sizeof(uint32_t));
+        uint32_t *carved = (uint32_t *)xmalloc(((size_t)n + 1) * sizeof(uint32_t));
+        uint32_t *raw_picks = (uint32_t *)xmalloc(((size_t)max_picks + 1) * sizeof(uint32_t));
+        size_t np = 0;
+        selected[vroot] = 1;
+
+        for (int round = 0; round < max_picks; round++) {
+            near_sel[vroot] = vroot;
+            for (size_t ri = 1; ri < rpo_len; ri++) {
+                uint32_t x = rpo[ri];
+                uint32_t p = idom[x];
+                near_sel[x] = selected[p] ? p : near_sel[p];
+            }
+            memset(carved, 0, ((size_t)n + 1) * sizeof(uint32_t));
+            for (size_t pi = 0; pi < np; pi++) {
+                uint32_t s = raw_picks[pi];
+                uint32_t a = idom[s];
+                for (;;) {
+                    carved[a] += dom_size[s];
+                    if (a == near_sel[s]) break;
+                    a = idom[a];
+                }
+            }
+
+            uint32_t best_u = UINT32_MAX;
+            uint64_t best_score = 0;
+            uint32_t best_gain = 0, best_fan = UINT32_MAX, best_dom = 0;
+            const char *best_nm = NULL;
+
+            for (size_t ei = 0; ei < n_elig; ei++) {
+                uint32_t u = elig[ei];
+                if (selected[u]) continue;
+                uint32_t p = near_sel[u];
+                uint32_t sub_p = (p == vroot) ? slice_cnt : dom_size[p];
+                if (carved[p] >= sub_p || carved[u] >= dom_size[u]) continue;
+                uint32_t res_p = sub_p - carved[p];
+                uint32_t eff_u = dom_size[u] - carved[u];
+                if (eff_u < eff_min_dom || res_p < eff_u + min_layer) continue;
+                uint32_t rem_p = res_p - eff_u;
+                uint32_t gain = eff_u;
+                (void)rem_p;
+                uint64_t score = ((uint64_t)gain * 2ULL) / (uint64_t)(1U + rev_cnt[u]);
+                if (score == 0) continue;
+                const char *nm = resolve_name(db, db->decls[u].primary_nid);
+                bool better = false;
+                if (best_u == UINT32_MAX) better = true;
+                else if (score != best_score) better = (score > best_score);
+                else if (gain != best_gain) better = (gain > best_gain);
+                else if (rev_cnt[u] != best_fan) better = (rev_cnt[u] < best_fan);
+                else if (dom_size[u] != best_dom) better = (dom_size[u] > best_dom);
+                else better = (strcmp(nm, best_nm) < 0);
+                if (better) {
+                    best_u = u; best_score = score; best_gain = gain;
+                    best_fan = rev_cnt[u]; best_dom = dom_size[u]; best_nm = nm;
+                }
+            }
+            if (best_u == UINT32_MAX) break;
+            selected[best_u] = 1;
+            raw_picks[np++] = best_u;
+        }
+
+        /* Compute direct milestone dependencies among raw_picks via stop-at-pick BFS */
+        uint32_t *pick_slot = (uint32_t *)xcalloc(n, sizeof(uint32_t));
+        for (size_t i = 0; i < np; i++) pick_slot[raw_picks[i]] = (uint32_t)(i + 1);
+
+        uint8_t *dep_mat = (uint8_t *)xcalloc((np + 1) * (np + 1), 1);
+        uint32_t *dep_deg = (uint32_t *)xcalloc(np + 1, sizeof(uint32_t));
+        uint8_t *vis_p = (uint8_t *)xcalloc(n, 1);
+
+        for (size_t i = 0; i <= np; i++) {
+            memset(vis_p, 0, n);
+            size_t qh = 0, qt = 0;
+            if (i < np) {
+                uint32_t start = raw_picks[i];
+                const uint32_t *eo = is_stop[start] ? toffs : offs;
+                const uint32_t *ee = is_stop[start] ? tedges : edges;
+                for (uint32_t e = eo[start]; e < eo[start + 1]; e++) {
+                    uint32_t v = ee[e];
+                    if (in_slice[v] && !vis_p[v]) { vis_p[v] = 1; q[qt++] = v; }
+                }
+            } else {
+                for (size_t ti = 0; ti < n_targets; ti++) {
+                    uint32_t start = targets[ti];
+                    vis_p[start] = 1;
+                    const uint32_t *eo = is_stop[start] ? toffs : offs;
+                    const uint32_t *ee = is_stop[start] ? tedges : edges;
+                    for (uint32_t e = eo[start]; e < eo[start + 1]; e++) {
+                        uint32_t v = ee[e];
+                        if (in_slice[v] && !vis_p[v]) { vis_p[v] = 1; q[qt++] = v; }
+                    }
+                }
+            }
+            while (qh < qt) {
+                uint32_t cur = q[qh++];
+                uint32_t ps = pick_slot[cur];
+                if (ps > 0 && (i == np || (ps - 1) != i)) {
+                    size_t j = (size_t)(ps - 1);
+                    if (!dep_mat[i * (np + 1) + j]) {
+                        dep_mat[i * (np + 1) + j] = 1;
+                        dep_deg[i]++;
+                    }
+                    continue;
+                }
+                const uint32_t *ceo = is_stop[cur] ? toffs : offs;
+                const uint32_t *cee = is_stop[cur] ? tedges : edges;
+                for (uint32_t e = ceo[cur]; e < ceo[cur + 1]; e++) {
+                    uint32_t nxt = cee[e];
+                    if (in_slice[nxt] && !vis_p[nxt]) { vis_p[nxt] = 1; q[qt++] = nxt; }
+                }
+            }
+        }
+
+        /* Topological order of raw_picks[0..np-1] (leaf milestones first) */
+        size_t *topo = (size_t *)xmalloc((np + 1) * sizeof(size_t));
+        size_t *rem_deg = (size_t *)xmalloc((np + 1) * sizeof(size_t));
+        uint8_t *done_p = (uint8_t *)xcalloc(np + 1, 1);
+        for (size_t i = 0; i < np; i++) rem_deg[i] = dep_deg[i];
+        size_t n_topo = 0;
+        while (n_topo < np) {
+            size_t best_i = SIZE_MAX;
+            for (size_t i = 0; i < np; i++) {
+                if (done_p[i] || rem_deg[i] != 0) continue;
+                if (best_i == SIZE_MAX) { best_i = i; continue; }
+                uint32_t ui = raw_picks[i], ub = raw_picks[best_i];
+                if (dep_deg[i] != dep_deg[best_i]) {
+                    if (dep_deg[i] < dep_deg[best_i]) best_i = i;
+                } else if (dom_size[ui] != dom_size[ub]) {
+                    if (dom_size[ui] > dom_size[ub]) best_i = i;
+                } else if (strcmp(resolve_name(db, db->decls[ui].primary_nid),
+                                  resolve_name(db, db->decls[ub].primary_nid)) < 0) {
+                    best_i = i;
+                }
+            }
+            if (best_i == SIZE_MAX) {
+                for (size_t i = 0; i < np; i++) if (!done_p[i]) { best_i = i; break; }
+            }
+            done_p[best_i] = 1;
+            topo[n_topo++] = best_i;
+            for (size_t k = 0; k < np; k++) {
+                if (!done_p[k] && dep_mat[k * (np + 1) + best_i] && rem_deg[k] > 0) rem_deg[k]--;
+            }
+        }
+
+        char (*m_ids)[64] = (char (*)[64])xcalloc(np + 1, 64);
+        for (size_t ti = 0; ti < np; ti++) {
+            size_t orig_i = topo[ti];
+            format_milestone_id((int)(ti + 1), resolve_name(db, db->decls[raw_picks[orig_i]].primary_nid),
+                                m_ids[orig_i], 64);
+        }
+        strcpy(m_ids[np], "M-FINAL");
+
+        uint8_t *m_stop = (uint8_t *)xmalloc(n);
+        uint8_t *m_vis = (uint8_t *)xmalloc(n);
+
+        FILE *of = fopen(emit_outline_path, "w");
+        if (!of) { perror(emit_outline_path); exit(1); }
+        fprintf(of, ";; Auto-proposed certified milestone outline for %s (%u reachable decls -> %zu milestones)\n",
+                target_csv, slice_cnt, np + 1);
+        fprintf(of, ";; Generated by `lean4lisp propose-outline` via balanced Cooper-Harvey-Kennedy dominator partitioning.\n\n");
+
+        printf("PROPOSE-OUTLINE: target=%s, monolithic_slice=%u decls -> %zu milestones (%.2fs)\n",
+               target_csv, slice_cnt, np + 1, now_sec() - t0);
+        printf("  %-32s  %10s  %10s  %6s  %s\n", "MILESTONE", "MOD_SLICE", "DOM_CONES", "FAN_IN", "EXPORTS");
+
+        uint32_t max_mod_slice = 0;
+        for (size_t step = 0; step <= np; step++) {
+            size_t orig_i = (step < np) ? topo[step] : np;
+            memcpy(m_stop, is_stop, n);
+            for (size_t j = 0; j < np; j++) {
+                if (dep_mat[orig_i * (np + 1) + j]) m_stop[raw_picks[j]] = 1;
+            }
+            memset(m_vis, 0, n);
+            uint32_t mod_cnt = 0;
+            if (step < np) {
+                uint32_t root_u = raw_picks[orig_i];
+                mod_cnt = compute_graph_slice(n, &root_u, 1, m_stop, offs, edges, toffs, tedges, m_vis, q, NULL);
+            } else {
+                mod_cnt = compute_graph_slice(n, targets, n_targets, m_stop, offs, edges, toffs, tedges, m_vis, q, NULL);
+            }
+            if (mod_cnt > max_mod_slice) max_mod_slice = mod_cnt;
+
+            if (step < np) {
+                uint32_t u = raw_picks[orig_i];
+                const char *unm = resolve_name(db, db->decls[u].primary_nid);
+                printf("  %-32s  %10u  %10u  %6u  %s\n",
+                       m_ids[orig_i], mod_cnt, dom_size[u], rev_cnt[u], unm);
+                fprintf(of, "(defmilestone %s\n", m_ids[orig_i]);
+                fprintf(of, "  :doc \"Narrow-waist bottleneck (%u modular slice decls, %u dominated cone, fan-in %u): %s\"\n",
+                        mod_cnt, dom_size[u], rev_cnt[u], unm);
+                fprintf(of, "  :exports (%s)\n", unm);
+            } else {
+                printf("  %-32s  %10u  %10u  %6s  %s\n",
+                       m_ids[np], mod_cnt, slice_cnt, "-", target_csv);
+                fprintf(of, "(defmilestone %s\n", m_ids[np]);
+                fprintf(of, "  :doc \"Final target theorem(s) (%u modular slice decls vs %u monolithic): %s\"\n",
+                        mod_cnt, slice_cnt, target_csv);
+                fprintf(of, "  :exports (");
+                for (size_t ti = 0; ti < n_targets; ti++) {
+                    fprintf(of, "%s%s", ti ? " " : "", resolve_name(db, db->decls[targets[ti]].primary_nid));
+                }
+                fprintf(of, ")\n");
+            }
+            fprintf(of, "  :depends (");
+            bool first = true;
+            for (size_t ti = 0; ti < np; ti++) {
+                size_t j = topo[ti];
+                if (dep_mat[orig_i * (np + 1) + j]) {
+                    fprintf(of, "%s%s", first ? "" : " ", m_ids[j]);
+                    first = false;
+                }
+            }
+            fprintf(of, "))\n\n");
+        }
+        fclose(of);
+        printf("OUTLINE WRITTEN: %s (max milestone slice %u decls vs %u monolithic)\n",
+               emit_outline_path, max_mod_slice, slice_cnt);
+
+        free(m_vis); free(m_stop); free(m_ids);
+        free(done_p); free(rem_deg); free(topo);
+        free(vis_p); free(dep_deg); free(dep_mat); free(pick_slot);
+        free(raw_picks); free(carved); free(near_sel); free(selected); free(elig);
     }
 
     free(dom_size); free(idom); free(dfs_ei); free(dfs_u); free(dfs_vis);
@@ -1464,7 +1763,7 @@ int main(int argc, char **argv) {
         load_export(&db, argv[2], true);
         return cmd_slice(&db, argv[3], argv[4], stop, opaque);
     } else if ((strcmp(argv[1], "opaque-candidates") == 0 || strcmp(argv[1], "bottlenecks") == 0) && argc >= 4) {
-        bool op_mode = (strcmp(argv[1], "opaque-candidates") == 0);
+        int mode = (strcmp(argv[1], "opaque-candidates") == 0) ? 1 : 0;
         const char *stop = NULL, *prefix = NULL, *emit_out = NULL;
         int top_n = 30;
         for (int i = 4; i < argc; i++) {
@@ -1474,7 +1773,21 @@ int main(int argc, char **argv) {
             else if (strcmp(argv[i], "--emit-outline") == 0 && i + 1 < argc) emit_out = argv[++i];
         }
         load_export(&db, argv[2], false);
-        return cmd_graph_analyze(&db, argv[3], stop, prefix, top_n, op_mode, emit_out);
+        return cmd_graph_analyze(&db, argv[3], stop, prefix, top_n, mode, emit_out, NULL);
+    } else if (strcmp(argv[1], "propose-outline") == 0 && argc >= 5) {
+        const char *stop = NULL, *prefix = NULL, *emit_out = argv[4];
+        ProposeOpts popts = { 8, 8, 0, false, false };
+        for (int i = 5; i < argc; i++) {
+            if (strcmp(argv[i], "--stop-axioms") == 0 && i + 1 < argc) stop = argv[++i];
+            else if (strcmp(argv[i], "--prefix") == 0 && i + 1 < argc) prefix = argv[++i];
+            else if (strcmp(argv[i], "--milestones") == 0 && i + 1 < argc) popts.max_milestones = atoi(argv[++i]);
+            else if (strcmp(argv[i], "--max-fan-in") == 0 && i + 1 < argc) popts.max_fan_in = (uint32_t)atoi(argv[++i]);
+            else if (strcmp(argv[i], "--min-dom") == 0 && i + 1 < argc) popts.min_dom = (uint32_t)atoi(argv[++i]);
+            else if (strcmp(argv[i], "--include-defs") == 0) popts.include_defs = true;
+            else if (strcmp(argv[i], "--allow-internal") == 0) popts.allow_internal = true;
+        }
+        load_export(&db, argv[2], false);
+        return cmd_graph_analyze(&db, argv[3], stop, prefix, 0, 2, emit_out, &popts);
     }
     fprintf(stderr, "unknown command: %s\n", argv[1]);
     return 1;

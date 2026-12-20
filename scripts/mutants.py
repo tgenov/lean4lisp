@@ -315,6 +315,12 @@ MUTANTS = [
      "(with-rule (conv-proj) (defeq-p (proj-struct a) (proj-struct b)))", "nil"),
     ("proj-congruence-ignores-index", "src/kernel/defeq.lisp",
      "(= (proj-index a) (proj-index b))", "t"),
+    ("proj-congr-disabled", "src/kernel/defeq.lisp",
+     "((proj-congr-p (beta-zeta a) (beta-zeta b)) t)", "(nil t)"),
+    ("proj-congr-ignores-index", "src/kernel/defeq.lisp",
+     "(= (proj-index ha) (proj-index hb))", "t"),
+    ("proj-congr-skips-args", "src/kernel/defeq.lisp",
+     "(with-rule (conv-app) (every #'defeq-p xs ys))", "t"),
     ("eta-struct-disabled-left", "src/kernel/defeq.lisp",
      "((eta-struct-p a b) t)", "(nil t)"),
     ("eta-struct-disabled-right", "src/kernel/defeq.lisp",
@@ -408,7 +414,8 @@ MUTANTS = [
     ("kc-defeq-binder-skips-domain", "kernel/defeq.kc",
      "(and (defeq s da db)", "(and (True)"),
     ("kc-defeq-app-skips-args", "kernel/defeq.kc",
-     "(args-defeq? s xs ys)))))", "(True)))))"),
+     "(and (defeq s (app-head a) (app-head b))\n              (args-defeq? s xs ys)))))",
+     "(and (defeq s (app-head a) (app-head b))\n              (True)))))"),
     ("kc-proof-irrel-no-prop-check", "kernel/defeq.kc",
      "(and (proposition? s ta)", "(and (True)"),
     ("kc-proof-irrel-syntactic-zero", "kernel/defeq.kc",
@@ -584,6 +591,12 @@ MUTANTS = [
      "(and (= ia ib) (defeq s xa xb))", "(False)"),
     ("kc-proj-congruence-ignores-index", "kernel/defeq.kc",
      "(and (= ia ib) (defeq s xa xb))", "(defeq s xa xb)"),
+    ("kc-proj-congr-disabled", "kernel/defeq.kc",
+     "(or (proj-congr? s (beta-zeta s a) (beta-zeta s b))", "(or (False)"),
+    ("kc-proj-congr-ignores-index", "kernel/defeq.kc",
+     "(and (= ia ib)\n                  (let*", "(and (True)\n                  (let*"),
+    ("kc-proj-congr-skips-args", "kernel/defeq.kc",
+     "(args-defeq? s xs ys)))))))", "(True)))))))"),
     ("kc-eta-struct-disabled-left", "kernel/defeq.kc",
      "(else (or (eta-struct? s a b)", "(else (or (False)"),
     ("kc-eta-struct-disabled-right", "kernel/defeq.kc",
@@ -1288,7 +1301,7 @@ def run_mutant(root, rel, old, new):
     """Return 'stale', 'survived' or 'killed'."""
     with tempfile.TemporaryDirectory() as tmp:
         dst = os.path.join(tmp, "repo")
-        shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build", "corpus", "research"))
+        shutil.copytree(root, dst, ignore=shutil.ignore_patterns(".git", "build", "corpus", "research", "bazel-*", "target", "TODO", "dist"))
         path = os.path.join(dst, rel)
         text = open(path, encoding="utf-8").read()
         if text.count(old) != 1:

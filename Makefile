@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-rt kc-rt-rustc kc-c-san kc-diff kc-diff-rs kc-diff-rt limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench ndjson-fast
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-rt kc-rt-rustc kc-vm kc-c-san kc-diff kc-diff-rs kc-diff-rt kc-diff-vm limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench ndjson-fast gpu census no-trusted-prelude-test dist-certifier
 
 all: test
 
@@ -141,8 +141,10 @@ build/DeclTTBridge.olean: meta/proofs/DeclTTBridge.lean build/O_END_TO_END.olean
 	$(LEAN_CMD) -o $@ $<
 build/O_INT_1_Bridge.olean: meta/proofs/O_INT_1_Bridge.lean build/O_INT_1.olean build/DeclTTBridge.olean
 	$(LEAN_CMD) -o $@ $<
+build/O_INT_1_Rust.olean: meta/proofs/O_INT_1_Rust.lean build/O_INT_1.olean build/O_INT_1_Bridge.olean
+	$(LEAN_CMD) -o $@ $<
 
-meta-proofs-lean: build/DeclTTBridge.olean build/O_INT_1.olean build/O_INT_1_Bridge.olean
+meta-proofs-lean: build/DeclTTBridge.olean build/O_INT_1.olean build/O_INT_1_Bridge.olean build/O_INT_1_Rust.olean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -252,13 +254,18 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	  Lean4Lisp.Proofs.O_END_TO_END.litProg_KCModel \
 	  Lean4Lisp.Proofs.O_END_TO_END.declProg_KCModel \
 	  Lean4Lisp.Proofs.O_END_TO_END.coreProg_KCModel \
-	  Lean4Lisp.Proofs.O_END_TO_END.nestProg_KCModel \
+	  Lean4Lisp.Proofs.O_END_TO_END.nestProg_KCModel_wf \
 	  Lean4Lisp.Proofs.O_END_TO_END.indProg_KCModel \
 	  Lean4Lisp.Proofs.O_END_TO_END.O_END_TO_END_kernel_sound > build/O_END_TO_END.ndjson
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport DeclTTBridge -- \
 	  Lean4Lisp.Proofs.DeclTTBridge.declTypeTheory \
 	  Lean4Lisp.Proofs.DeclTTBridge.coreProg_concrete \
 	  Lean4Lisp.Proofs.DeclTTBridge.O_END_TO_END_concrete_kernel_sound > build/DeclTTBridge.ndjson
+	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_INT_1_Rust -- \
+	  Lean4Lisp.Proofs.O_INT_1_Rust.mkCon_sound \
+	  Lean4Lisp.Proofs.O_INT_1_Rust.runArenaCEK_refines_cek \
+	  Lean4Lisp.Proofs.O_INT_1_Rust.O_INT_1_rust_arena_defeq_sound \
+	  Lean4Lisp.Proofs.O_INT_1_Rust.O_INT_1_rust_arena_infer_sound > build/O_INT_1_Rust.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_LVL_2.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_LVL_1.ndjson
@@ -285,6 +292,8 @@ meta-self-verify: meta-proofs-lean exe kc-c
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_END_TO_END.ndjson
 	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/DeclTTBridge.ndjson
 	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/DeclTTBridge.ndjson
+	./build/lean4lisp check --engine kc --certify-c --no-extensions --quiet build/O_INT_1_Rust.ndjson
+	./build/lean4lisp check --engine cl --allow-standard-axioms --no-extensions --quiet build/O_INT_1_Rust.ndjson
 
 meta-trace:
 	$(SBCL) --script scripts/meta-trace.lisp
@@ -344,6 +353,14 @@ kc-diff-rt:
 	fi
 	KC_C_INTERP=$(CURDIR)/build/kc-interp-rt python3 -I kc/test/diff.py --c-vs-py --fail-fast
 
+# Flat 18-opcode KC-Bytecode compiler & stack VM spike (OP-5, A-HOST minimization).
+kc-vm:
+	mkdir -p build
+	$(CC) -std=c11 -O3 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L kc/vm/kc_vm.c -o build/kc-vm
+
+kc-diff-vm: kc-vm
+	KC_C_INTERP=$(CURDIR)/build/kc-vm python3 -I kc/test/diff.py --c-vs-py --fail-fast
+
 # Standing ASan+UBSan + 64 KiB GC + narrowed-counter + C TCB audit gate (IP-3, R-KC-10).
 kc-c-san:
 	mkdir -p build
@@ -352,6 +369,7 @@ kc-c-san:
 	ASAN_OPTIONS=detect_leaks=0 KC_C_INTERP=$(CURDIR)/build/kc-interp-san python3 kc/test/diff.py --c-vs-py --random 0 --fail-fast
 	ASAN_OPTIONS=detect_leaks=0 ./build/kc-interp-san --check-export test/data/export/poly-id.ndjson kernel/*.kc
 	ASAN_OPTIONS=detect_leaks=0 ./build/kc-interp-san --check-export test/data/export/poly-id.ndjson --verify-shelf kernel/*.kc
+	ASAN_OPTIONS=detect_leaks=0 ./build/kc-interp-san --check-export test/data/export/poly-id.ndjson --jobs 2 --shelve-theorems --verify-shelf kernel/*.kc
 	python3 scripts/test-kc-c-small-limits.py
 
 # Native KC-to-C compiled kernel (compiled from kernel/*.kc via scripts/kc-compile-c.lisp).
@@ -391,7 +409,25 @@ kc-kernel-bench:
 kc-reader-diff:
 	$(SBCL) --script kc/test/reader-diff.lisp $(ARENA_DIR)
 
-# Fast untrusted C11 NDJSON 3.1.0 analyzer & modular slicer for multi-GB exports.
+# Untrusted C11 & GPU (PTX over libcuda.so.1) fast comprehension proposers (OP-6).
 ndjson-fast:
 	mkdir -p build
 	$(CC) -std=c11 -O3 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L scripts/ndjson-fast.c -o build/ndjson-fast
+
+gpu:
+	mkdir -p build
+	$(CC) -std=c11 -O3 -pthread -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L gpu/l4l_gpu.c -ldl -o build/l4l-gpu
+
+# Certified foundational census across compiled meta/variant.lisp overlays (OP-7).
+census: kc-c
+	$(SBCL) --script scripts/build-variants.lisp
+	python3 -I scripts/census.py
+
+# Standalone no-trusted-prelude adversarial corpus check (OP-9).
+no-trusted-prelude-test: exe kc-c
+	python3 -I scripts/test-no-trusted-prelude.py
+
+# Zero-SBCL / zero-Lean portable certifier, grader & referee tarball (< 5 MiB, M3).
+dist-certifier: kc-c kc-native ndjson-fast
+	$(SBCL) --script scripts/build-variants.lisp
+	python3 -I scripts/package-certifier.py --self-test

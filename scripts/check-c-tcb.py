@@ -54,6 +54,8 @@ def main() -> int:
         ("constructor arity limit exceeded", "mk_con MAX_CON_ARITY guard"),
         ("memo table capacity overflow", "memo_grow old_cap guard"),
         ("lasting->draft pointer violation", "gc_collect_promote pointer-direction check"),
+        ("read_lasting->draft pointer violation", "gc_promote_read_state pointer-direction check"),
+        ("hc_lasting pad != 1", "g_hc_lasting pad invariant check"),
     ]
     for needle, desc in required_guards:
         if needle not in raw:

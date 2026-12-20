@@ -206,3 +206,71 @@
     (with-checking-context (env '())
       (let ((p (fresh-local (nm "p") (ex "PD"))))
         (check (not (lean4lisp.kernel::eta-struct-p p (mk-app (ex "PD.mk") (ex "two")))))))))
+
+(deftest proj-spine-congruence ()
+  ;; OP-8: lazy structure comparison under bare and applied projections
+  ;; (proj-congr-p / proj-congr?), plus structural C-PROJ fallback on axioms.
+  (let* ((base-decls
+           (append (decls *ind-nat*)
+                   (decls *ind-eq*)
+                   (decls
+                    "(inductive () 0 ((Pt Type ((Pt.mk (-> Nat Nat Pt))))))
+                     (inductive () 0 ((FnPair Type ((FnPair.mk (-> (-> Nat Nat) (-> Nat Nat) FnPair))))))
+                     (axiom axPt () (-> Pt Pt))
+                     (def add1 () (-> Nat Nat) (fun ((x Nat)) (Nat.succ x)))
+                     (def idNat () (-> Nat Nat) (fun ((x Nat)) x))
+                     (def tower () (-> Nat Nat)
+                       (fun ((n Nat))
+                         ((const Nat.rec 1) (fun ((k Nat)) Nat) Nat.zero
+                                            (fun ((k Nat) (ih Nat)) (Nat.succ (Nat.succ ih))) n)))
+                     (def s6 () Nat (tower (tower (tower (tower (Nat.succ (Nat.succ Nat.zero)))))))
+                     (def gBase () (-> Nat FnPair)
+                       (fun ((n Nat))
+                         ((const Nat.rec 1) (fun ((k Nat)) FnPair) (FnPair.mk idNat add1)
+                                            (fun ((k Nat) (ih FnPair)) (FnPair.mk add1 idNat)) n)))
+                     (def gAlias () (-> Nat FnPair) (fun ((n Nat)) (gBase n)))"))))
+    (dolist (eng '(:cl :kc))
+      ;; 1. Fast applied projection congruence without evaluating s6 (kills proj-congr-disabled).
+      (let* ((vs (check-all (append base-decls
+                                    (decls "(theorem ok_app ()
+                                              (pi ((x Nat))
+                                                ((const Eq 1) Nat
+                                                  ((proj FnPair 0 (gBase s6)) x)
+                                                  ((proj FnPair 0 (gAlias s6)) x)))
+                                              (fun ((x Nat)) ((const Eq.refl 1) Nat ((proj FnPair 0 (gBase s6)) x))))"))
+                            :engine eng :fuel (if (eq eng :kc) 100000 120)))
+             (v (car (last vs))))
+        (check (eq (verdict-status v) :accepted) "~A ok_app: ~A" eng (verdict-message v)))
+      ;; 2. Mismatched projection index rejected (kills proj-congr-ignores-index).
+      (let* ((vs (check-all (append base-decls
+                                    (decls "(theorem bad_idx ()
+                                              (pi ((x Nat))
+                                                ((const Eq 1) Nat
+                                                  ((proj FnPair 0 (gBase Nat.zero)) x)
+                                                  ((proj FnPair 1 (gAlias Nat.zero)) x)))
+                                              (fun ((x Nat)) ((const Eq.refl 1) Nat ((proj FnPair 0 (gBase Nat.zero)) x))))"))
+                            :engine eng))
+             (v (car (last vs))))
+        (check (eq (verdict-status v) :rejected) "~A bad_idx accepted" eng))
+      ;; 3. Mismatched spine argument rejected (kills proj-congr-skips-args).
+      (let* ((vs (check-all (append base-decls
+                                    (decls "(theorem bad_arg ()
+                                              (pi ((x Nat) (y Nat))
+                                                ((const Eq 1) Nat
+                                                  ((proj FnPair 0 (gBase s6)) x)
+                                                  ((proj FnPair 0 (gAlias s6)) y)))
+                                              (fun ((x Nat) (y Nat)) ((const Eq.refl 1) Nat ((proj FnPair 0 (gBase s6)) x))))"))
+                            :engine eng))
+             (v (car (last vs))))
+        (check (eq (verdict-status v) :rejected) "~A bad_arg accepted" eng))
+      ;; 4. Structural C-PROJ fallback when head is an axiom (delta-info = None, requires C-ETA-STRUCT inside defeq).
+      (let* ((vs (check-all (append base-decls
+                                    (decls "(theorem ok_struct_cproj ()
+                                              (pi ((p Pt))
+                                                ((const Eq 1) Nat
+                                                  (proj Pt 0 (axPt p))
+                                                  (proj Pt 0 (axPt (Pt.mk (proj Pt 0 p) (proj Pt 1 p))))))
+                                              (fun ((p Pt)) ((const Eq.refl 1) Nat (proj Pt 0 (axPt p)))))"))
+                            :engine eng))
+             (v (car (last vs))))
+        (check (eq (verdict-status v) :accepted) "~A ok_struct_cproj: ~A" eng (verdict-message v))))))

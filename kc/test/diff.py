@@ -253,7 +253,8 @@ def _limit_child_mem():
 
 def _run_bounded(cmd, limit_mem=False, timeout=300):
     kw = dict(capture_output=True, text=True, encoding="utf-8", timeout=timeout)
-    if limit_mem and resource is not None and os.name == "posix":
+    is_asan = "ASAN_OPTIONS" in os.environ or (cmd and cmd[0].endswith("-san"))
+    if limit_mem and not is_asan and resource is not None and os.name == "posix":
         kw["preexec_fn"] = _limit_child_mem
     try:
         r = subprocess.run(cmd, **kw)

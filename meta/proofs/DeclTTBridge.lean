@@ -6355,6 +6355,9 @@ theorem coreProg_concrete : O_CORE.CoreProg prog declTypeTheory SafeVal where
   l_defeq               := rfl
   l_defeq_in            := rfl
   l_defeq_reduce        := rfl
+  l_beta_zeta           := rfl
+  l_proj_congr_p        := rfl
+  l_proj_struct_eq_p    := rfl
   l_binder_defeq        := rfl
   l_levels_equiv_p      := rfl
   l_args_defeq_p        := rfl
