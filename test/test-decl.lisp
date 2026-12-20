@@ -193,7 +193,20 @@
           (check (expr-equal unfolded (mk-const (nm "p0") nil))
                  "Q-3 whnf of shelved theorem t1 did not equal p0: ~S" unfolded)
           (check (>= *shelf-unshelved-count* 1)
-                 "expected Q-3 to unshelve t1 at least once, got ~D" *shelf-unshelved-count*))))))
+                 "expected Q-3 to unshelve t1 at least once, got ~D" *shelf-unshelved-count*))))
+    ;; Also verify round-trip packing of all 5 level kinds (zero, succ, max, imax, param)
+    ;; and let/lam/pi/sort/const/app/nat-lit/str-lit/proj expr kinds:
+    (let* ((u (mk-param (nm "u")))
+           (v (mk-param (nm "v")))
+           (lv (mk-imax (mk-max (mk-succ u) (level-zero)) v))
+           (e (mk-lam (nm "x") (mk-sort lv)
+                      (mk-let (nm "y") (mk-sort (level-zero)) (mk-nat-lit 42)
+                              (mk-app (mk-const (nm "f") (list lv u))
+                                      (mk-proj (nm "S") 0 (mk-str-lit "hi"))))
+                      :implicit)))
+      (multiple-value-bind (bytes names lits) (pack-expr-dag e)
+        (let ((rt (unpack-expr-dag bytes names lits)))
+          (check (expr-equal rt e) "shelf round-trip failed on complex level/expr DAG"))))))
 
 (deftest ip-7-shelf-verdict-equivalence ()
   ;; Verdicts, categories, axioms, and extensions must be identical with and
