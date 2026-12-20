@@ -9,17 +9,17 @@ url: https://github.com/tgenov/lean4lisp
 ref: dev
 threads: 1
 build: |
-  nix develop -c make exe
+  nix develop --no-write-lock-file -c make exe
 run: |
-  ./build/lean4lisp check --format ndjson "$IN"
+  ./build/lean4lisp check --format ndjson --quiet "$IN"
 description: |
   [**lean4lisp-cl**](https://github.com/tgenov/lean4lisp) is Lean4Lisp's
   Common Lisp (SBCL) Lean 4 kernel checker, built around a minimal, auditable
   soundness TCB (~4,451 LOC in `src/kernel/`, zero external Common Lisp
-  libraries) cross-checked against the Lean-proved KC kernel (`kernel/*.kc`)
-  across multiple independent execution paths (CL compiled, CL reference
-  interpreter, Python reference interpreter, standalone C11 reference
-  interpreter, and zero-`unsafe` Rust interpreter).
+  libraries) cross-checked against the Lean-proved KC kernel (`lean4lisp-kc`,
+  `kernel/*.kc`) across multiple independent execution paths (CL compiled, CL
+  reference interpreter, Python reference interpreter, standalone C11
+  reference interpreter, and zero-`unsafe` Rust interpreter).
 
   Supports both export format `3.1.0` and `3.2.0` (Lean 4.38 Kernel
   Renovation: per-inductive feature flags, `Quot` in `Sort (max 1 u)`,
