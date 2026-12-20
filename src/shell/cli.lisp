@@ -434,7 +434,7 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
             (rule-info-name r) (rule-info-kind r) (rule-info-spec r) (rule-info-judgment r))))
 
 (defun usage (stream)
-  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
+  (format stream "usage: lean4lisp check [--format sexp|ndjson] [--engine cl|kc|kc-ref] [--reader cl|kc] [--certify] [--certify-c] [--certify-c-native] [--allow-axioms A,B | --allow-standard-axioms | --no-axioms] [--allow-extensions X,Y | --no-extensions] [--nat-extension validated|assume|off] [--fuel N] [--max-depth N] [--jobs N] [--shelve-theorems] [--plain] [--quiet] FILE~%       lean4lisp show [check-options] [--hashes] [--strict-names] FILE NAME~%       lean4lisp slice|opaque-probe|check-outline|axiom-strata|bottlenecks [args...]~%       lean4lisp rules~%"))
 
 (defun %find-comprehension-script ()
   (find-if #'probe-file
@@ -514,6 +514,12 @@ FORMAT is \"sexp\" or \"ndjson\".  If it is NIL, a path that ends in
                               ((equal a "--no-infer-cache") (setf *use-infer-cache* nil))
                               ((equal a "--no-hints") (setf *use-hints* nil))
                               ((equal a "--no-whnf-cache") (setf *use-whnf-cache* nil))
+                              ((equal a "--no-defeq-cache") (setf *use-defeq-cache* nil))
+                              ((equal a "--plain")
+                               (setf *use-infer-cache* nil
+                                     *use-whnf-cache* nil
+                                     *use-defeq-cache* nil
+                                     *use-hints* nil))
                               ((equal a "--certify") (setf certify t))
                               ((equal a "--certify-c") (setf certify-c t))
                               ((equal a "--certify-c-native") (setf certify-c-native t))

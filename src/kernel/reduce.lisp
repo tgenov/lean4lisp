@@ -54,6 +54,10 @@ WHNF-CORE and its WHNF.  Used only while *LEVEL-PARAMS* is LEVEL-PARAMS.")
   "When NIL, WITH-CHECKING-CONTEXT binds no reduction cache (lean4lisp check
 --no-whnf-cache, for the transparency comparison).")
 
+(defvar *use-defeq-cache* t
+  "When NIL, WITH-CHECKING-CONTEXT binds no conversion cache (lean4lisp check
+--plain / --no-defeq-cache, IP-4).")
+
 (defvar *use-infer-cache* t
   "When NIL, WITH-CHECKING-CONTEXT binds no inference cache.  For the
 transparency comparison on real input (lean4lisp check --no-infer-cache).")
@@ -65,7 +69,7 @@ comparison (lean4lisp check --no-hints).")
 
 (defmacro with-checking-context ((env level-params &key (fuel '+default-fuel+)) &body body)
   `(let* ((*env* ,env) (*level-params* ,level-params) (*fuel* ,fuel)
-          (*defeq-cache* (make-term-table))
+          (*defeq-cache* (and *use-defeq-cache* (make-term-table)))
           (*infer-cache* (and *use-infer-cache*
                               (cons *level-params* (make-term-table))))
           (*whnf-cache* (and *use-whnf-cache*

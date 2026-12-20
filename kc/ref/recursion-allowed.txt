@@ -1,0 +1,17 @@
+# Documented recursive SCCs in kc/ref/interp.c (IP-5 / make recursion-audit).
+# Format: fn1,fn2,... : mathematical bound / justification
+# Every recursive cycle in interp.c MUST appear here; stale entries fail the audit.
+# Note: the KC CEK evaluator, copying GC, BigInt arithmetic, and shelf codec have 0 cycles.
+
+check_expr : static checker over KC source AST (kernel/*.kc max AST depth ~25)
+env_index_build : AVL tree height O(log |E|) (<= 30 for 1M declarations; --show only)
+eval_const_expr : CLI --args constant-expression parser (bounded by --args input)
+j_arr,j_obj,j_value : explicit depth guard (depth > 512 -> j_bad)
+kc_canon_expr : --show canonical expression printer (untrusted reporting path only)
+kc_canon_level : --show canonical level printer (untrusted reporting path only)
+kc_canon_name_buf : Lean Name component chain (depth = dot-separated components)
+kc_name_buf : Lean Name component chain (depth = dot-separated components)
+kc_name_collect_hygiene : Lean Name component chain (depth = dot-separated components)
+kc_name_key_buf : Lean Name component chain (depth = dot-separated components)
+kc_tree_find_by_str : AVL tree height O(log |E|) (<= 30 for 1M declarations; --show only)
+sc_visit,sc_walk_expr : --show type-closure walker (untrusted reporting path only)

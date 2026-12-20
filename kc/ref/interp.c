@@ -273,6 +273,7 @@ typedef struct {
 } ShelfBlob;
 static bool g_shelve_theorems = false;
 static bool g_verify_shelf = false;
+static bool g_plain_mode = false;
 static ShelfBlob *g_shelf = NULL;
 static size_t g_shelf_count = 0, g_shelf_cap = 0;
 static size_t g_shelf_bytes = 0;
@@ -1107,15 +1108,19 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
     }
 #endif
     uint64_t info = (h & ~INFO_CLOSURE_BIT) | cbit;
-    if (g_syms[sym].no_hc) {
+    if (g_plain_mode || g_syms[sym].no_hc) {
         ConObj *c = (ConObj *)valloc(sizeof(ConObj) + (size_t)n * sizeof(Val));
         c->hdr.kind = OBJ_CON;
         c->hdr.tag = sym;
         c->hdr.len = n;
         c->hdr.pad = (uint8_t)g_alloc_pad;
         c->hdr.info = info;
+#ifdef KC_NATIVE_GENERATED
+        fill_expr_meta(c, sym, n, fields);
+#else
         c->hdr.expr_flags = 0;
         c->hdr.meta = 0;
+#endif
         for (uint32_t i = 0; i < n; i++) c->fields[i] = fields[i];
         return VAL_OBJ(c);
     }
@@ -1814,6 +1819,7 @@ static inline bool memo_entry_eq(const MemoEntry *e, uint32_t n, const Val *vals
 }
 
 static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_out, Val *res_out) {
+    if (g_plain_mode) { *h_out = 0; return false; }
     uint64_t h = g_syms[gsym].hash ^ 0x243f6a8885a308d3ULL;
     for (uint32_t i = 0; i < n; i++) {
         Val v = vals[i];
@@ -1901,6 +1907,7 @@ static void memo_grow(void) {
 }
 
 static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_out, Val *res_out) {
+    if (g_plain_mode) { *h_out = 0; return false; }
     for (uint32_t i = 0; i < n; i++) {
         if (val_has_closure(vals[i])) { *h_out = 0; return false; }
     }
@@ -5815,6 +5822,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--progress") == 0) progress = true;
         else if (strcmp(argv[i], "--shelve-theorems") == 0) g_shelve_theorems = true;
         else if (strcmp(argv[i], "--verify-shelf") == 0) { g_shelve_theorems = true; g_verify_shelf = true; }
+        else if (strcmp(argv[i], "--plain") == 0) g_plain_mode = true;
         else if (strcmp(argv[i], "--no-axioms") == 0) { restrict_axioms = true; }
         else if (strcmp(argv[i], "--allow-standard-axioms") == 0) {
             restrict_axioms = true;
@@ -5840,6 +5848,8 @@ int main(int argc, char **argv) {
         }
         else files[nfiles++] = argv[i];
     }
+    if (getenv("KC_PLAIN") && strcmp(getenv("KC_PLAIN"), "0") != 0 && getenv("KC_PLAIN")[0] != '\0')
+        g_plain_mode = true;
     if (!call_fn && !check_export) {
         fprintf(stderr, "usage: kc-interp PROGRAM.kc... (--call FN ... | --check-export FILE.ndjson [--no-axioms | --allow-axioms A,B | --allow-standard-axioms] [--show NAME [--hashes] [--strict-names]] [--jobs N] | --certify-export FILE.ndjson [--jobs N])\n");
         return 1;

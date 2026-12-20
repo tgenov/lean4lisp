@@ -699,6 +699,23 @@ The table lists roles only. `make tcb-size` reports current code-line counts.
      - **In-run theorem-body shelving** (`--shelve-theorems`): strictly single-run and in-memory (never persisted across invocations). After a theorem is checked, its proof body is packed into a compact DAG-shared byte buffer (unboxed `(simple-array (unsigned-byte 8) (*))` in `src/shell/shelf.lisp`; `ShelfBlob` in `kc/ref/interp.c`). If `Q-3` ever requests the body via `constant-value`, it is transparently unpacked to the exact original term. Round-trip equality is verified under `--verify-shelf` / `*shelf-verify-roundtrip*` / `KC_SAN_CHECKS` (`admit::packs` discipline).
   2. **TCB boundary:** `kernel/*.kc` and all 22 mechanised Lean 4 proofs are **unchanged (0 LOC)**. Single-threaded unshelved mode (`-j 1`) remains the default, simplest auditable path.
 - **Consequences:** Adversarial `Q-3` tests (`ip-7-shelf-roundtrip-and-q3-unfold`, `ip-7-shelf-verdict-equivalence`) and `make kc-c-san` (`--verify-shelf` under ASan+UBSan) verify lossless round-trip packing and byte-for-byte verdict equivalence.
+
+### Optimization inventory (IP-4 / `--plain`)
+
+Every performance device in CL and KC is listed below alongside its risk/invariant ID and whether `--plain` (or `KC_PLAIN=1`) disables it:
+
+| Engine | Device | Invariant / Risk | Disabled by `--plain`? |
+|---|---|---|---|
+| CL | `*infer-cache*` (per-decl `expr-equal` term table, ADR-040) | `R-CACHE-2` | Yes (`*use-infer-cache* = nil`) |
+| CL | `*whnf-cache*` (`whnf` / `whnf-core` term tables, ADR-040) | `R-CACHE-3` | Yes (`*use-whnf-cache* = nil`) |
+| CL | `*defeq-cache*` (conversion result table, ADR-040) | `R-CACHE-1` | Yes (`*use-defeq-cache* = nil`) |
+| CL | Reducibility hints (`hint` lazy-delta order, ADR-019) | `DELTA-ORDER` | Yes (`*use-hints* = nil`) |
+| CL | In-run theorem-body shelving (`--shelve-theorems`, ADR-041) | `Q-3` | Off by default |
+| CL / KC | Wavefront parallel checking (`--jobs N`) | `ENV-2` | Off by default (`-j 1`) |
+| KC (`interp.c` / `kc-native`) | S-1 hash-consing table (`g_hc_tab`, ADR-016) | `R-KC-1` | Yes (`--plain` / `KC_PLAIN=1`) |
+| KC (`interp.c` / `kc-native`) | S-2 `define-memo` table (`g_memo`, ADR-016) | `R-KC-9` | Yes (`--plain` / `KC_PLAIN=1`) |
+| KC (`kernel/*.kc`) | Local-context truncation (`scope-truncate`, `fvar-bound`, ADR-036) | `R-KC-9`, `O-STR-1` | Verified in `O_CORE.lean` |
+| KC (`kc-native`) | Inline `expr_meta`, dense NDJSON reader, 2-way L3 memo, C fast-paths | Untrusted fast path; certified by `kc-interp` (`--certify-c`) | S-1/S-2 disabled by `--plain` |
 - **Tests and mutants:** `r-cache-4-term-tables-compare-levels`, `r-cache-4-term-tables-compare-fvar-ids`, `term-tables-find-rebuilt-copies` (copies with other binder names hit at one unit of fuel), `prop-term-table-cache-transparency` (originals, alpha-renamed parses and maximally shared copies: conversion, inference and reduction equal with the caches on and off; hits through non-EQ keys). Mutants `term-table-compares-hash-only`, `defeq-cache-alist-compares-hash-only`, `term-table-ignores-fvar-id`, `term-table-eq-keys`; `cache-key-ignores-second-term` and `infer-cache-not-reset-on-stage` re-targeted.
 
 ## 4. Mathematical semantics versus evaluation strategy

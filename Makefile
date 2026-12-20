@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-c-san kc-diff limit-ladder kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-c-san kc-diff limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -337,6 +337,13 @@ kc-diff: kc-c
 limit-ladder: exe
 	python3 scripts/limit-ladder.py --self-test
 	python3 scripts/limit-ladder.py
+
+# Static C recursion audit & nesting-depth floor (IP-5).
+recursion-audit:
+	python3 scripts/recursion-audit-c.py
+
+nesting-floor: exe
+	python3 scripts/nesting-floor.py
 
 kc-bench:
 	$(SBCL) --script kc/test/level-bench.lisp 200 1

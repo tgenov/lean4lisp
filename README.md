@@ -42,7 +42,7 @@ Unlike the official Lean 4 kernel and the Lean Kernel Arena (which assume inputs
 | Suite | Result | Details |
 |---|---|---|
 | **Full Mathlib v4.36.0** (721,845 decls, CL, fuel `10^8`) | **721,841 ACCEPTED, 0 REJECTED, 4 UNKNOWN** | 1h20m35s, peak RSS 27.45 GB; 1 remaining root (`AlgebraicGeometry.Proj.awayι_comp_map`) + 3 dependents; that root's 19,196-decl closure is **ACCEPTED** at `--fuel 200000000` (8m41s). |
-| **Init** (58,547 decls) | **ACCEPTED** (CL & certified KC) | CL: 57.2s, 1.78 GB RSS; `--certify` (Lisp ref): CERTIFIED; standalone C11 ref (`build/kc-interp`, streaming + mid-run GC): 58,547 ACCEPTED, **2.92 GB peak RSS** (down from 20.3 GB). |
+| **Init** (58,547 decls, 348 MB) | **ACCEPTED** (CL, `kc-native` & certified KC) | `kc-native --jobs 16`: **20.60s** (`read 2.45s`), **1.35 GB RSS** (58,547 ACCEPTED, 0 REJECTED, 0 UNKNOWN); CL: 57.2s, 1.78 GB RSS; `--certify` (Lisp ref): CERTIFIED; standalone C11 ref (`build/kc-interp`): 2.92 GB peak RSS. |
 | **Std** (96,627 decls) | **ACCEPTED** (CL & certified KC) | CL: 128s, 3.3 GB RSS; `--certify` (Lisp ref): CERTIFIED. |
 | **Lean 4 Kernel Arena** (238 tests, 60s timeout) | **0 WRONG ACCEPT, 0 wrong reject** | 133 correct accept, 94 correct reject, 8 declined (`perf`), 0 error, 3 timeout (`perf`); 100% on `bugs`, `corner-cases`, `init-prelude`, `other`, `tutorial`. |
 | **Unit, property & differential suite** (`make test`) | **124,940 checks, 0 failures** | ~49s; includes CL/KC differential checks across unit, M3, natop, and export corpora. |

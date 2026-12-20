@@ -25,6 +25,8 @@ jobs:
         run: make kc-c-san
       - name: Limit-ladder monotonicity harness (IP-2)
         run: make limit-ladder
+      - name: Static C recursion audit & nesting-depth floor (IP-5)
+        run: make recursion-audit nesting-floor
       - name: Executable exit codes
         run: |
           make exe
