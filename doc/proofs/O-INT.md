@@ -1,7 +1,7 @@
 # O-INT-1: soundness of the KC reference interpreter
 
-Status: proved (written proof, not mechanised), 2026-12-13. Obligation O-INT-1 of `CORRECTNESS.md`.
-Code: `kc/ref/interp.lisp` (parts (a)–(g), lines 1–437; part (i), lines 438–527, is the JSON input step covered by assumption `A-JSON`).
+Status: **mechanised in Lean 4** (`meta/proofs/O_INT_1.lean`, `meta/proofs/O_INT_1_Bridge.lean`, sorry-free, self-verified) + written prose proof below, 2026-12-20. Obligation O-INT-1 of `CORRECTNESS.md`.
+Code: `kc/ref/interp.lisp`, `kc/ref/interp.py`, `kc/ref/interp.c`, and zero-unsafe Rust `kc/ref-rs/src/main.rs` (5-way verified via `make kc-diff` / `make kc-diff-rs`, 646/646 cases).
 Specification: `doc/design/calculus.md §1–§4, §7, §8, §10` (C-1 … C-13).
 Assumptions used: `A-HOST` (`CORRECTNESS.md §5`: SBCL integer arithmetic, `floor`/`mod`, vectors, hash tables, `sxhash` determinism within a process) and `A-JSON` (part (i)).
 
@@ -120,4 +120,11 @@ Define the meaning of a continuation stack `K` inductively as a partial evaluati
 
 ## 6. Obligation status
 
-Every component of `kc/ref/interp.lisp` (parts (a)–(g)) has been proved faithful to `doc/design/calculus.md §1–§4, §7, §8, §10` under `A-HOST` (with part (i) covered by `A-JSON`), and `kc/ref/interp.c` implements the same CEK machine and S-1/S-2 invariants under the C11 `A-HOST` assumptions documented in §5. No discrepancy was found.
+Every component of `kc/ref/interp.lisp` (parts (a)–(g)) has been proved faithful to `doc/design/calculus.md §1–§4, §7, §8, §10` under `A-HOST` (with part (i) covered by `A-JSON`), and `kc/ref/interp.c` / `kc/ref-rs/src/main.rs` implement the same CEK machine and S-1/S-2 invariants.
+
+**Lean 4 mechanisation (`meta/proofs/O_INT_1.lean`, `meta/proofs/O_INT_1_Bridge.lean`):**
+- Lemma 3.1 (S-1): `valEq_sound`, `valListEq_sound`, `valEq_refl_of_no_closure`.
+- Lemma 3.2 (S-2): `MemoOk`, `memoLookup_sound`, `memoStore_ok`, `O_INT_1_cek_memo_sound` (with explicit `Frame.memoF` and C-13 `memoLimit` clearing).
+- Lemma 4.1 (Primitives): `evalPrim_add`..`evalPrim_equal_true`.
+- Theorem 4.2 (Unconditional fuel-bounded CEK soundness): `O_INT_1_cek_sound`.
+- End-to-end composition (`O_INT_1_Bridge.lean`): composes `O_INT_1` directly with `DeclTTBridge.O_END_TO_END_concrete_kernel_sound` (`O_INT_1_concrete_reader_cek_sound`, `O_INT_1_concrete_whnf_cek_sound`, `O_INT_1_concrete_defeq_cek_sound`, `O_INT_1_concrete_infer_cek_sound`, `O_INT_1_concrete_infer_cek_memo_sound`), using only standard Lean axioms `[propext, Classical.choice, Quot.sound]`, self-verified (2,798 declarations ACCEPTED by both `kc-native` and CL). No discrepancy was found.

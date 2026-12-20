@@ -139,8 +139,10 @@ build/O_INT_1.olean: meta/proofs/O_INT_1.lean build/KCBase.olean
 	$(LEAN_CMD) -o $@ $<
 build/DeclTTBridge.olean: meta/proofs/DeclTTBridge.lean build/O_END_TO_END.olean
 	$(LEAN_CMD) -o $@ $<
+build/O_INT_1_Bridge.olean: meta/proofs/O_INT_1_Bridge.lean build/O_INT_1.olean build/DeclTTBridge.olean
+	$(LEAN_CMD) -o $@ $<
 
-meta-proofs-lean: build/DeclTTBridge.olean build/O_INT_1.olean
+meta-proofs-lean: build/DeclTTBridge.olean build/O_INT_1.olean build/O_INT_1_Bridge.olean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
