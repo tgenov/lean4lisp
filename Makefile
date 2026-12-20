@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-c-san kc-diff kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -312,6 +312,15 @@ kc-test:
 kc-c:
 	mkdir -p build
 	$(CC) -std=c11 -O3 -pthread -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
+
+# Standing ASan+UBSan + 64 KiB GC + narrowed-counter + C TCB audit gate (IP-3, R-KC-10).
+kc-c-san:
+	mkdir -p build
+	python3 scripts/check-c-tcb.py
+	$(CC) -std=c11 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -D_POSIX_C_SOURCE=200809L -DGC_THRESHOLD=65536 -DKC_SAN_CHECKS kc/ref/interp.c -o build/kc-interp-san
+	ASAN_OPTIONS=detect_leaks=0 KC_C_INTERP=$(CURDIR)/build/kc-interp-san python3 kc/test/diff.py --c-vs-py --random 0 --fail-fast
+	ASAN_OPTIONS=detect_leaks=0 ./build/kc-interp-san --check-export test/data/export/poly-id.ndjson kernel/*.kc
+	python3 scripts/test-kc-c-small-limits.py
 
 # Native KC-to-C compiled kernel (compiled from kernel/*.kc via scripts/kc-compile-c.lisp).
 kc-native:

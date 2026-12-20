@@ -39,12 +39,60 @@
 #define BATCH_SIZE   8
 
 #define DEFAULT_FUEL 10000000000LL
+#ifndef MAX_SYMS
+#ifdef KC_TEST_SMALL_LIMITS
+#define MAX_SYMS     4096U
+#else
+#define MAX_SYMS     (1U << 28)
+#endif
+#endif
+#ifndef MAX_LIMBS
+#ifdef KC_TEST_SMALL_LIMITS
+#define MAX_LIMBS    64U
+#else
+#define MAX_LIMBS    (1U << 24)
+#endif
+#endif
+#ifndef MAX_CON_ARITY
+#define MAX_CON_ARITY (1U << 20)
+#endif
+#ifndef HC_LIMIT
+#ifdef KC_TEST_SMALL_LIMITS
+#define HC_LIMIT     64U
+#else
 #define HC_LIMIT     2000000U
+#endif
+#endif
+#ifndef HC_CAP
+#ifdef KC_TEST_SMALL_LIMITS
+#define HC_CAP       64U
+#else
+#define HC_CAP       (1U << 16)
+#endif
+#endif
+#ifndef MEMO_LIMIT
+#ifdef KC_TEST_SMALL_LIMITS
+#define MEMO_LIMIT   64U
+#else
 #define MEMO_LIMIT   2000000U
+#endif
+#endif
 #ifndef GC_THRESHOLD
+#ifdef KC_TEST_SMALL_LIMITS
+#define GC_THRESHOLD (64ULL << 10)
+#else
 #define GC_THRESHOLD (256ULL << 20)
 #endif
+#endif
+#ifndef READ_CHUNK
 #define READ_CHUNK   20000U
+#endif
+
+static void fatal_check(const char *msg) {
+    fprintf(stderr, "KC fatal invariant/limit: %s\n", msg);
+    exit(3);
+}
+#define CHECK(cond, msg) do { if (!(cond)) fatal_check(msg); } while (0)
 
 static jmp_buf g_err_jmp;
 static void fail(const char *fmt, ...) {
@@ -91,6 +139,7 @@ static _Thread_local uint32_t g_alloc_pad = 0; /* 0 = parent, 1 = permanent, 2 =
 
 static void *arena_alloc_slow(ArenaChunk **head, size_t n, size_t *counter) {
     size_t cap = n > (1U << 20) ? n : (1U << 20);
+    CHECK(cap <= SIZE_MAX - sizeof(ArenaChunk), "arena chunk size overflow");
     ArenaChunk *c = (ArenaChunk *)xmalloc(sizeof(ArenaChunk) + cap);
     c->next = *head;
     c->cap = cap;
@@ -100,9 +149,10 @@ static void *arena_alloc_slow(ArenaChunk **head, size_t n, size_t *counter) {
     return c->data;
 }
 static inline void *arena_alloc(ArenaChunk **head, size_t n, size_t *counter) {
-    n = (n + 7U) & ~7U;
+    CHECK(n <= SIZE_MAX - 7U, "arena alloc size overflow");
+    n = (n + 7U) & ~(size_t)7U;
     ArenaChunk *h = *head;
-    if (h && h->used + n <= h->cap) {
+    if (h && n <= h->cap - h->used) {
         void *p = h->data + h->used;
         h->used += n;
         if (counter) *counter += n;
@@ -174,7 +224,10 @@ static void sym_rehash(uint32_t new_cap) {
 }
 
 static uint32_t intern_n(const char *s, size_t len) {
-    if (g_nsyms * 2 >= g_sym_ht_cap) sym_rehash(g_sym_ht_cap ? g_sym_ht_cap * 2 : 256);
+    if ((uint64_t)g_nsyms * 2 >= g_sym_ht_cap) {
+        CHECK(g_sym_ht_cap <= (1U << 30), "symbol hash table overflow");
+        sym_rehash(g_sym_ht_cap ? g_sym_ht_cap * 2 : 256);
+    }
     uint64_t h = hash_bytes(s, len);
     uint32_t mask = g_sym_ht_cap - 1;
     uint32_t slot = (uint32_t)h & mask;
@@ -183,11 +236,14 @@ static uint32_t intern_n(const char *s, size_t len) {
         if (g_syms[id].len == len && memcmp(g_syms[id].name, s, len) == 0) return id;
         slot = (slot + 1) & mask;
     }
+    CHECK(g_nsyms < MAX_SYMS, "symbol table limit exceeded");
     if (g_nsyms == g_syms_cap) {
+        CHECK(g_syms_cap <= (1U << 30), "symbol array capacity overflow");
         g_syms_cap = g_syms_cap ? g_syms_cap * 2 : 128;
-        g_syms = (SymEntry *)xrealloc(g_syms, g_syms_cap * sizeof(SymEntry));
+        g_syms = (SymEntry *)xrealloc(g_syms, (size_t)g_syms_cap * sizeof(SymEntry));
     }
     uint32_t id = g_nsyms++;
+    CHECK(len < SIZE_MAX, "symbol length overflow");
     char *copy = (char *)aalloc(len + 1);
     memcpy(copy, s, len);
     copy[len] = '\0';
@@ -298,6 +354,7 @@ static inline bool val_has_closure(Val v) {
 static Val val_from_limbs(int neg, const uint32_t *limbs, uint32_t len) {
     while (len > 0 && limbs[len - 1] == 0) len--;
     if (len == 0) return VAL_SMALL(0);
+    CHECK(len <= MAX_LIMBS, "bigint limb limit exceeded");
     if (len <= 2) {
         uint64_t mag = (uint64_t)limbs[0] | (len == 2 ? ((uint64_t)limbs[1] << 32) : 0ULL);
         if (!neg && mag <= (uint64_t)SMALL_INT_MAX) return VAL_SMALL((int64_t)mag);
@@ -351,6 +408,7 @@ static int u_cmp(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl)
 
 static uint32_t *u_add(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl, uint32_t *out_len) {
     uint32_t m = al > bl ? al : bl;
+    CHECK(m < MAX_LIMBS, "bigint add limb overflow");
     uint32_t *r = (uint32_t *)xmalloc((size_t)(m + 1) * sizeof(uint32_t));
     uint64_t carry = 0;
     for (uint32_t i = 0; i < m; i++) {
@@ -380,6 +438,7 @@ static uint32_t *u_sub(const uint32_t *a, uint32_t al, const uint32_t *b, uint32
 
 static uint32_t *u_mul(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t bl, uint32_t *out_len) {
     if (al == 0 || bl == 0) { *out_len = 0; return (uint32_t *)xcalloc(1, sizeof(uint32_t)); }
+    CHECK((uint64_t)al + (uint64_t)bl <= (uint64_t)MAX_LIMBS, "bigint mul limb overflow");
     uint32_t rl = al + bl;
     uint32_t *r = (uint32_t *)xcalloc(rl, sizeof(uint32_t));
     for (uint32_t i = 0; i < al; i++) {
@@ -431,6 +490,7 @@ static void u_divmod(const uint32_t *a, uint32_t al, const uint32_t *b, uint32_t
         return;
     }
     uint32_t s = clz32(b[bl - 1]);
+    CHECK(al < MAX_LIMBS, "bigint divmod limb overflow");
     uint32_t *u = (uint32_t *)xcalloc((size_t)(al + 1), sizeof(uint32_t));
     uint32_t *v = (uint32_t *)xcalloc((size_t)bl, sizeof(uint32_t));
     if (s > 0) {
@@ -599,7 +659,10 @@ static Val parse_int_str(const char *s, size_t len) {
             limbs[j] = (uint32_t)v;
             carry = v >> 32;
         }
-        if (carry) limbs[nl++] = (uint32_t)carry;
+        if (carry) {
+            CHECK(nl < MAX_LIMBS, "bigint decimal limb limit exceeded");
+            limbs[nl++] = (uint32_t)carry;
+        }
     }
     Val out = val_from_limbs(neg, limbs, nl);
     free(limbs);
@@ -637,7 +700,6 @@ static void print_int(Val v, FILE *out) {
 /* =====================================================================
  * (g) Strategies S-1 (hash-consing) and S-2 (define-memo)
  * ===================================================================== */
-#define HC_CAP       (1U << 16)
 typedef struct {
     ConObj *c;
     uint32_t gen;
@@ -920,6 +982,7 @@ static Val mk_con(uint32_t sym, uint32_t n, const Val *fields) {
         g_syms[sym].con0 = v;
         return v;
     }
+    CHECK(n <= MAX_CON_ARITY, "constructor arity limit exceeded");
     uint64_t h = mix64(0x9e3779b97f4a7c15ULL, g_syms[sym].hash);
     uint64_t cbit = 0;
     for (uint32_t i = 0; i < n; i++) {
@@ -1154,6 +1217,16 @@ static void gc_collect_promote(Val *lasting_root, Val *draft_roots, size_t n_dra
     gl.dest_pad = 1;
     *lasting_root = gc_copy_one(*lasting_root, &gl);
     gc_drain(&gl);
+#if defined(KC_SAN_CHECKS) || defined(__SANITIZE_ADDRESS__)
+    for (size_t i = 0; i < gl.con_len; i++) {
+        ConObj *c = gl.con_wk[i];
+        CHECK(c->hdr.pad == 1, "lasting ConObj pad != 1");
+        for (uint32_t f = 0; f < c->hdr.len; f++) {
+            Val fv = c->fields[f];
+            if (!VAL_IS_SMALL(fv)) CHECK(VAL_TO_OBJ(fv)->pad == 1, "lasting->draft pointer violation");
+        }
+    }
+#endif
     free(gl.con_wk); free(gl.cl_wk); free(gl.env_wk);
     g_lasting = gl.new_arena;
     g_lasting_bytes = gl.new_bytes;
@@ -1255,6 +1328,7 @@ static void memo_clear(void) {
 
 static void memo_grow(void) {
     uint32_t old_cap = g_memo_cap;
+    CHECK(old_cap <= (1U << 30), "memo table capacity overflow");
     MemoEntry *old_tab = g_memo;
     uint32_t new_cap = old_cap << 1;
     MemoEntry *new_tab = (MemoEntry *)xcalloc(new_cap, sizeof(MemoEntry));
@@ -1304,8 +1378,8 @@ static bool memo_find(uint32_t gsym, uint32_t n, const Val *vals, uint64_t *h_ou
 }
 
 static void memo_store(uint32_t gsym, uint32_t n, const Val *vals, uint64_t h, Val res) {
-    if (g_memo_count >= MEMO_LIMIT) memo_clear();
-    else if (g_memo_count * 2 >= g_memo_cap && g_memo_cap < (1U << 22)) memo_grow();
+    if (g_memo_count >= MEMO_LIMIT || (uint64_t)g_memo_count * 2 >= (1ULL << 22)) memo_clear();
+    else if ((uint64_t)g_memo_count * 2 >= g_memo_cap && g_memo_cap < (1U << 22)) memo_grow();
     uint32_t mask = g_memo_cap - 1;
     uint32_t slot = (uint32_t)h & mask;
     uint32_t gen = g_memo_gen;

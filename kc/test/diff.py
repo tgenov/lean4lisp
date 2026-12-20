@@ -32,7 +32,7 @@ import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 PY_INTERP = os.path.join(ROOT, "kc", "ref", "interp.py")
-C_INTERP = os.path.join(ROOT, "build", "kc-interp")
+C_INTERP = os.environ.get("KC_C_INTERP", os.path.join(ROOT, "build", "kc-interp"))
 DEFAULT_FUEL = 10000000000  # C-9; kc/ref/interp.py (ADR-034)
 
 

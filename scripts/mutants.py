@@ -1235,6 +1235,15 @@ MUTANTS = [
     ("kc-c-no-axioms-ignored", "kc/ref/interp.c",
      "                                if (no_axioms) policy_fail = true;",
      "                                if (0 && no_axioms) policy_fail = true;"),
+    ("kc-c-overflow-max-syms", "kc/ref/interp.c",
+     '    CHECK(g_nsyms < MAX_SYMS, "symbol table limit exceeded");',
+     '    if (0) CHECK(g_nsyms < MAX_SYMS, "symbol table limit exceeded");'),
+    ("kc-c-overflow-bigint-mul", "kc/ref/interp.c",
+     '    CHECK((uint64_t)al + (uint64_t)bl <= (uint64_t)MAX_LIMBS, "bigint mul limb overflow");',
+     '    if (0) CHECK((uint64_t)al + (uint64_t)bl <= (uint64_t)MAX_LIMBS, "bigint mul limb overflow");'),
+    ("kc-c-overflow-bigint-add", "kc/ref/interp.c",
+     '    CHECK(m < MAX_LIMBS, "bigint add limb overflow");',
+     '    if (0) CHECK(m < MAX_LIMBS, "bigint add limb overflow");'),
     # Previously in EQUIVALENT, now killed by the test suite.
     ("kc-ind-mutual-params-not-compared", "kernel/inductive.kc",
      "(if (defeq s d r)", "(if (True)"),
@@ -1320,6 +1329,11 @@ def run_mutant(root, rel, old, new):
                     ["./build/kc-interp", "--check-export", ax_file, "--no-axioms"] + kfiles,
                     cwd=dst, env=env, capture_output=True, text=True, timeout=60)
                 if rn.returncode != 1 or "RESULT REJECTED" not in rn.stdout:
+                    return "killed"
+                rs = subprocess.run(
+                    [sys.executable, "scripts/test-kc-c-small-limits.py", "--no-san"],
+                    cwd=dst, env=env, capture_output=True, text=True, timeout=120)
+                if rs.returncode != 0:
                     return "killed"
                 return "survived"
             except subprocess.TimeoutExpired:
