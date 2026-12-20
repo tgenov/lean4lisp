@@ -21,6 +21,7 @@
   (Let type value body)
   (NatLit value)
   (StrLit codepoints)
+  (ByteArrayLit bytes)
   (Proj struct-name index struct))
 
 ; ------------------------------------------------------------------
@@ -155,13 +156,14 @@
 
 ;; CONTRACT  literal?
 ;;   pre:  e an expression
-;;   post: (True) iff e is a NatLit or StrLit node
-;;   rule: T-NATLIT, T-STRLIT, C-NATLIT, C-STRLIT (a literal node)
+;;   post: (True) iff e is a NatLit, StrLit or ByteArrayLit node
+;;   rule: T-NATLIT, T-STRLIT, T-BYTEARRAYLIT, C-NATLIT, C-STRLIT (a literal node)
 ;;   uses: none
 (define (literal? e)
   (match e
     ((NatLit n) (True))
     ((StrLit cs) (True))
+    ((ByteArrayLit bs) (True))
     (_ (False))))
 
 ;; CONTRACT  mentions?

@@ -81,7 +81,7 @@ parameters, type and prerequisite primitive provenance."
   (extensions :any :read-only t)
   (standard-axioms nil :read-only t))
 
-(defun %std-axiom-type (name us)
+(defun %std-axiom-type (name us &optional v32-p)
   "Canonical type of a standard Lean 4 axiom (propext, Quot.sound,
 Classical.choice) with universe parameter names US, or NIL if NAME/US do not
 match."
@@ -106,8 +106,9 @@ match."
              (mk-bvar 1)))))
       ((and (string= n "Quot.sound") (= (length us) 1))
        ;; Π (α : Sort u) (r : α → α → Prop) (a b : α), r a b →
-       ;;   Eq.{u} (Quot.{u} α r) (Quot.mk.{u} α r a) (Quot.mk.{u} α r b)
+       ;;   Eq.{u or max 1 u} (Quot.{u} α r) (Quot.mk.{u} α r a) (Quot.mk.{u} α r b)
        (let* ((u (mk-param (first us)))
+              (eq-u (if v32-p (mk-max (level-of-nat 1) u) u))
               (q (lambda (al rel) (mk-app (mk-app (mk-const (name-from-string "Quot") (list u)) al) rel)))
               (qmk (lambda (al rel x)
                      (mk-app (mk-app (mk-app (mk-const (name-from-string "Quot.mk") (list u)) al) rel) x))))
@@ -116,7 +117,7 @@ match."
              (mk-pi a (mk-bvar 1)
                (mk-pi a (mk-bvar 2)
                  (mk-pi a (mk-app (mk-app (mk-bvar 2) (mk-bvar 1)) (mk-bvar 0))
-                   (mk-app (mk-app (mk-app (mk-const (name-from-string "Eq") (list u))
+                   (mk-app (mk-app (mk-app (mk-const (name-from-string "Eq") (list eq-u))
                                            (funcall q (mk-bvar 4) (mk-bvar 3)))
                                    (funcall qmk (mk-bvar 4) (mk-bvar 3) (mk-bvar 2)))
                            (funcall qmk (mk-bvar 4) (mk-bvar 3) (mk-bvar 1))))))))))
@@ -241,32 +242,45 @@ constructor's CTOR-US, or NIL if the arity does not match."
            (loop for i below (length a)
                  always (%kc-val-equal (svref a i) (svref b i))))))
 
+(defun %env-eq-v32-p (engine env)
+  (if (not (kc-session-p engine))
+      (let ((eq (env-lookup env (name-from-string "Eq"))))
+        (and eq (eq (constant-kind eq) :inductive)
+             (inductive-val-flags (constant-extra eq))))
+      (let ((eq (%kc-lookup-raw engine "Eq")))
+        (when eq
+          (let ((k (svref eq 2)))
+            (and (equal (kc-ctor-name k) "InductiveK")
+                 (>= (length k) 7)
+                 (equal (kc-ctor-name (svref k 6)) "IndFlags")))))))
+
 (defun %standard-axiom-violation (policy decl engine env)
   "When POLICY has STANDARD-AXIOMS enabled and DECL is an axiom declaration,
 return NIL if it matches its canonical Lean 4 statement and primitive
 provenance, or a reason string if it does not."
   (when (axiom-policy-standard-axioms policy)
-    (cond
-      ((and (decl-p decl) (eq (decl-kind decl) :axiom))
-       (let* ((name (decl-name decl))
-              (expected (%std-axiom-type name (decl-level-params decl))))
-         (unless (and expected
-                      (expr-equal (decl-type decl) expected)
-                      (%standard-axiom-prereqs-p name engine env))
-           (format nil "axiom ~A does not match its canonical standard statement"
-                   (name-to-string name)))))
-      ((kc-item-p decl)
-       (let ((v (kc-item-value decl)))
-         (when (and (equal (kc-ctor-name v) "Declaration")
-                    (equal (kc-ctor-name (svref v 1)) "AxiomK"))
-           (let* ((name (kc-decode-name (svref v 2)))
-                  (us (mapcar #'kc-decode-name (kc-list-items (svref v 3))))
-                  (expected (%std-axiom-type name us)))
-             (unless (and expected
-                          (%kc-val-equal (svref v 4) (kc-encode-expr expected (make-hash-table :test 'eq)))
-                          (%standard-axiom-prereqs-p name engine env))
-               (format nil "axiom ~A does not match its canonical standard statement"
-                       (name-to-string name))))))))))
+    (let ((v32-p (%env-eq-v32-p engine env)))
+      (cond
+        ((and (decl-p decl) (eq (decl-kind decl) :axiom))
+         (let* ((name (decl-name decl))
+                (expected (%std-axiom-type name (decl-level-params decl) v32-p)))
+           (unless (and expected
+                        (expr-equal (decl-type decl) expected)
+                        (%standard-axiom-prereqs-p name engine env))
+             (format nil "axiom ~A does not match its canonical standard statement"
+                     (name-to-string name)))))
+        ((kc-item-p decl)
+         (let ((v (kc-item-value decl)))
+           (when (and (equal (kc-ctor-name v) "Declaration")
+                      (equal (kc-ctor-name (svref v 1)) "AxiomK"))
+             (let* ((name (kc-decode-name (svref v 2)))
+                    (us (mapcar #'kc-decode-name (kc-list-items (svref v 3))))
+                    (expected (%std-axiom-type name us v32-p)))
+               (unless (and expected
+                            (%kc-val-equal (svref v 4) (kc-encode-expr expected (make-hash-table :test 'eq)))
+                            (%standard-axiom-prereqs-p name engine env))
+                 (format nil "axiom ~A does not match its canonical standard statement"
+                         (name-to-string name)))))))))))
 
 (defun %policy-violations (policy axioms)
   (let ((allowed (axiom-policy-allowed policy)))

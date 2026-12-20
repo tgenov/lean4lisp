@@ -19,7 +19,7 @@
 ;;;; Validation rules (RD = reader rule; SPECIFICATION.md §8):
 ;;;;   RD-1  Line 1 is a JSON object with the single key "meta".
 ;;;;   RD-2  meta.format.version is a string "M.m.p" of ASCII digits with
-;;;;         M = 3 and m >= 1.  Otherwise: UNSUPPORTED (whole file UNKNOWN).
+;;;;         M = 3 and m = 1.  Otherwise: UNSUPPORTED (whole file UNKNOWN).
 ;;;;         The other header fields are not examined.
 ;;;;   RD-3  Every later line is a JSON object.  An empty line is malformed.
 ;;;;   RD-4  A record with key "in", "il" or "ie" has exactly one other key,
@@ -100,6 +100,7 @@ plist, kept for a later milestone.  It is not used for any verdict now."
   (unsafe nil :type boolean :read-only t))
 
 (defvar *line* 0 "Number of the line that the reader processes.")
+(defvar *export-format* :v31 "Format version of the current export (:V31 or :V32).")
 (defvar *names*) (defvar *levels*) (defvar *exprs*)
 
 (defun %bad (fmt &rest args)
@@ -153,6 +154,20 @@ plist, kept for a later milestone.  It is not used for any verdict now."
                   (or (= (length v) 1) (char/= (char v 0) #\0)))
              "a decimal natural number string")
        (ascii-digits-to-integer v))
+      (:hex-bytes
+       (need (and (stringp v) (evenp (length v)))
+             "an even-length lowercase hexadecimal string")
+       (flet ((hex-nibble (ch)
+                (let ((c (char-code ch)))
+                  (cond ((<= 48 c 57) (- c 48))
+                        ((<= 97 c 102) (- c 87))
+                        (t (%bad "field ~S: invalid lowercase hexadecimal digit ~S" key ch))))))
+         (let* ((n (ash (length v) -1))
+                (bytes (make-array n :element-type '(unsigned-byte 8))))
+           (dotimes (i n bytes)
+             (setf (aref bytes i)
+                   (+ (ash (hex-nibble (char v (* 2 i))) 4)
+                      (hex-nibble (char v (1+ (* 2 i))))))))))
       (:binder-info (%enum v key '(("default" . :default) ("implicit" . :implicit)
                                    ("strictImplicit" . :strict-implicit)
                                    ("instImplicit" . :inst-implicit))))
@@ -219,6 +234,13 @@ plist, kept for a later milestone.  It is not used for any verdict now."
     ("numParams" :num-params :nat) ("numIndices" :num-indices :nat) ("all" :all :names)
     ("ctors" :ctors :names) ("numNested" :num-nested :nat) ("isRec" :rec :bool)
     ("isReflexive" :reflexive :bool) ("isUnsafe" :unsafe :bool)))
+(defparameter +inductive-val-spec-32+
+  '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
+    ("numParams" :num-params :nat) ("numIndices" :num-indices :nat) ("all" :all :names)
+    ("ctors" :ctors :names) ("numNested" :num-nested :nat) ("isRec" :rec :bool)
+    ("isImpredicative" :impredicative :bool) ("isK" :is-k :bool)
+    ("hasProjections" :has-projections :bool) ("hasEta" :has-eta :bool)
+    ("hasLargeElim" :has-large-elim :bool) ("isUnsafe" :unsafe :bool)))
 (defparameter +constructor-val-spec+
   '(("name" :name :name) ("levelParams" :level-params :names) ("type" :type :expr)
     ("induct" :induct :name) ("cidx" :cidx :nat) ("numParams" :num-params :nat)
@@ -232,6 +254,10 @@ plist, kept for a later milestone.  It is not used for any verdict now."
     ("rules" :rules (:list ,+recursor-rule-spec+)) ("k" :k :bool) ("isUnsafe" :unsafe :bool)))
 (defparameter +inductive-spec+
   `(("types" :types (:list ,+inductive-val-spec+))
+    ("ctors" :ctors (:list ,+constructor-val-spec+))
+    ("recs" :recs (:list ,+recursor-val-spec+))))
+(defparameter +inductive-spec-32+
+  `(("types" :types (:list ,+inductive-val-spec-32+))
     ("ctors" :ctors (:list ,+constructor-val-spec+))
     ("recs" :recs (:list ,+recursor-val-spec+))))
 
@@ -293,6 +319,8 @@ other key and its value."
                   (mk-proj (getf r :type-name) (getf r :idx) (getf r :struct))))
                ((string= kind "natVal") (mk-nat-lit (%field v :nat-string kind)))
                ((string= kind "strVal") (mk-str-lit (%field v :string kind)))
+               ((and (eq *export-format* :v32) (string= kind "byteArrayVal"))
+                (mk-byte-array-lit (%field v :hex-bytes kind)))
                ((string= kind "mdata")
                 ;; Transparent: the index maps to the inner expression.
                 (getf (rec '(("expr" :expr :expr) ("data" :data :object))) :expr))
@@ -336,7 +364,7 @@ other key and its value."
      (let ((r (%record v +quot-spec+ kind)))
        (make-quot-decl (getf r :name) (getf r :level-params) (getf r :type) (getf r :kind))))
     ((string= kind "inductive")
-     (%inductive-item (%record v +inductive-spec+ kind)))
+     (%inductive-item (%record v (if (eq *export-format* :v32) +inductive-spec-32+ +inductive-spec+) kind)))
     (t (%bad "unknown record kind ~S" kind))))
 
 ;;; ------------------------------------------------------------------
@@ -380,7 +408,14 @@ PENDING-ITEM when the kernel must not check it."
                            :type (getf ty :type) :num-params (getf ty :num-params)
                            :num-indices (getf ty :num-indices) :all (getf ty :all)
                            :ctors (getf ty :ctors) :num-nested (getf ty :num-nested)
-                           :is-rec (getf ty :rec) :is-reflexive (getf ty :reflexive)))
+                           :is-rec (getf ty :rec) :is-reflexive (getf ty :reflexive)
+                           :flags (when (eq *export-format* :v32)
+                                    (make-ind-flags
+                                     :is-impredicative (getf ty :impredicative)
+                                     :is-k (getf ty :is-k)
+                                     :has-projections (getf ty :has-projections)
+                                     :has-eta (getf ty :has-eta)
+                                     :has-large-elim (getf ty :has-large-elim)))))
                         types)
          :ctors (mapcar (lambda (c)
                           (make-ctor-claim
@@ -406,9 +441,9 @@ PENDING-ITEM when the kernel must not check it."
 
 (defun %check-header (obj)
   "OBJ is the parsed first line.  Signal MALFORMED-INPUT if it is not a
-header, or UNSUPPORTED-CONSTRUCT if its format version is not 3.x, x >= 1.
-Fields of the header other than format.version have no logical meaning and
-are not validated."
+header, or UNSUPPORTED-CONSTRUCT if its format version is not 3.1.x or 3.2.x.
+Return :V31 or :V32.  Fields of the header other than format.version have no
+logical meaning and are not validated."
   (unless (and (json-object-p obj) (= (length (cdr obj)) 1)
                (string= (car (first (cdr obj))) "meta"))
     (%bad "the first line must be a {\"meta\": ...} header"))
@@ -423,10 +458,15 @@ are not validated."
                                   (subseq version (1+ dot2))))))
       (unless (and parts (every (lambda (p) (and (plusp (length p)) (every #'ascii-digit-p p)))
                                 parts)
-                   (= (ascii-digits-to-integer (first parts)) 3)
-                   (>= (ascii-digits-to-integer (second parts)) 1))
-        (unsupported "export format version ~A is not supported (need 3.x with x >= 1)"
-                     version)))))
+                   (= (ascii-digits-to-integer (first parts)) 3))
+        (unsupported "export format version ~A is not supported (need 3.1.x or 3.2.x)"
+                     version))
+      (case (ascii-digits-to-integer (second parts))
+        (1 :v31)
+        (2 :v32)
+        (otherwise
+         (unsupported "export format version ~A is not supported (need 3.1.x or 3.2.x)"
+                      version))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Entry point
@@ -472,6 +512,7 @@ decodes UTF-8).  Return the list of input items in file order."
 (defun %read-export-lines (next-line)
   "READ-EXPORT on the lines that NEXT-LINE returns, one per call, NIL at the end."
   (let ((*line* 0)
+        (*export-format* :v31)
         (*names* (make-hash-table :test 'eql))
         (*levels* (make-hash-table :test 'eql))
         (*exprs* (make-hash-table :test 'eql))
@@ -483,7 +524,7 @@ decodes UTF-8).  Return the list of input items in file order."
           do (handler-case
                  (let ((obj (json-parse text)))
                    (if (= *line* 1)
-                       (%check-header obj)
+                       (setf *export-format* (%check-header obj))
                        (let ((item (%read-record obj)))
                          (when item (push item items)))))
                (malformed-input (c) (error c))

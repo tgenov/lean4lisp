@@ -411,6 +411,7 @@ theorem quotProg_KCModel : O_QUOT_1.QuotProg prog where
   l_eq_shape_ok      := rfl
   l_rel_type         := rfl
   l_quot_app         := rfl
+  l_quot_type_for    := rfl
   l_quot_type        := rfl
   l_env_lookup       := rfl
   envLookupSound     := env_lookup_sound_model
@@ -578,7 +579,11 @@ noncomputable def readProg_KCModel : O_READ_1.ReadProg prog where
   l_field_keys := rfl
   l_rd_header := rfl
   l_rd_member := rfl
+  l_rd_parse_version := rfl
   l_rd_version_ok_p := rfl
+  l_rd_fmt32_p := rfl
+  l_rd_hex_digit := rfl
+  l_rd_hex_bytes := rfl
   l_rd_split_dot := rfl
   l_digits_p := rfl
   l_all_digits_p := rfl
@@ -759,13 +764,28 @@ structure LiteralTheory (TT : O_CORE.TypeTheory prog) : Prop where
       O_LIT_1_2.NatShapeOk prog E →
       TT.HasType E Δ Γ (Val.con "NatLit" [n]) O_LIT_1_2.natTypeVal
   str_lit_has_type : ∀ {E Δ Γ cs},
-      O_LIT_1_2.StrShapeOk prog E →
+      Eval prog [("env", E)] fn_str_any_shape_p.body (Result.val (Val.con "True" [])) →
       TT.HasType E Δ Γ (Val.con "StrLit" [cs])
         (Val.con "Const" [Val.con "Str" [Val.con "Anon" [],
           Val.con "Cons" [Val.int 83, Val.con "Cons" [Val.int 116,
           Val.con "Cons" [Val.int 114, Val.con "Cons" [Val.int 105,
           Val.con "Cons" [Val.int 110, Val.con "Cons" [Val.int 103,
           Val.con "Nil" []]]]]]]], Val.con "Nil" []])
+  byte_array_lit_has_type : ∀ {E Δ Γ bs bt},
+      Eval prog [("env", E)] fn_byte_array_shape_p.body (Result.val (Val.con "True" [])) →
+      Eval prog [] fn_byte_array_type.body (Result.val bt) →
+      TT.HasType E Δ Γ (Val.con "ByteArrayLit" [bs]) bt
+  byte_array_proj_defeq : ∀ {E Δ Γ bs r},
+      Eval prog [("env", E)] fn_byte_array_shape_p.body (Result.val (Val.con "True" [])) →
+      Eval prog [("bs", bs)] fn_byte_array_data_expand.body (Result.val r) →
+      TT.DefEq E Δ Γ
+        (Val.con "Proj" [DeclTT.declNameByteArray, Val.int 0, Val.con "ByteArrayLit" [bs]]) r
+  str32_proj_defeq : ∀ {E Δ Γ cs bs},
+      Eval prog [("env", E)] fn_str_shape_32_p.body (Result.val (Val.con "True" [])) →
+      Eval prog [("cs", cs)] fn_utf8_encode.body (Result.val bs) →
+      TT.DefEq E Δ Γ
+        (Val.con "Proj" [DeclTT.declNameString, Val.int 0, Val.con "StrLit" [cs]])
+        (Val.con "ByteArrayLit" [bs])
   nat_lit_expand_defeq : ∀ {E Δ Γ n e},
       Eval prog [("env", E), ("n", n)] fn_nat_lit_expand.body (Result.val (Val.con "Some" [e])) →
       TT.DefEq E Δ Γ (Val.con "NatLit" [n]) e
@@ -920,8 +940,15 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
   l_proj_pi             := rfl
   l_proj_args           := rfl
   l_proj_fields         := rfl
+  l_inductive_v32_p     := rfl
+  l_eta_prop_major      := rfl
+  l_eta_rec_p           := rfl
+  l_eta_rec_expand_p    := rfl
+  l_eta_struct_partial_p := rfl
+  l_unit_like_type_p    := rfl
+  l_unit_like_fields_p  := rfl
   wf_int                := fun _ => trivial
-  wf_con                := fun _ _ _ _ _ => trivial
+  wf_con                := fun _ _ _ _ _ _ => trivial
   wf_con_mem            := fun _ _ => trivial
   wf_eval               := fun _ _ _ _ => trivial
   wf_nat_lit_expand     := fun _ _ _ _ _ => trivial
@@ -956,9 +983,30 @@ theorem coreProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
     exact LT.nat_lit_has_type (O_LIT_1_2.O_LIT_1_nat_shape_sound litProg_KCModel E h1)
   strShapeSound := by
     intro E Δ Γ cs d1 hl1 _ h1
-    have h01 : lookupProg prog "str-shape?" = some fn_str_shape_p := rfl
+    have h01 : lookupProg prog "str-any-shape?" = some fn_str_any_shape_p := rfl
     rw [h01] at hl1; injection hl1 with hd1; subst hd1
-    exact LT.str_lit_has_type (O_LIT_1_2.O_LIT_1_str_shape_sound litProg_KCModel E h1)
+    exact LT.str_lit_has_type h1
+  byteArrayShapeSound := by
+    intro E Δ Γ bs bt d1 d2 hl1 _ h1 hl2 _ h2
+    have h01 : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+    have h02 : lookupProg prog "byte-array-type" = some fn_byte_array_type := rfl
+    rw [h01] at hl1; injection hl1 with hd1; subst hd1
+    rw [h02] at hl2; injection hl2 with hd2; subst hd2
+    exact LT.byte_array_lit_has_type h1 h2
+  byteArrayProjSound := by
+    intro E Δ Γ bs r d1 d2 hl1 _ h1 hl2 _ h2
+    have h01 : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+    have h02 : lookupProg prog "byte-array-data-expand" = some fn_byte_array_data_expand := rfl
+    rw [h01] at hl1; injection hl1 with hd1; subst hd1
+    rw [h02] at hl2; injection hl2 with hd2; subst hd2
+    exact LT.byte_array_proj_defeq h1 h2
+  str32ProjSound := by
+    intro E Δ Γ cs bs d1 d2 hl1 _ h1 hl2 _ h2
+    have h01 : lookupProg prog "str-shape-32?" = some fn_str_shape_32_p := rfl
+    have h02 : lookupProg prog "utf8-encode" = some fn_utf8_encode := rfl
+    rw [h01] at hl1; injection hl1 with hd1; subst hd1
+    rw [h02] at hl2; injection hl2 with hd2; subst hd2
+    exact LT.str32_proj_defeq h1 h2
 
 /-! ### 8. `NestProg` (`O-NEST-1`) and `IndProg` (`O-IND-1..6`) on `Lean4Lisp.Kernel.prog` -/
 
@@ -2005,11 +2053,16 @@ theorem indProg_stage_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
   l_with_ctors := rfl
   l_block_axioms := rfl
   l_check_ctors := rfl
+  l_check_ctors_for := rfl
   l_check_type_ctors := rfl
+  l_check_type_ctors_for := rfl
   l_check_ctor_list := rfl
+  l_check_ctor_list_for := rfl
   l_check_ctor := rfl
+  l_check_ctor_for := rfl
   l_ctor_params := rfl
   l_ctor_fields := rfl
+  l_ctor_fields_for := rfl
   l_positivity := rfl
   l_nested_p := rfl
   l_block_occurrence := rfl
@@ -2027,8 +2080,17 @@ theorem indProg_stage_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
   l_fresh_uparam := rfl
   l_fresh_uparam_from := rfl
   l_generate_recursors := rfl
+  l_generate_recursors_for := rfl
   l_gen_recs := rfl
+  l_gen_recs_for := rfl
   l_gen_rec := rfl
+  l_gen_rec_for := rfl
+  l_block_level := rfl
+  l_block_impredicative32_p := rfl
+  l_block_large32_p := rfl
+  l_block_k32_p := rfl
+  l_validate_flags32 := rfl
+  l_ctors_of := rfl
   l_self_check := rfl
   l_rules_typed_p := rfl
   l_compare_claims := rfl
@@ -2138,7 +2200,7 @@ theorem nestProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       rcases O_CORE.eval_to_evalN h with ⟨n, hn⟩
       have hu_wf : WFVal u := hcore.wf_eval hcore.l_ensure_sort (by simp) (fun v hv => by
         cases hv with | head => exact hws | tail _ hv1 => cases hv1 with | head => exact hT_wf | tail _ h0 => cases h0) hn
-      refine ⟨hcore.wf_con "Sort" [u] (by decide) (by decide) (fun v hv => by
+      refine ⟨hcore.wf_con "Sort" [u] (by decide) (by decide) (by decide) (fun v hv => by
           cases hv with | head => exact hu_wf | tail _ h0 => cases h0),
         TT.t_conv hty_tt (O_CORE.O_CONV_1_ensure_sort_sound_wf hcore hws hT_wf h)⟩)
 
@@ -2188,9 +2250,9 @@ def indSemModelWF {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       gens = O_NEST_1.encodeList gensL →
       res = Val.con "Ok" [E5] →
       EnvOkModel E5 ∧
-      ∃ oblk ogensL,
+      ∃ oblk orefl ogensL,
         (nestSemModelWF hcore).SelfCheckOk E5 (O_NEST_1.encodeList ogensL) ∧
-        (nestSemModelWF hcore).ClaimsOk E5 oblk claims (O_NEST_1.encodeList ogensL) isRec isRefl k (auxesL.length : Int)
+        (nestSemModelWF hcore).ClaimsOk E5 oblk claims (O_NEST_1.encodeList ogensL) isRec orefl k (auxesL.length : Int)
   levelEquivSound := fun h al bl ha hb => by subst ha; subst hb; exact level_equiv_sound_model al bl h
   levelLeqSound := fun h al bl ha hb => by subst ha; subst hb; exact level_leq_sound_model al bl h
   levelInstSound := levelInstSound_model
@@ -2287,11 +2349,16 @@ theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     l_with_ctors := hp.l_with_ctors
     l_block_axioms := hp.l_block_axioms
     l_check_ctors := hp.l_check_ctors
+    l_check_ctors_for := hp.l_check_ctors_for
     l_check_type_ctors := hp.l_check_type_ctors
+    l_check_type_ctors_for := hp.l_check_type_ctors_for
     l_check_ctor_list := hp.l_check_ctor_list
+    l_check_ctor_list_for := hp.l_check_ctor_list_for
     l_check_ctor := hp.l_check_ctor
+    l_check_ctor_for := hp.l_check_ctor_for
     l_ctor_params := hp.l_ctor_params
     l_ctor_fields := hp.l_ctor_fields
+    l_ctor_fields_for := hp.l_ctor_fields_for
     l_positivity := hp.l_positivity
     l_nested_p := hp.l_nested_p
     l_block_occurrence := hp.l_block_occurrence
@@ -2309,8 +2376,17 @@ theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
     l_fresh_uparam := hp.l_fresh_uparam
     l_fresh_uparam_from := hp.l_fresh_uparam_from
     l_generate_recursors := hp.l_generate_recursors
+    l_generate_recursors_for := hp.l_generate_recursors_for
     l_gen_recs := hp.l_gen_recs
+    l_gen_recs_for := hp.l_gen_recs_for
     l_gen_rec := hp.l_gen_rec
+    l_gen_rec_for := hp.l_gen_rec_for
+    l_block_level := hp.l_block_level
+    l_block_impredicative32_p := hp.l_block_impredicative32_p
+    l_block_large32_p := hp.l_block_large32_p
+    l_block_k32_p := hp.l_block_k32_p
+    l_validate_flags32 := hp.l_validate_flags32
+    l_ctors_of := hp.l_ctors_of
     l_self_check := hp.l_self_check
     l_rules_typed_p := hp.l_rules_typed_p
     l_compare_claims := hp.l_compare_claims
@@ -2368,8 +2444,8 @@ theorem indProg_KCModel_wf {TT : O_CORE.TypeTheory prog} {WFVal : Val → Prop}
       intro sp origsL auxesL ttypes bodiesL us pv names pctx lvl typesL ctorsL gensL E5 hok horigs_n hgens_n htr hblk hgens hres
       subst htr; subst hblk; subst hgens; subst hres
       rcases O_NEST_1.O_NEST_1_finish_nested_sound (nestProg_KCModel_wf hcore) hok horigs_n hgens_n h with
-        ⟨_, oblk, _, _, _, _, _, _, _, ogensL, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hok5, hsc, hcl⟩
-      exact ⟨hok5, oblk, ogensL, hsc, hcl⟩ }
+        ⟨_, oblk, _, _, _, _, orefl, _, _, _, ogensL, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hok5, hsc, hcl⟩
+      exact ⟨hok5, oblk, orefl, ogensL, hsc, hcl⟩ }
 
 theorem indProg_KCModel (TT : O_CORE.TypeTheory prog) (LT : LiteralTheory TT) :
     O_IND.IndProg prog (indSemModel TT LT) :=

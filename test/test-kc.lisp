@@ -506,3 +506,36 @@
                        (check (= code 2) "structured-name certify-c exit code ~D, want 2" code)))))
           (check (search "CERTIFIED (C KC reference interpreter, 2 declarations re-checked)" out)
                  "expected C certification agreement, got:~%~A" out))))))
+
+(deftest kc-rt-certify-export-agreement ()
+  ;; When build/kc-interp-rt is built (Rattle-verified x86-64 certifier),
+  ;; verify `--certify-rt` agreement on structured names + poly-id.ndjson.
+  (let* ((root (asdf:system-source-directory "lean4lisp"))
+         (bin (merge-pathnames "build/kc-interp-rt" root))
+         (poly (merge-pathnames "test/data/export/poly-id.ndjson" root))
+         (ndjson (format nil "~{~A~%~}"
+                         '("{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}"
+                           "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"A.B\"}}"
+                           "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"A\"}}"
+                           "{\"in\":3,\"str\":{\"pre\":2,\"str\":\"B\"}}"
+                           "{\"il\":1,\"succ\":0}"
+                           "{\"ie\":0,\"sort\":1}"
+                           "{\"ie\":1,\"sort\":0}"
+                           "{\"axiom\":{\"name\":1,\"levelParams\":[],\"type\":0,\"isUnsafe\":true}}"
+                           "{\"def\":{\"name\":3,\"levelParams\":[],\"type\":0,\"value\":1,\"hints\":\"opaque\",\"safety\":\"safe\",\"all\":[3]}}"))))
+    (when (probe-file bin)
+      (let ((out (with-output-to-string (s)
+                   (let ((code (lean4lisp:check-file
+                                (namestring poly) :engine :kc :certify-rt t :stream s)))
+                     (check (= code 0) "poly-id certify-rt exit code ~D, want 0" code)))))
+        (check (search "CERTIFIED (Rattle KC reference certifier," out)
+               "expected Rattle certification agreement on poly-id, got:~%~A" out))
+      (uiop:with-temporary-file (:pathname path :type "ndjson")
+        (with-open-file (out path :direction :output :if-exists :supersede)
+          (write-string ndjson out))
+        (let ((out (with-output-to-string (s)
+                     (let ((code (lean4lisp:check-file
+                                  (namestring path) :engine :cl :certify-rt t :stream s)))
+                       (check (= code 2) "structured-name certify-rt exit code ~D, want 2" code)))))
+          (check (search "CERTIFIED (Rattle KC reference certifier, 2 declarations re-checked)" out)
+                 "expected Rattle certification agreement on structured names, got:~%~A" out))))))

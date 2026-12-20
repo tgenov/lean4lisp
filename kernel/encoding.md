@@ -41,6 +41,7 @@ Expr ::= (BVar i)               bound variable, de Bruijn INDEX i ≥ 0 (0 = inn
        | (Let type value body)  let x : type := value; body
        | (NatLit n)             natural number literal, n ≥ 0 (SPEC §4.8, kernel/literal.kc)
        | (StrLit cs)            string literal, cs a list of code points (SPEC §4.8)
+       | (ByteArrayLit bs)      byte-array literal, bs a list of octets 0…255 (format 3.2.p, SPEC §4.8)
        | (Proj sname i e)       projection of field i (from 0) of a value of the structure sname (§4.9)
 ```
 
@@ -99,7 +100,7 @@ NatMode  ::= (NatValidated) | (NatAssume allowed) | (NatOff)     allowed: a list
 
 The last four kinds are the *derived data* of the constants that `kernel/inductive.kc` and `kernel/quot.kc` build (SPECIFICATION.md §7.6, §7.7). The kernel computes every field; no field comes from the input:
 
-- `InductiveK`: the number of parameters and indices, the names of the block (`all`) and of the type's constructors, the block-wide flags isRec and isReflexive (Bools), and the result level ℓ of the block (in the type's universe parameters). T-PROJ and C-ETA-STRUCT read ℓ for the Prop test (`inductive-prop?`).
+- `InductiveK`: the number of parameters and indices, the names of the block (`all`) and of the type's constructors, the block-wide flag `isRec` (Bool), the 6th slot holding either `isReflexive` (Bool in format `3.1.p`) or `(IndFlags is-impredicative is-k has-projections has-eta has-large-elim)` (in format `3.2.p`), and the result level ℓ of the block (in the type's universe parameters). T-PROJ and C-ETA-STRUCT read ℓ for the Prop test (`inductive-prop?`).
 - `CtorK`: the type of the constructor (`induct`), its position `cidx`, and the numbers of parameters and fields.
 - `RecK`: the type of the major premise (`induct`), the four counts of SPECIFICATION.md §5.1 R-IOTA, the rules (one `Rule` per constructor of `induct`, in order; `rhs` is closed and uses the recursor's universe parameters), and the K flag (I-K).
 - `QuotK`: which of the four quotient constants it is.
@@ -200,4 +201,4 @@ InputItem ::= (Check name names decl)     decl: a Declaration, InductiveDecl or 
 - `decl` is built by M-1 … M-7 only: every expression is the expression of its index (one value per index), an `mdata` index is its inner expression, binder names, binder info and `nondep` are dropped (§3), a `def` keeps its hint, and an `inductive` record gives `(Claims types ctors recs)` with every field of every record (never `(NoClaims)`).
 - `name` is the declaration name (the first type for an inductive block). `names` is every name that the item declares or claims, each once, at its first position: `(list name)` for a Declaration or QuotDecl; for an InductiveDecl, for each type its name, its constructor names and its recursor name `(Str name "rec")`, then for each type claim its name, `all` and `ctors`, then each ctor and rec claim name (M-6).
 - A Pending item has the names of M-5. The driver gives it the verdict UNKNOWN [unsupported] and marks its names as failed (V-4); if `unsafe` is `(True)`, a declaration that uses one of them is REJECTED (V-6).
-- The index tables of the reader are trees of §5 (`(Leaf)`, `(Node …)`), keyed by the name `(Num (Anon) i)` for the index i. The reader state is `(RdState names levels exprs items)`, items in reverse order.
+- The index tables of the reader are trees of §5 (`(Leaf)`, `(Node …)`), keyed by the name `(Num (Anon) i)` for the index i. The reader state is `(RdState fmt names levels exprs items)`, where `fmt` is `(Fmt31)` or `(Fmt32)` and `items` are in reverse order.

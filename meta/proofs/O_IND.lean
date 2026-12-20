@@ -156,6 +156,20 @@ theorem lookup_rec_claims_named      : lookupProg prog "rec-claims-named" = some
 theorem lookup_compare_rec           : lookupProg prog "compare-rec" = some fn_compare_rec := rfl
 theorem lookup_compare_rules         : lookupProg prog "compare-rules" = some fn_compare_rules := rfl
 theorem lookup_claimed_expr_eq       : lookupProg prog "claimed-expr=" = some fn_claimed_expr_eq := rfl
+theorem lookup_ctor_fields_for       : lookupProg prog "ctor-fields-for" = some fn_ctor_fields_for := rfl
+theorem lookup_check_ctor_for        : lookupProg prog "check-ctor-for" = some fn_check_ctor_for := rfl
+theorem lookup_check_ctor_list_for   : lookupProg prog "check-ctor-list-for" = some fn_check_ctor_list_for := rfl
+theorem lookup_check_type_ctors_for  : lookupProg prog "check-type-ctors-for" = some fn_check_type_ctors_for := rfl
+theorem lookup_check_ctors_for       : lookupProg prog "check-ctors-for" = some fn_check_ctors_for := rfl
+theorem lookup_generate_recursors_for : lookupProg prog "generate-recursors-for" = some fn_generate_recursors_for := rfl
+theorem lookup_gen_recs_for          : lookupProg prog "gen-recs-for" = some fn_gen_recs_for := rfl
+theorem lookup_gen_rec_for           : lookupProg prog "gen-rec-for" = some fn_gen_rec_for := rfl
+theorem lookup_block_level           : lookupProg prog "block-level" = some fn_block_level := rfl
+theorem lookup_block_impredicative32_p : lookupProg prog "block-impredicative32?" = some fn_block_impredicative32_p := rfl
+theorem lookup_block_large32_p       : lookupProg prog "block-large32?" = some fn_block_large32_p := rfl
+theorem lookup_block_k32_p           : lookupProg prog "block-k32?" = some fn_block_k32_p := rfl
+theorem lookup_validate_flags32      : lookupProg prog "validate-flags32" = some fn_validate_flags32 := rfl
+theorem lookup_ctors_of              : lookupProg prog "ctors-of" = some fn_ctors_of := rfl
 
 -- External functions absent from KCIndSlice
 theorem lookup_seq_none                 : lookupProg prog "seq" = none := rfl
@@ -509,6 +523,26 @@ private theorem evalListN_7 {p : Prog} {n : Nat} {env : Env} {e1 e2 e3 e4 e5 e6 
       Nat.lt_trans hm4 (Nat.lt_succ_self m), Nat.lt_trans hm5 (Nat.lt_succ_self m),
       Nat.lt_trans hm6 (Nat.lt_succ_self m), Nat.lt_trans hm7 (Nat.lt_succ_self m),
       rfl, h1, h2, h3, h4, h5, h6, h7⟩
+
+private theorem evalListN_8 {p : Prog} {n : Nat} {env : Env}
+    {e1 e2 e3 e4 e5 e6 e7 e8 : Expr} {vs : List Val}
+    (h : EvalListN p n env [e1, e2, e3, e4, e5, e6, e7, e8] vs) :
+    ∃ m1 m2 m3 m4 m5 m6 m7 m8 v1 v2 v3 v4 v5 v6 v7 v8,
+      m1 < n ∧ m2 < n ∧ m3 < n ∧ m4 < n ∧ m5 < n ∧ m6 < n ∧ m7 < n ∧ m8 < n ∧
+      vs = [v1, v2, v3, v4, v5, v6, v7, v8] ∧
+      EvalN p m1 env e1 (Result.val v1) ∧ EvalN p m2 env e2 (Result.val v2) ∧
+      EvalN p m3 env e3 (Result.val v3) ∧ EvalN p m4 env e4 (Result.val v4) ∧
+      EvalN p m5 env e5 (Result.val v5) ∧ EvalN p m6 env e6 (Result.val v6) ∧
+      EvalN p m7 env e7 (Result.val v7) ∧ EvalN p m8 env e8 (Result.val v8) := by
+  cases h with | cons m _ _ _ v1 rest h1 hr =>
+    rcases evalListN_7 hr with ⟨m2, m3, m4, m5, m6, m7, m8, v2, v3, v4, v5, v6, v7, v8,
+      hm2, hm3, hm4, hm5, hm6, hm7, hm8, rfl, h2, h3, h4, h5, h6, h7, h8⟩
+    exact ⟨m, m2, m3, m4, m5, m6, m7, m8, v1, v2, v3, v4, v5, v6, v7, v8, Nat.lt_succ_self m,
+      Nat.lt_trans hm2 (Nat.lt_succ_self m), Nat.lt_trans hm3 (Nat.lt_succ_self m),
+      Nat.lt_trans hm4 (Nat.lt_succ_self m), Nat.lt_trans hm5 (Nat.lt_succ_self m),
+      Nat.lt_trans hm6 (Nat.lt_succ_self m), Nat.lt_trans hm7 (Nat.lt_succ_self m),
+      Nat.lt_trans hm8 (Nat.lt_succ_self m),
+      rfl, h1, h2, h3, h4, h5, h6, h7, h8⟩
 
 private theorem evalListN_9 {p : Prog} {n : Nat} {env : Env}
     {e1 e2 e3 e4 e5 e6 e7 e8 e9 : Expr} {vs : List Val}
@@ -1067,6 +1101,20 @@ structure IndProg (p : Prog) (S : IndSem p) : Prop where
   l_compare_rec           : lookupProg p "compare-rec" = some fn_compare_rec
   l_compare_rules         : lookupProg p "compare-rules" = some fn_compare_rules
   l_claimed_expr_eq       : lookupProg p "claimed-expr=" = some fn_claimed_expr_eq
+  l_ctor_fields_for       : lookupProg p "ctor-fields-for" = some fn_ctor_fields_for
+  l_check_ctor_for        : lookupProg p "check-ctor-for" = some fn_check_ctor_for
+  l_check_ctor_list_for   : lookupProg p "check-ctor-list-for" = some fn_check_ctor_list_for
+  l_check_type_ctors_for  : lookupProg p "check-type-ctors-for" = some fn_check_type_ctors_for
+  l_check_ctors_for       : lookupProg p "check-ctors-for" = some fn_check_ctors_for
+  l_generate_recursors_for : lookupProg p "generate-recursors-for" = some fn_generate_recursors_for
+  l_gen_recs_for          : lookupProg p "gen-recs-for" = some fn_gen_recs_for
+  l_gen_rec_for           : lookupProg p "gen-rec-for" = some fn_gen_rec_for
+  l_block_level           : lookupProg p "block-level" = some fn_block_level
+  l_block_impredicative32_p : lookupProg p "block-impredicative32?" = some fn_block_impredicative32_p
+  l_block_large32_p       : lookupProg p "block-large32?" = some fn_block_large32_p
+  l_block_k32_p           : lookupProg p "block-k32?" = some fn_block_k32_p
+  l_validate_flags32      : lookupProg p "validate-flags32" = some fn_validate_flags32
+  l_ctors_of              : lookupProg p "ctors-of" = some fn_ctors_of
   -- Modular contracts for external modules (O-CORE, O-DECL-1, O-LIT-1, O-NEST-1)
   seqSound : ∀ {a b r d},
       lookupProg p "seq" = some d → d.params.length = 2 →
@@ -1232,6 +1280,20 @@ theorem indProg_KCIndSlice (S : IndSem prog) : IndProg prog S where
   l_compare_rec           := lookup_compare_rec
   l_compare_rules         := lookup_compare_rules
   l_claimed_expr_eq       := lookup_claimed_expr_eq
+  l_ctor_fields_for       := lookup_ctor_fields_for
+  l_check_ctor_for        := lookup_check_ctor_for
+  l_check_ctor_list_for   := lookup_check_ctor_list_for
+  l_check_type_ctors_for  := lookup_check_type_ctors_for
+  l_check_ctors_for       := lookup_check_ctors_for
+  l_generate_recursors_for := lookup_generate_recursors_for
+  l_gen_recs_for          := lookup_gen_recs_for
+  l_gen_rec_for           := lookup_gen_rec_for
+  l_block_level           := lookup_block_level
+  l_block_impredicative32_p := lookup_block_impredicative32_p
+  l_block_large32_p       := lookup_block_large32_p
+  l_block_k32_p           := lookup_block_k32_p
+  l_validate_flags32      := lookup_validate_flags32
+  l_ctors_of              := lookup_ctors_of
   seqSound                := fun hl => by rw [lookup_seq_none] at hl; cases hl
   whnfSound               := fun hl => by rw [lookup_whnf_none] at hl; cases hl
   defeqSound              := fun hl => by rw [lookup_defeq_none] at hl; cases hl
@@ -2823,27 +2885,31 @@ private theorem eval_reverse_inv {p : Prog} {S : IndSem p} (hp : IndProg p S)
   rcases eval_to_evalN hb with ⟨n, hn⟩
   exact evalN_reverse_onto_inv hp n (acc := []) hn
 
-private theorem evalN_ctor_fields_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
-    ∀ n {E Δ Γ blk ty sf res lvls poss : Val} {accL accP : List Val},
-    EvalN p n [("s", Val.con "Scope" [E, Δ, Γ]), ("blk", blk), ("ty", ty),
+private theorem evalN_ctor_fields_for_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {E Δ Γ us np names pctx lvl types ctors allowHigher ty sf res lvls poss : Val} {accL accP : List Val},
+    (allowHigher = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" [])) →
+    EvalN p n [("s", Val.con "Scope" [E, Δ, Γ]),
+               ("blk", Val.con "Block" [us, np, names, pctx, lvl, types, ctors]),
+               ("allow-higher", allowHigher), ("ty", ty),
                ("lvls", encodeList accL), ("poss", encodeList accP)]
-      fn_ctor_fields.body (Result.val (Val.con "Fields" [sf, res, lvls, poss])) →
+      fn_ctor_fields_for.body (Result.val (Val.con "Fields" [sf, res, lvls, poss])) →
     ∃ fL fP,
       lvls = encodeList (accL.reverse ++ fL) ∧
       poss = encodeList (accP.reverse ++ fP) ∧
-      CtorFieldsOk p S (Val.con "Scope" [E, Δ, Γ]) blk ty sf res fL fP := by
+      CtorFieldsOk p S (Val.con "Scope" [E, Δ, Γ])
+        (Val.con "Block" [us, np, names, pctx, lvl, types, ctors]) ty sf res fL fP := by
   intro n
   induction n using Nat.strongRecOn with
   | ind n ih =>
-    intro E Δ Γ blk ty sf res lvls poss accL accP h
+    intro E Δ Γ us np names pctx lvl types ctors allowHigher ty sf res lvls poss accL accP hallow h
     rcases evalN_matchE_inv h with ⟨_, vty, rfl, hvty, hmty⟩
     obtain rfl := evalN_var_eq hvty rfl
     rcases matchN_con_inv hmty with ⟨_, pargs, rfl, rfl, hplen, hbpi⟩ | ⟨_, rfl, hne, hmdef⟩
     · rcases pargs with _ | ⟨d, _ | ⟨b, _ | _⟩⟩ <;> try (cases hplen)
       rcases evalN_matchE_inv hbpi with ⟨_, vblk, rfl, hvblk, hmblk⟩
       obtain rfl := evalN_var_eq hvblk rfl
-      rcases matchN_con_inv hmblk with ⟨_, bargs, rfl, rfl, hblen, hb1⟩ | ⟨_, _, _, hnil⟩
-      · rcases bargs with _ | ⟨us, _ | ⟨npv, _ | ⟨names, _ | ⟨pctx, _ | ⟨lvl, _ | ⟨types, _ | ⟨ctors, _ | _⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hblen)
+      rcases matchN_con_inv hmblk with ⟨_, bargs, rfl, hbv, _, hb1⟩ | ⟨_, _, hneB, _⟩
+      · injection hbv with _ hba; subst hba
         rcases evalN_letE_inv hb1 with ⟨_, sl, rfl, hsl, hb2⟩
         rcases evalN_global_inv hsl with ⟨_, vsu, du, _, hvsu, hlu, hlenu, hbu⟩
         rcases evalListN_2 hvsu with ⟨_, _, es1, es2, _, _, rfl, hes1, hes2⟩
@@ -2853,20 +2919,15 @@ private theorem evalN_ctor_fields_sound {p : Prog} {S : IndSem p} (hp : IndProg 
         obtain rfl := evalN_var_eq his1 rfl; obtain rfl := evalN_var_eq his2 rfl
         have hty := hp.inferSound hli hleni (evalN_to_eval hbi)
         have hsort := hp.ensureSortSound hlu hlenu (evalN_to_eval hbu)
-        -- Universe check (I-UNIV): `or (level-equiv lvl (Zero)) (level<= sl lvl)`
+        -- Universe check (I-UNIV): `or allow-higher (level<= sl lvl)`
         rcases evalN_letE_inv hb2 with ⟨_, _, rfl, huniv, hb3⟩
         have hlv_ok : S.LevelEquiv lvl (Val.con "Zero" []) ∨ S.LevelLeq sl lvl := by
           rcases evalN_matchE_inv huniv with ⟨_, vor, _, hvor, hmor⟩
           rcases matchN_bool_inv hmor with ⟨_, _, ⟨rfl, _⟩ | ⟨rfl, hab⟩⟩
-          · -- `or` is desugared as match on `level-equiv lvl (Zero)`
-            rcases evalN_matchE_inv hvor with ⟨_, vle, _, hvle, hmle⟩
-            rcases matchN_bool_inv hmle with ⟨_, _, ⟨rfl, _⟩ | ⟨rfl, hleF⟩⟩
-            · rcases evalN_global_inv hvle with ⟨_, vsle, dle, _, hvsle, hlle, _, hble⟩
-              rw [hp.l_level_equiv] at hlle; injection hlle with hdle; subst hdle
-              rcases evalListN_2 hvsle with ⟨_, _, le1, le2, _, _, rfl, hle1, hle2⟩
-              obtain rfl := evalN_var_eq hle1 rfl
-              rcases evalN_con_inv hle2 with ⟨_, vsz, _, hvsz, rfl⟩; obtain rfl := evalListN_0 hvsz
-              exact Or.inl (S.levelEquivSound (evalN_to_eval hble))
+          · rcases evalN_matchE_inv hvor with ⟨_, vah, _, hvah, hmah⟩
+            obtain rfl := evalN_var_eq hvah rfl
+            rcases matchN_bool_inv hmah with ⟨_, _, ⟨rfl, _⟩ | ⟨rfl, hleF⟩⟩
+            · exact Or.inl (hallow rfl)
             · rcases evalN_global_inv hleF with ⟨_, vslq, dlq, _, hvslq, hllq, _, hblq⟩
               rw [hp.l_level_lt_eq] at hllq; injection hllq with hdlq; subst hdlq
               rcases evalListN_2 hvslq with ⟨_, _, lq1, lq2, _, _, rfl, hlq1, hlq2⟩
@@ -2887,23 +2948,23 @@ private theorem evalN_ctor_fields_sound {p : Prog} {S : IndSem p} (hp : IndProg 
         rw [hp.l_scope_depth] at hld; injection hld with hdd; subst hdd
         rcases evalListN_1 hvsd with ⟨_, sd1, _, rfl, hsd1⟩; obtain rfl := evalN_var_eq hsd1 rfl
         rcases evalN_global_inv hb5 with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
-        rw [hp.l_ctor_fields] at hlg; injection hlg with hdg; subst hdg
-        rcases evalListN_5 hvsg with ⟨_, _, _, _, _, g1, g2, g3, g4, g5, _, _, _, _, _, rfl, hg1, hg2, hg3, hg4, hg5⟩
-        obtain rfl := evalN_var_eq hg2 rfl
+        rw [hp.l_ctor_fields_for] at hlg; injection hlg with hdg; subst hdg
+        rcases evalListN_6 hvsg with ⟨_, _, _, _, _, _, g1, g2, g3, g4, g5, g6, _, _, _, _, _, _, rfl, hg1, hg2, hg3, hg4, hg5, hg6⟩
+        obtain rfl := evalN_var_eq hg2 rfl; obtain rfl := evalN_var_eq hg3 rfl
         rcases evalN_global_inv hg1 with ⟨_, vsp1, dp1, _, hvsp1, hlp1, _, hbp1⟩
         rw [hp.l_scope_push] at hlp1; injection hlp1 with hdp1; subst hdp1
         rcases evalListN_2 hvsp1 with ⟨_, _, sp1, sp2, _, _, rfl, hsp1, hsp2⟩
         obtain rfl := evalN_var_eq hsp1 rfl
         rcases evalN_con_inv hsp2 with ⟨_, vld, _, hvld, rfl⟩
         rcases evalListN_1 hvld with ⟨_, vd1, _, rfl, hvd1⟩; obtain rfl := evalN_var_eq hvd1 rfl
-        rcases evalN_global_inv hg3 with ⟨_, vso, do1, _, hvso, hlo, _, hbo⟩
+        rcases evalN_global_inv hg4 with ⟨_, vso, do1, _, hvso, hlo, _, hbo⟩
         rw [hp.l_open_body] at hlo; injection hlo with hdo1; subst hdo1
         rcases evalListN_2 hvso with ⟨_, _, ob1, ob2, _, _, rfl, hob1, hob2⟩
         obtain rfl := evalN_var_eq hob1 rfl; obtain rfl := evalN_var_eq hob2 rfl
-        rcases evalN_con_inv hg4 with ⟨_, vscL, _, hvscL, rfl⟩
+        rcases evalN_con_inv hg5 with ⟨_, vscL, _, hvscL, rfl⟩
         rcases evalListN_2 hvscL with ⟨_, _, cl1, cl2, _, _, rfl, hcl1, hcl2⟩
         obtain rfl := evalN_var_eq hcl1 rfl; obtain rfl := evalN_var_eq hcl2 rfl
-        rcases evalN_con_inv hg5 with ⟨_, vscP, _, hvscP, rfl⟩
+        rcases evalN_con_inv hg6 with ⟨_, vscP, _, hvscP, rfl⟩
         rcases evalListN_2 hvscP with ⟨_, _, cp1, cp2, _, _, rfl, hcp1, hcp2⟩
         obtain rfl := evalN_var_eq hcp1 rfl; obtain rfl := evalN_var_eq hcp2 rfl
         rcases eval_scope_push_inv (evalN_to_eval hbp1) with ⟨E', Δ', dx, es', hseq, hreq⟩
@@ -2911,18 +2972,19 @@ private theorem evalN_ctor_fields_sound {p : Prog} {S : IndSem p} (hp : IndProg 
         injection hargs3 with hΔ hargs4; subst hE; subst hΔ
         have hbg' : EvalN p mg
             [("s", Val.con "Scope" [E, Δ, Val.con "Ctx" [Val.int (dx + 1), Val.con "Cons" [Val.con "LocalDecl" [d], es']]]),
-             ("blk", Val.con "Block" [us, npv, names, pctx, lvl, types, ctors]),
-             ("ty", g3), ("lvls", encodeList (sl :: accL)), ("poss", encodeList (pos :: accP))]
-            fn_ctor_fields.body (Result.val (Val.con "Fields" [sf, res, lvls, poss])) := by
+             ("blk", Val.con "Block" [us, np, names, pctx, lvl, types, ctors]),
+             ("allow-higher", allowHigher), ("ty", g4),
+             ("lvls", encodeList (sl :: accL)), ("poss", encodeList (pos :: accP))]
+            fn_ctor_fields_for.body (Result.val (Val.con "Fields" [sf, res, lvls, poss])) := by
           rw [← hreq]; exact hbg
-        rcases ih mg (by omega) hbg' with ⟨fL, fP, hlvls, hposs, hcf⟩
+        rcases ih mg (by omega) hallow hbg' with ⟨fL, fP, hlvls, hposs, hcf⟩
         rw [← hreq] at hcf
         refine ⟨sl :: fL, pos :: fP, ?_, ?_,
-          CtorFieldsOk.field E Δ Γ us npv names pctx lvl types ctors d b es2 sl pos g1 kv g3 sf res fL fP
+          CtorFieldsOk.field E Δ Γ us np names pctx lvl types ctors d b es2 sl pos g1 kv g4 sf res fL fP
             hty hsort hlv_ok hpos_ok (evalN_to_eval hbp1) (evalN_to_eval hbd) (evalN_to_eval hbo) hcf⟩
         · simpa [List.reverse_cons, List.append_assoc] using hlvls
         · simpa [List.reverse_cons, List.append_assoc] using hposs
-      · cases hnil
+      · exact absurd rfl (hneB [us, np, names, pctx, lvl, types, ctors] rfl)
     · rcases matchN_default_inv hmdef with ⟨_, _, hb⟩
       rcases evalN_con_inv hb with ⟨_, vsc, _, hvsc, hfld⟩
       rcases evalListN_4 hvsc with ⟨_, _, _, _, c1, c2, c3, c4, _, _, _, _, rfl, hc1, hc2, hc3, hc4⟩
@@ -2939,7 +3001,7 @@ private theorem evalN_ctor_fields_sound {p : Prog} {S : IndSem p} (hp : IndProg 
       injection hfa3 with hlv hfa4; injection hfa4 with hpo _
       subst hsf; subst hres; subst hlv; subst hpo
       exact ⟨[], [], by simp [hrL], by simp [hrP],
-        CtorFieldsOk.done _ blk res (fun d0 b0 heq => absurd rfl (hne [d0, b0] heq))⟩
+        CtorFieldsOk.done _ _ res (fun d0 b0 heq => absurd rfl (hne [d0, b0] heq))⟩
 
 /-- **O-IND-2 (Universe Bounds & Positivity of Fields, I-UNIV & I-POS):**
     Soundness of `ctor-fields`. -/
@@ -2951,8 +3013,26 @@ theorem O_IND_2_ctor_fields_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
     ∃ fL fP,
       lvls = encodeList fL ∧ poss = encodeList fP ∧
       CtorFieldsOk p S (Val.con "Scope" [E, Δ, Γ]) blk ty sf res fL fP := by
-  rcases eval_to_evalN h with ⟨n, hn⟩
-  simpa [encodeList] using evalN_ctor_fields_sound hp n (accL := []) (accP := []) hn
+  rcases eval_matchE_inv h with ⟨vblk, hvblk, hmblk⟩
+  obtain rfl := eval_var_eq hvblk rfl
+  rcases match_con_inv hmblk with ⟨bargs, rfl, hblen, hb⟩ | ⟨_, hnil⟩
+  · rcases bargs with _ | ⟨us, _ | ⟨np, _ | ⟨names, _ | ⟨pctx, _ | ⟨lvl, _ | ⟨types, _ | ⟨ctors, _ | _⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hblen)
+    rcases eval_global_inv hb with ⟨vs, d, hvs, hl, _, hb2⟩
+    rw [hp.l_ctor_fields_for] at hl; injection hl with hd; subst hd
+    rcases evalList_6 hvs with ⟨a1, a2, a3, a4, a5, a6, rfl, ha1, ha2, ha3, ha4, ha5, ha6⟩
+    obtain rfl := eval_var_eq ha1 rfl; obtain rfl := eval_var_eq ha2 rfl
+    obtain rfl := eval_var_eq ha4 rfl; obtain rfl := eval_var_eq ha5 rfl; obtain rfl := eval_var_eq ha6 rfl
+    have hallow : a3 = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" []) := by
+      intro hT; subst hT
+      rcases eval_global_inv ha3 with ⟨vsle, dle, hvsle, hlle, _, hble⟩
+      rw [hp.l_level_equiv] at hlle; injection hlle with hdle; subst hdle
+      rcases evalList_2 hvsle with ⟨l1, l2, rfl, hl1, hl2⟩
+      obtain rfl := eval_var_eq hl1 rfl
+      rcases eval_con_inv hl2 with ⟨vsz, hvsz, rfl⟩; obtain rfl := evalList_0 hvsz
+      exact S.levelEquivSound hble
+    rcases eval_to_evalN hb2 with ⟨n, hn⟩
+    simpa [encodeList] using evalN_ctor_fields_for_sound hp n (accL := []) (accP := []) hallow hn
+  · cases hnil
 
 /-- Postcondition of `check-ctor` (O-IND-2, I-CTOR / I-UNIV / I-POS / I-RESULT). -/
 def CtorCheckedOk (p : Prog) (S : IndSem p) (E1 blk : Val) (owner : Int) (tname cidx c info : Val) : Prop :=
@@ -3015,13 +3095,15 @@ private theorem eval_check_result_sound {p : Prog} {S : IndSem p} (hp : IndProg 
     · exact False.elim (eval_abort_val_false hab)
   · cases hmdef with | default _ _ _ _ _ hab => exact False.elim (eval_abort_val_false hab)
 
-private theorem eval_check_ctor_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
-    {E1 us : Val} {np : Int} {names pctx lvl types ctors : Val}
+private theorem eval_check_ctor_for_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
+    {E1 us : Val} {np : Int} {names pctx lvl types ctors allowHigher : Val}
     {owner : Int} {tname cidx c info : Val}
+    (hallow : allowHigher = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" []))
     (h : Eval p [("env1", E1),
                  ("blk", Val.con "Block" [us, Val.int np, names, pctx, lvl, types, ctors]),
+                 ("allow-higher", allowHigher),
                  ("owner", Val.int owner), ("tname", tname), ("cidx", cidx), ("c", c)]
-      fn_check_ctor.body (Result.val info)) :
+      fn_check_ctor_for.body (Result.val info)) :
     CtorCheckedOk p S E1 (Val.con "Block" [us, Val.int np, names, pctx, lvl, types, ctors])
       owner tname cidx c info := by
   rcases eval_matchE_inv h with ⟨vblk, hvblk, hmblk⟩
@@ -3062,17 +3144,20 @@ private theorem eval_check_ctor_sound {p : Prog} {S : IndSem p} (hp : IndProg p 
       have hcp_ok := evalN_ctor_params_sound hp ncp hbcpN
       rcases eval_matchE_inv hb5 with ⟨vcf, hvcf, hmcf⟩
       rcases eval_global_inv hvcf with ⟨vscf, dcf, hvscf, hlcf, _, hbcf⟩
-      rw [hp.l_ctor_fields] at hlcf; injection hlcf with hdcf; subst hdcf
-      rcases evalList_5 hvscf with ⟨cf1, cf2, cf3, cf4, cf5, rfl, hcf1, hcf2, hcf3, hcf4, hcf5⟩
-      obtain rfl := eval_var_eq hcf2 rfl; obtain rfl := eval_var_eq hcf3 rfl
+      rw [hp.l_ctor_fields_for] at hlcf; injection hlcf with hdcf; subst hdcf
+      rcases evalList_6 hvscf with ⟨cf1, cf2, cf3, cf4, cf5, cf6, rfl, hcf1, hcf2, hcf3, hcf4, hcf5, hcf6⟩
+      obtain rfl := eval_var_eq hcf2 rfl; obtain rfl := eval_var_eq hcf3 rfl; obtain rfl := eval_var_eq hcf4 rfl
       rcases eval_con_inv hcf1 with ⟨vss2, hvss2, rfl⟩
       rcases evalList_3 hvss2 with ⟨s2a, s2b, s2c, rfl, hs2a, hs2b, hs2c⟩
       obtain rfl := eval_var_eq hs2a rfl; obtain rfl := eval_var_eq hs2b rfl; obtain rfl := eval_var_eq hs2c rfl
-      rcases eval_con_inv hcf4 with ⟨vn1, hvn1, rfl⟩; obtain rfl := evalList_0 hvn1
-      rcases eval_con_inv hcf5 with ⟨vn2, hvn2, rfl⟩; obtain rfl := evalList_0 hvn2
+      rcases eval_con_inv hcf5 with ⟨vn1, hvn1, rfl⟩; obtain rfl := evalList_0 hvn1
+      rcases eval_con_inv hcf6 with ⟨vn2, hvn2, rfl⟩; obtain rfl := evalList_0 hvn2
       rcases match_con_inv hmcf with ⟨fargs, rfl, hflen, hb6⟩ | ⟨_, hnil2⟩
       · rcases fargs with _ | ⟨sf, _ | ⟨res, _ | ⟨lvls, _ | ⟨poss, _ | _⟩⟩⟩⟩ <;> try (cases hflen)
-        rcases O_IND_2_ctor_fields_sound hp hbcf with ⟨fL, fP, rfl, rfl, hcf_ok⟩
+        rcases eval_to_evalN hbcf with ⟨ncf, hbcfN⟩
+        rcases evalN_ctor_fields_for_sound hp ncf (accL := []) (accP := []) hallow hbcfN with ⟨fL, fP, hlv_eq, hpo_eq, hcf_ok⟩
+        simp only [List.reverse_nil, List.nil_append] at hlv_eq hpo_eq
+        subst hlv_eq; subst hpo_eq
         rcases eval_letE_inv hb6 with ⟨idx, hidx, hb7⟩
         rcases eval_global_inv hidx with ⟨vscr, dcr, hvscr, hlcr, _, hbcr⟩
         rw [hp.l_check_result] at hlcr; injection hlcr with hdcr; subst hdcr
@@ -3131,13 +3216,15 @@ private theorem evalN_append_inv {p : Prog} {S : IndSem p} (hp : IndProg p S) :
           rw [ih mg (by omega) hbg]; rfl
         · exact absurd rfl (hne [hd, encodeList tl] rfl)
 
-private theorem evalN_check_ctor_list_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
-    ∀ n {E1 us : Val} {np : Int} {names pctx lvl types ctors : Val}
+private theorem evalN_check_ctor_list_for_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {E1 us : Val} {np : Int} {names pctx lvl types ctors allowHigher : Val}
       {owner : Int} {tname : Val} {cidx : Int} {cs : List Val} {r : Val},
+    (allowHigher = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" [])) →
     EvalN p n [("env1", E1),
                ("blk", Val.con "Block" [us, Val.int np, names, pctx, lvl, types, ctors]),
+               ("allow-higher", allowHigher),
                ("owner", Val.int owner), ("tname", tname), ("cidx", Val.int cidx), ("cs", encodeList cs)]
-      fn_check_ctor_list.body (Result.val r) →
+      fn_check_ctor_list_for.body (Result.val r) →
     ∃ infos, r = encodeList infos ∧ infos.length = cs.length ∧
       (∀ c ∈ cs, ∃ (ci : Int) (info : Val),
         info ∈ infos ∧ CtorCheckedOk p S E1
@@ -3148,7 +3235,7 @@ private theorem evalN_check_ctor_list_sound {p : Prog} {S : IndSem p} (hp : IndP
   intro n
   induction n using Nat.strongRecOn with
   | ind n ih =>
-    intro E1 us np names pctx lvl types ctors owner tname cidx cs r h
+    intro E1 us np names pctx lvl types ctors allowHigher owner tname cidx cs r hallow h
     rcases evalN_matchE_inv h with ⟨_, vcs, rfl, hvcs, hm⟩
     obtain rfl := evalN_var_eq hvcs rfl
     cases cs with
@@ -3165,26 +3252,27 @@ private theorem evalN_check_ctor_list_sound {p : Prog} {S : IndSem p} (hp : IndP
         · injection hv with _ hargs; subst hargs
           rcases evalN_letE_inv hb with ⟨_, info, rfl, hinfo, hb2⟩
           rcases evalN_global_inv hinfo with ⟨_, vsc, dc, _, hvsc, hlc, _, hbc⟩
-          rw [hp.l_check_ctor] at hlc; injection hlc with hdc; subst hdc
-          rcases evalListN_6 hvsc with ⟨_, _, _, _, _, _, a1', a2', a3', a4', a5', a6', _, _, _, _, _, _, rfl, ha1', ha2', ha3', ha4', ha5', ha6'⟩
+          rw [hp.l_check_ctor_for] at hlc; injection hlc with hdc; subst hdc
+          rcases evalListN_7 hvsc with ⟨_, _, _, _, _, _, _, a1', a2', a3', a4', a5', a6', a7', _, _, _, _, _, _, _, rfl, ha1', ha2', ha3', ha4', ha5', ha6', ha7'⟩
           obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_var_eq ha2' rfl
           obtain rfl := evalN_var_eq ha3' rfl; obtain rfl := evalN_var_eq ha4' rfl
-          obtain rfl := evalN_var_eq ha5' rfl; obtain rfl := evalN_var_eq ha6' rfl
-          have hc_ok := eval_check_ctor_sound hp (evalN_to_eval hbc)
+          obtain rfl := evalN_var_eq ha5' rfl; obtain rfl := evalN_var_eq ha6' rfl; obtain rfl := evalN_var_eq ha7' rfl
+          have hc_ok := eval_check_ctor_for_sound hp hallow (evalN_to_eval hbc)
           rcases evalN_con_inv hb2 with ⟨_, vcons, _, hvcons, rfl⟩
           rcases evalListN_2 hvcons with ⟨_, _, c1, c2, _, _, rfl, hc1, hc2⟩
           obtain rfl := evalN_var_eq hc1 rfl
           rcases evalN_global_inv hc2 with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
-          rw [hp.l_check_ctor_list] at hlg; injection hlg with hdg; subst hdg
-          rcases evalListN_6 hvsg with ⟨_, _, _, _, _, _, g1, g2, g3, g4, g5, g6, _, _, _, _, _, _, rfl, hg1, hg2, hg3, hg4, hg5, hg6⟩
+          rw [hp.l_check_ctor_list_for] at hlg; injection hlg with hdg; subst hdg
+          rcases evalListN_7 hvsg with ⟨_, _, _, _, _, _, _, g1, g2, g3, g4, g5, g6, g7, _, _, _, _, _, _, _, rfl, hg1, hg2, hg3, hg4, hg5, hg6, hg7⟩
           obtain rfl := evalN_var_eq hg1 rfl; obtain rfl := evalN_var_eq hg2 rfl
-          obtain rfl := evalN_var_eq hg3 rfl; obtain rfl := evalN_var_eq hg4 rfl; obtain rfl := evalN_var_eq hg6 rfl
-          rcases evalN_prim_inv hg5 with ⟨_, vsa, _, hvsa, hpa⟩
+          obtain rfl := evalN_var_eq hg3 rfl; obtain rfl := evalN_var_eq hg4 rfl
+          obtain rfl := evalN_var_eq hg5 rfl; obtain rfl := evalN_var_eq hg7 rfl
+          rcases evalN_prim_inv hg6 with ⟨_, vsa, _, hvsa, hpa⟩
           rcases evalListN_2 hvsa with ⟨_, _, p1, p2, _, _, rfl, hp1, hp2⟩
           obtain rfl := evalN_var_eq hp1 rfl; obtain rfl := evalN_int_inv hp2
           rcases eval_prim_add_inv hpa with ⟨x, y, hx, hy, rfl⟩
           injection hx with hx'; injection hy with hy'; subst hx'; subst hy'
-          rcases ih mg (by omega) hbg with ⟨infos, rfl, hlen', hall, hback⟩
+          rcases ih mg (by omega) hallow hbg with ⟨infos, rfl, hlen', hall, hback⟩
           refine ⟨info :: infos, rfl, by simp [hlen'], fun c' hc' => ?_, fun info' hi' => ?_⟩
           · cases hc' with
             | head => exact ⟨cidx, info, List.mem_cons_self, hc_ok⟩
@@ -3198,13 +3286,15 @@ private theorem evalN_check_ctor_list_sound {p : Prog} {S : IndSem p} (hp : IndP
               exact ⟨c', List.mem_cons_of_mem c hc', ci', hok'⟩
         · exact absurd rfl (hne [c, encodeList rest] rfl)
 
-private theorem evalN_check_type_ctors_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
-    ∀ n {E1 us : Val} {np : Int} {names pctx lvl types ctors : Val}
+private theorem evalN_check_type_ctors_for_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {E1 us : Val} {np : Int} {names pctx lvl types ctors allowHigher : Val}
       {j : Int} {ts : List Val} {r : Val},
+    (allowHigher = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" [])) →
     EvalN p n [("env1", E1),
                ("blk", Val.con "Block" [us, Val.int np, names, pctx, lvl, types, ctors]),
+               ("allow-higher", allowHigher),
                ("j", Val.int j), ("types", encodeList ts)]
-      fn_check_type_ctors.body (Result.val r) →
+      fn_check_type_ctors_for.body (Result.val r) →
     ∃ infos, r = encodeList infos ∧
       (∀ t ∈ ts, ∃ tn ty tele nidx csL,
         t = Val.con "TypeInfo" [tn, ty, tele, nidx, encodeList csL] ∧
@@ -3218,7 +3308,7 @@ private theorem evalN_check_type_ctors_sound {p : Prog} {S : IndSem p} (hp : Ind
   intro n
   induction n using Nat.strongRecOn with
   | ind n ih =>
-    intro E1 us np names pctx lvl types ctors j ts r h
+    intro E1 us np names pctx lvl types ctors allowHigher j ts r hallow h
     rcases evalN_matchE_inv h with ⟨_, vts, rfl, hvts, hm⟩
     obtain rfl := evalN_var_eq hvts rfl
     cases ts with
@@ -3241,18 +3331,18 @@ private theorem evalN_check_type_ctors_sound {p : Prog} {S : IndSem p} (hp : Ind
             rw [hp.l_append] at hlap; injection hlap with hdap; subst hdap
             rcases evalListN_2 hvsap with ⟨_, _, ap1, ap2, _, _, rfl, hap1, hap2⟩
             rcases evalN_global_inv hap1 with ⟨mcl, vscl, dcl, _, hvscl, hlcl, _, hbcl⟩
-            rw [hp.l_check_ctor_list] at hlcl; injection hlcl with hdcl; subst hdcl
-            rcases evalListN_6 hvscl with ⟨_, _, _, _, _, _, c1, c2, c3, c4, c5, c6, _, _, _, _, _, _, rfl, hc1, hc2, hc3, hc4, hc5, hc6⟩
+            rw [hp.l_check_ctor_list_for] at hlcl; injection hlcl with hdcl; subst hdcl
+            rcases evalListN_7 hvscl with ⟨_, _, _, _, _, _, _, c1, c2, c3, c4, c5, c6, c7, _, _, _, _, _, _, _, rfl, hc1, hc2, hc3, hc4, hc5, hc6, hc7⟩
             obtain rfl := evalN_var_eq hc1 rfl; obtain rfl := evalN_var_eq hc2 rfl
             obtain rfl := evalN_var_eq hc3 rfl; obtain rfl := evalN_var_eq hc4 rfl
-            obtain rfl := evalN_int_inv hc5; obtain rfl := evalN_var_eq hc6 rfl
+            obtain rfl := evalN_var_eq hc5 rfl; obtain rfl := evalN_int_inv hc6; obtain rfl := evalN_var_eq hc7 rfl
             have hcs_list : ∃ csL, cs = encodeList csL := by
-              have aux : ∀ m0 {E1' blk' o' tn' ci' cs' r' : Val},
-                  EvalN p m0 [("env1", E1'), ("blk", blk'), ("owner", o'), ("tname", tn'), ("cidx", ci'), ("cs", cs')]
-                    fn_check_ctor_list.body (Result.val r') → ∃ csL, cs' = encodeList csL := by
+              have aux : ∀ m0 {E1' blk' ah' o' tn' ci' cs' r' : Val},
+                  EvalN p m0 [("env1", E1'), ("blk", blk'), ("allow-higher", ah'), ("owner", o'), ("tname", tn'), ("cidx", ci'), ("cs", cs')]
+                    fn_check_ctor_list_for.body (Result.val r') → ∃ csL, cs' = encodeList csL := by
                 intro m0; induction m0 using Nat.strongRecOn with
                 | ind m0 ihm =>
-                  intro E1' blk' o' tn' ci' cs' r' h0
+                  intro E1' blk' ah' o' tn' ci' cs' r' h0
                   rcases evalN_matchE_inv h0 with ⟨_, v0, rfl, hv0, hm0⟩
                   obtain rfl := evalN_var_eq hv0 rfl
                   rcases matchN_con_inv hm0 with ⟨_, a0, rfl, rfl, hl0, _⟩ | ⟨_, rfl, _, hm0'⟩
@@ -3265,25 +3355,26 @@ private theorem evalN_check_type_ctors_sound {p : Prog} {S : IndSem p} (hp : Ind
                       rcases evalN_con_inv hb0' with ⟨_, vc0, _, hvc0, _⟩
                       rcases evalListN_2 hvc0 with ⟨_, _, _, g0, _, _, rfl, _, hg0⟩
                       rcases evalN_global_inv hg0 with ⟨mg0, vsg0, dg0, rfl, hvsg0, hlg0, _, hbg0⟩
-                      rw [hp.l_check_ctor_list] at hlg0; injection hlg0 with hdg0; subst hdg0
-                      rcases evalListN_6 hvsg0 with ⟨_, _, _, _, _, _, _, _, _, _, _, cr', _, _, _, _, _, _, rfl, _, _, _, _, _, hcr'⟩
+                      rw [hp.l_check_ctor_list_for] at hlg0; injection hlg0 with hdg0; subst hdg0
+                      rcases evalListN_7 hvsg0 with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, cr', _, _, _, _, _, _, _, rfl, _, _, _, _, _, _, hcr'⟩
                       obtain rfl := evalN_var_eq hcr' rfl
                       rcases ihm mg0 (by omega) hbg0 with ⟨restL, rfl⟩
                       exact ⟨cc :: restL, rfl⟩
                     · cases hnil0
               exact aux mcl hbcl
             rcases hcs_list with ⟨csL, rfl⟩
-            rcases evalN_check_ctor_list_sound hp mcl hbcl with ⟨infos1, rfl, _, hall1, hback1⟩
+            rcases evalN_check_ctor_list_for_sound hp mcl hallow hbcl with ⟨infos1, rfl, _, hall1, hback1⟩
             rcases evalN_global_inv hap2 with ⟨mrest, vsr, dr, _, hvsr, hlr, _, hbr⟩
-            rw [hp.l_check_type_ctors] at hlr; injection hlr with hdr; subst hdr
-            rcases evalListN_4 hvsr with ⟨_, _, _, _, r1, r2, r3, r4, _, _, _, _, rfl, hr1, hr2, hr3, hr4⟩
-            obtain rfl := evalN_var_eq hr1 rfl; obtain rfl := evalN_var_eq hr2 rfl; obtain rfl := evalN_var_eq hr4 rfl
-            rcases evalN_prim_inv hr3 with ⟨_, vsa, _, hvsa, hpa⟩
+            rw [hp.l_check_type_ctors_for] at hlr; injection hlr with hdr; subst hdr
+            rcases evalListN_5 hvsr with ⟨_, _, _, _, _, r1, r2, r3, r4, r5, _, _, _, _, _, rfl, hr1, hr2, hr3, hr4, hr5⟩
+            obtain rfl := evalN_var_eq hr1 rfl; obtain rfl := evalN_var_eq hr2 rfl
+            obtain rfl := evalN_var_eq hr3 rfl; obtain rfl := evalN_var_eq hr5 rfl
+            rcases evalN_prim_inv hr4 with ⟨_, vsa, _, hvsa, hpa⟩
             rcases evalListN_2 hvsa with ⟨_, _, p1, p2, _, _, rfl, hp1, hp2⟩
             obtain rfl := evalN_var_eq hp1 rfl; obtain rfl := evalN_int_inv hp2
             rcases eval_prim_add_inv hpa with ⟨x, y, hx, hy, rfl⟩
             injection hx with hx'; injection hy with hy'; subst hx'; subst hy'
-            rcases ih mrest (by omega) hbr with ⟨infos2, rfl, hall2, hback2⟩
+            rcases ih mrest (by omega) hallow hbr with ⟨infos2, rfl, hall2, hback2⟩
             have happ := evalN_append_inv hp _ hbap
             refine ⟨infos1 ++ infos2, happ, fun t' ht' => ?_, fun info' hi' => ?_⟩
             · cases ht' with
@@ -3303,6 +3394,38 @@ private theorem evalN_check_type_ctors_sound {p : Prog} {S : IndSem p} (hp : Ind
                 exact ⟨t', List.mem_cons_of_mem _ ht', tn', ty', tele', nidx', csL', c, hteq, hc, ow, ci, hok⟩
           · cases hnil
         · exact absurd rfl (hne [t, encodeList rest] rfl)
+
+private theorem eval_check_ctors_for_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
+    {E1 us : Val} {np : Int} {names pctx lvl : Val} {ts : List Val} {ctors allowHigher r : Val}
+    (hallow : allowHigher = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" []))
+    (h : Eval p [("env1", E1),
+                 ("blk", Val.con "Block" [us, Val.int np, names, pctx, lvl, encodeList ts, ctors]),
+                 ("allow-higher", allowHigher)]
+      fn_check_ctors_for.body (Result.val r)) :
+    ∃ infos, r = encodeList infos ∧
+      (∀ t ∈ ts, ∃ tn ty tele nidx csL,
+        t = Val.con "TypeInfo" [tn, ty, tele, nidx, encodeList csL] ∧
+        ∀ c ∈ csL, ∃ (owner ci : Int) (info : Val),
+          info ∈ infos ∧ CtorCheckedOk p S E1
+            (Val.con "Block" [us, Val.int np, names, pctx, lvl, encodeList ts, ctors])
+            owner tn (Val.int ci) c info) ∧
+      (∀ info ∈ infos, ∃ t ∈ ts, ∃ tn ty tele nidx csL c,
+        t = Val.con "TypeInfo" [tn, ty, tele, nidx, encodeList csL] ∧ c ∈ csL ∧
+        ∃ (owner ci : Int), CtorCheckedOk p S E1
+          (Val.con "Block" [us, Val.int np, names, pctx, lvl, encodeList ts, ctors])
+          owner tn (Val.int ci) c info) := by
+  rcases eval_matchE_inv h with ⟨vblk, hvblk, hmblk⟩
+  obtain rfl := eval_var_eq hvblk rfl
+  rcases match_con_inv hmblk with ⟨bargs, hv, _, hb⟩ | ⟨hne, _⟩
+  · injection hv with _ hba; subst hba
+    rcases eval_global_inv hb with ⟨vs, d, hvs, hl, _, hb2⟩
+    rw [hp.l_check_type_ctors_for] at hl; injection hl with hd; subst hd
+    rcases evalList_5 hvs with ⟨a1, a2, a3, a4, a5, rfl, ha1, ha2, ha3, ha4, ha5⟩
+    obtain rfl := eval_var_eq ha1 rfl; obtain rfl := eval_var_eq ha2 rfl
+    obtain rfl := eval_var_eq ha3 rfl; obtain rfl := eval_int_inv ha4; obtain rfl := eval_var_eq ha5 rfl
+    rcases eval_to_evalN hb2 with ⟨n, hn⟩
+    exact evalN_check_type_ctors_for_sound hp n hallow hn
+  · exact absurd rfl (hne [us, Val.int np, names, pctx, lvl, encodeList ts, ctors] rfl)
 
 /-- **O-IND-2 (Theorem 2.1):** Top-level soundness of `check-ctors`
     (I-CTOR, I-UNIV, I-POS, I-RESULT). -/
@@ -3328,12 +3451,18 @@ theorem O_IND_2_check_ctors_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
   rcases match_con_inv hmblk with ⟨bargs, hv, _, hb⟩ | ⟨hne, _⟩
   · injection hv with _ hba; subst hba
     rcases eval_global_inv hb with ⟨vs, d, hvs, hl, _, hb2⟩
-    rw [hp.l_check_type_ctors] at hl; injection hl with hd; subst hd
-    rcases evalList_4 hvs with ⟨a1, a2, a3, a4, rfl, ha1, ha2, ha3, ha4⟩
+    rw [hp.l_check_ctors_for] at hl; injection hl with hd; subst hd
+    rcases evalList_3 hvs with ⟨a1, a2, a3, rfl, ha1, ha2, ha3⟩
     obtain rfl := eval_var_eq ha1 rfl; obtain rfl := eval_var_eq ha2 rfl
-    obtain rfl := eval_int_inv ha3; obtain rfl := eval_var_eq ha4 rfl
-    rcases eval_to_evalN hb2 with ⟨n, hn⟩
-    exact evalN_check_type_ctors_sound hp n hn
+    have hallow : a3 = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" []) := by
+      intro hT; subst hT
+      rcases eval_global_inv ha3 with ⟨vsle, dle, hvsle, hlle, _, hble⟩
+      rw [hp.l_level_equiv] at hlle; injection hlle with hdle; subst hdle
+      rcases evalList_2 hvsle with ⟨l1, l2, rfl, hl1, hl2⟩
+      obtain rfl := eval_var_eq hl1 rfl
+      rcases eval_con_inv hl2 with ⟨vsz, hvsz, rfl⟩; obtain rfl := evalList_0 hvsz
+      exact S.levelEquivSound hble
+    exact eval_check_ctors_for_sound hp hallow hb2
   · exact absurd rfl (hne [us, Val.int np, names, pctx, lvl, encodeList ts, ctors] rfl)
 
 /-! ### 7. Obligation O-IND-3: Derived Inductive Flags (`block-rec?`, `block-reflexive?`, `large-elim?`, `k-like?`) -/
@@ -3736,57 +3865,62 @@ theorem O_IND_6_projectable_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
     rcases eval_matchE_inv hb1 with ⟨vk1, hvk1, hmk1⟩; obtain rfl := eval_var_eq hvk1 rfl
     rcases match_con_inv hmk1 with ⟨iargs, rfl, hilen, hb2⟩ | ⟨_, hmkdef⟩
     · rcases iargs with _ | ⟨np, _ | ⟨nidx, _ | ⟨all, _ | ⟨ctors, _ | ⟨isRec, _ | ⟨isRefl, _ | ⟨lvl, _ | _⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hilen)
-      rcases eval_matchE_inv hb2 with ⟨vcs, hvcs, hmcs⟩; obtain rfl := eval_var_eq hvcs rfl
+      rcases eval_letE_inv hb2 with ⟨allowProj, _, hb2'⟩
+      rcases eval_matchE_inv hb2' with ⟨vcs, hvcs, hmcs⟩; obtain rfl := eval_var_eq hvcs rfl
       rcases match_con_inv hmcs with ⟨cargs, rfl, hclen, hb3⟩ | ⟨_, hmcdef⟩
       · rcases cargs with _ | ⟨c, _ | ⟨rest, _ | _⟩⟩ <;> try (cases hclen)
         rcases eval_matchE_inv hb3 with ⟨vand, hvand, hmand⟩
         rcases match_bool_inv hmand with ⟨rfl, handT⟩ | ⟨rfl, handF⟩
-        · -- `and (= nidx 0) (equal rest (Nil))`
-          rcases eval_matchE_inv hvand with ⟨vn0, hvn0, hmn0⟩
-          rcases match_bool_inv hmn0 with ⟨rfl, hn0T⟩ | ⟨rfl, hn0F⟩
-          · rcases eval_prim_inv hvn0 with ⟨vsn0, hvsn0, hpn0⟩
-            rcases evalList_2 hvsn0 with ⟨z1, z2, rfl, hz1, hz2⟩
-            obtain rfl := eval_var_eq hz1 rfl; obtain rfl := eval_int_inv hz2
-            rcases eval_prim_intEq_inv hpn0 with ⟨nx, ny, rfl, hny, ⟨_, hnx0⟩ | ⟨hbad, _⟩⟩
-            · injection hny with hny'; subst hny'; subst hnx0
-              rcases eval_prim_inv hn0T with ⟨vsr0, hvsr0, hpr0⟩
-              rcases evalList_2 hvsr0 with ⟨r1, r2, rfl, hr1, hr2⟩
-              obtain rfl := eval_var_eq hr1 rfl
-              rcases eval_con_inv hr2 with ⟨vsn, hvsn, rfl⟩; obtain rfl := evalList_0 hvsn
-              have hrest := eval_prim_eq_true hpr0; subst hrest
-              -- `match (env-lookup env c)`
-              rcases eval_matchE_inv handT with ⟨vel, hvel, hmel⟩
-              rcases match_con_inv hmel with ⟨elargs, rfl, hellen, hb4⟩ | ⟨_, hmel2⟩
-              · rcases elargs with _ | ⟨ci1, _ | _⟩ <;> try (cases hellen)
-                rcases eval_global_inv hvel with ⟨vsel, del, hvsel, hlel, _, hbel⟩
-                rw [hp.l_env_lookup] at hlel; injection hlel with hdel; subst hdel
-                rcases evalList_2 hvsel with ⟨el1, el2, rfl, hel1, hel2⟩
-                obtain rfl := eval_var_eq hel1 rfl; obtain rfl := eval_var_eq hel2 rfl
-                have hlook2 := S.envLookupSome hbel
-                rcases eval_matchE_inv hb4 with ⟨vck, hvck, hmck⟩
-                rcases eval_global_inv hvck with ⟨vsck, dck, hvsck, hlck, _, hbck⟩
-                rw [hp.l_constant_kind] at hlck; injection hlck with hdck; subst hdck
-                rcases evalList_1 hvsck with ⟨ck1, rfl, hck1⟩; obtain rfl := eval_var_eq hck1 rfl
-                rcases eval_constant_kind_inv hbck with ⟨ccn, ck', cus, cty, cv, cht, chint, cax, cok, hcinfo, rfl⟩
-                rcases match_con_inv hmck with ⟨ckargs, rfl, hcklen, hb5⟩ | ⟨_, hmckdef⟩
-                · rcases ckargs with _ | ⟨ci, _ | ⟨cidx, _ | ⟨cnp, _ | ⟨cnf, _ | _⟩⟩⟩⟩ <;> try (cases hcklen)
-                  rcases eval_con_inv hb5 with ⟨vss, hvss, hret⟩
-                  rcases evalList_1 hvss with ⟨vp, rfl, hvp⟩
-                  rcases eval_con_inv hvp with ⟨vsp, hvsp, rfl⟩
-                  rcases evalList_2 hvsp with ⟨p1, p2, rfl, hp1, hp2⟩
-                  obtain rfl := eval_var_eq hp1 rfl; obtain rfl := eval_var_eq hp2 rfl
-                  injection hret with _ hr1; injection hr1 with hr2
-                  injection hr2 with _ hr3; injection hr3 with hk hr4; injection hr4 with hci _
-                  subst hk; subst hci
-                  exact ⟨tconst, cn, us, ty, v, ht, hint, ax, ok, np, all, c, isRec, isRefl, lvl,
-                    ccn, cus, cty, cv, cht, chint, cax, cok, ci, cidx, cnp, cnf,
-                    hlook1, htconst, rfl, hlook2, hcinfo⟩
-                · cases hmckdef with | default _ _ _ _ _ hbn => rcases eval_con_inv hbn with ⟨_, _, hbad2⟩; simp at hbad2
-              · rcases match_con_inv hmel2 with ⟨_, _, _, hbn⟩ | ⟨_, hnil⟩
-                · rcases eval_con_inv hbn with ⟨_, _, hbad2⟩; simp at hbad2
-                · cases hnil
-            · simp at hbad
-          · rcases eval_con_inv hn0F with ⟨_, _, hbad⟩; simp at hbad
+        · -- `and allow-proj (and (= nidx 0) (equal rest (Nil)))`
+          rcases eval_matchE_inv hvand with ⟨vap, hvap, hmap⟩
+          obtain rfl := eval_var_eq hvap rfl
+          rcases match_bool_inv hmap with ⟨rfl, hapT⟩ | ⟨rfl, hapF⟩
+          · rcases eval_matchE_inv hapT with ⟨vn0, hvn0, hmn0⟩
+            rcases match_bool_inv hmn0 with ⟨rfl, hn0T⟩ | ⟨rfl, hn0F⟩
+            · rcases eval_prim_inv hvn0 with ⟨vsn0, hvsn0, hpn0⟩
+              rcases evalList_2 hvsn0 with ⟨z1, z2, rfl, hz1, hz2⟩
+              obtain rfl := eval_var_eq hz1 rfl; obtain rfl := eval_int_inv hz2
+              rcases eval_prim_intEq_inv hpn0 with ⟨nx, ny, rfl, hny, ⟨_, hnx0⟩ | ⟨hbad, _⟩⟩
+              · injection hny with hny'; subst hny'; subst hnx0
+                rcases eval_prim_inv hn0T with ⟨vsr0, hvsr0, hpr0⟩
+                rcases evalList_2 hvsr0 with ⟨r1, r2, rfl, hr1, hr2⟩
+                obtain rfl := eval_var_eq hr1 rfl
+                rcases eval_con_inv hr2 with ⟨vsn, hvsn, rfl⟩; obtain rfl := evalList_0 hvsn
+                have hrest := eval_prim_eq_true hpr0; subst hrest
+                -- `match (env-lookup env c)`
+                rcases eval_matchE_inv handT with ⟨vel, hvel, hmel⟩
+                rcases match_con_inv hmel with ⟨elargs, rfl, hellen, hb4⟩ | ⟨_, hmel2⟩
+                · rcases elargs with _ | ⟨ci1, _ | _⟩ <;> try (cases hellen)
+                  rcases eval_global_inv hvel with ⟨vsel, del, hvsel, hlel, _, hbel⟩
+                  rw [hp.l_env_lookup] at hlel; injection hlel with hdel; subst hdel
+                  rcases evalList_2 hvsel with ⟨el1, el2, rfl, hel1, hel2⟩
+                  obtain rfl := eval_var_eq hel1 rfl; obtain rfl := eval_var_eq hel2 rfl
+                  have hlook2 := S.envLookupSome hbel
+                  rcases eval_matchE_inv hb4 with ⟨vck, hvck, hmck⟩
+                  rcases eval_global_inv hvck with ⟨vsck, dck, hvsck, hlck, _, hbck⟩
+                  rw [hp.l_constant_kind] at hlck; injection hlck with hdck; subst hdck
+                  rcases evalList_1 hvsck with ⟨ck1, rfl, hck1⟩; obtain rfl := eval_var_eq hck1 rfl
+                  rcases eval_constant_kind_inv hbck with ⟨ccn, ck', cus, cty, cv, cht, chint, cax, cok, hcinfo, rfl⟩
+                  rcases match_con_inv hmck with ⟨ckargs, rfl, hcklen, hb5⟩ | ⟨_, hmckdef⟩
+                  · rcases ckargs with _ | ⟨ci, _ | ⟨cidx, _ | ⟨cnp, _ | ⟨cnf, _ | _⟩⟩⟩⟩ <;> try (cases hcklen)
+                    rcases eval_con_inv hb5 with ⟨vss, hvss, hret⟩
+                    rcases evalList_1 hvss with ⟨vp, rfl, hvp⟩
+                    rcases eval_con_inv hvp with ⟨vsp, hvsp, rfl⟩
+                    rcases evalList_2 hvsp with ⟨p1, p2, rfl, hp1, hp2⟩
+                    obtain rfl := eval_var_eq hp1 rfl; obtain rfl := eval_var_eq hp2 rfl
+                    injection hret with _ hr1; injection hr1 with hr2
+                    injection hr2 with _ hr3; injection hr3 with hk hr4; injection hr4 with hci _
+                    subst hk; subst hci
+                    exact ⟨tconst, cn, us, ty, v, ht, hint, ax, ok, np, all, c, isRec, isRefl, lvl,
+                      ccn, cus, cty, cv, cht, chint, cax, cok, ci, cidx, cnp, cnf,
+                      hlook1, htconst, rfl, hlook2, hcinfo⟩
+                  · cases hmckdef with | default _ _ _ _ _ hbn => rcases eval_con_inv hbn with ⟨_, _, hbad2⟩; simp at hbad2
+                · rcases match_con_inv hmel2 with ⟨_, _, _, hbn⟩ | ⟨_, hnil⟩
+                  · rcases eval_con_inv hbn with ⟨_, _, hbad2⟩; simp at hbad2
+                  · cases hnil
+              · simp at hbad
+            · rcases eval_con_inv hn0F with ⟨_, _, hbad⟩; simp at hbad
+          · rcases eval_con_inv hapF with ⟨_, _, hbad⟩; simp at hbad
         · rcases eval_con_inv handF with ⟨_, _, hbad⟩; simp at hbad
       · cases hmcdef with | default _ _ _ _ _ hbn => rcases eval_con_inv hbn with ⟨_, _, hbad⟩; simp at hbad
     · cases hmkdef with | default _ _ _ _ _ hbn => rcases eval_con_inv hbn with ⟨_, _, hbad⟩; simp at hbad
@@ -3818,15 +3952,19 @@ theorem O_IND_6_structure_like_sound {p : Prog} {S : IndSem p} (hp : IndProg p S
       rcases eval_matchE_inv hb2 with ⟨vk1, hvk1, hmk1⟩; obtain rfl := eval_var_eq hvk1 rfl
       rcases match_con_inv hmk1 with ⟨iargs, rfl, hilen, hb3⟩ | ⟨_, hnil2⟩
       · rcases iargs with _ | ⟨np, _ | ⟨nidx, _ | ⟨all, _ | ⟨ctors, _ | ⟨isRec, _ | ⟨isRefl, _ | ⟨lvl, _ | _⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hilen)
-        rcases eval_matchE_inv hb3 with ⟨vr, hvr, hmr⟩; obtain rfl := eval_var_eq hvr rfl
-        rcases match_bool_inv hmr with ⟨rfl, hbn⟩ | ⟨rfl, hbs⟩
+        rcases eval_letE_inv hb3 with ⟨allowEta, _, hb3'⟩
+        rcases eval_matchE_inv hb3' with ⟨vor, hvor, hmor⟩
+        rcases match_bool_inv hmor with ⟨rfl, hbn⟩ | ⟨rfl, hbs⟩
         · rcases eval_con_inv hbn with ⟨_, _, hbad⟩; simp at hbad
-        · rcases eval_con_inv hbs with ⟨vss, hvss, hret⟩
-          rcases evalList_1 hvss with ⟨vp2, rfl, hvp2⟩; obtain rfl := eval_var_eq hvp2 rfl
-          injection hret with _ hr1; injection hr1 with hr2
-          injection hr2 with _ hr3; injection hr3 with hk hr4; injection hr4 with hci _
-          subst hk; subst hci
-          exact ⟨hbpr, np, nidx, all, ctors, isRefl, lvl, rfl⟩
+        · rcases eval_matchE_inv hvor with ⟨vr, hvr, hmr⟩; obtain rfl := eval_var_eq hvr rfl
+          rcases match_bool_inv hmr with ⟨rfl, htr⟩ | ⟨rfl, _⟩
+          · rcases eval_con_inv htr with ⟨_, _, hbad⟩; simp at hbad
+          · rcases eval_con_inv hbs with ⟨vss, hvss, hret⟩
+            rcases evalList_1 hvss with ⟨vp2, rfl, hvp2⟩; obtain rfl := eval_var_eq hvp2 rfl
+            injection hret with _ hr1; injection hr1 with hr2
+            injection hr2 with _ hr3; injection hr3 with hk hr4; injection hr4 with hci _
+            subst hk; subst hci
+            exact ⟨hbpr, np, nidx, all, ctors, isRefl, lvl, rfl⟩
       · cases hnil2
     · cases hnil
   · rcases match_con_inv hmpr2 with ⟨_, _, _, hbn⟩ | ⟨_, hnil⟩
@@ -4316,17 +4454,17 @@ private theorem eval_rec_name_inv {p : Prog} {n r : Val}
   rcases eval_con_inv ht3 with ⟨v4, hv4, rfl⟩; obtain rfl := evalList_0 hv4
   rfl
 
-private theorem evalN_gen_recs_shape {p : Prog} {S : IndSem p} (hp : IndProg p S) :
-    ∀ n {sn us np names pctx lvl : Val} {tsL csL : List Val} {types j recUs k axioms r : Val},
+private theorem evalN_gen_recs_for_shape {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {sn us np names pctx lvl : Val} {tsL csL : List Val} {types j recUs k withRules axioms r : Val},
     EvalN p n [("sn", sn),
                ("blk", Val.con "Block" [us, np, names, pctx, lvl, encodeList tsL, encodeList csL]),
-               ("types", types), ("j", j), ("rec-us", recUs), ("k", k), ("axioms", axioms)]
-      fn_gen_recs.body (Result.val r) →
+               ("types", types), ("j", j), ("rec-us", recUs), ("k", k), ("with-rules", withRules), ("axioms", axioms)]
+      fn_gen_recs_for.body (Result.val r) →
     GenRecsShape np (Val.int tsL.length) (Val.int csL.length) recUs k axioms types r := by
   intro n
   induction n using Nat.strongRecOn with
   | ind n ih =>
-    intro sn us np names pctx lvl tsL csL types j recUs k axioms r h
+    intro sn us np names pctx lvl tsL csL types j recUs k withRules axioms r h
     rcases evalN_matchE_inv h with ⟨_, vt, rfl, hvt, hm⟩
     obtain rfl := evalN_var_eq hvt rfl
     rcases matchN_con_inv hm with ⟨_, a0, rfl, rfl, hl0, hb0⟩ | ⟨_, rfl, _, hm2⟩
@@ -4338,19 +4476,16 @@ private theorem evalN_gen_recs_shape {p : Prog} {S : IndSem p} (hp : IndProg p S
       · rcases a1 with _ | ⟨t, _ | ⟨rest, _ | _⟩⟩ <;> try (cases hl1)
         rcases evalN_con_inv hb1 with ⟨_, vsc, _, hvsc, rfl⟩
         rcases evalListN_2 hvsc with ⟨_, _, g1, g2, _, _, rfl, hg1, hg2⟩
-        -- Inspect `gen-rec`
-        rcases evalN_global_inv hg1 with ⟨_, vsgr, dgr, _, hvsgr, hlgr, _, hbgr⟩
-        rw [hp.l_gen_rec] at hlgr; injection hlgr with hdgr; subst hdgr
-        cases hvsgr with | cons _ _ _ _ _ _ _ =>
-        -- Use `evalList_7` on `evalN_to_eval` of `hg1`
+        -- Inspect `gen-rec-for`
         have hgr_eval := evalN_to_eval hg1
         rcases eval_global_inv hgr_eval with ⟨vsgr', dgr', hvsgr', hlgr', _, hbgr'⟩
-        rw [hp.l_gen_rec] at hlgr'; injection hlgr' with hdgr'; subst hdgr'
-        rcases evalList_7 hvsgr' with ⟨r1, r2, r3, r4, r5, r6, r7, rfl, hr1, hr2, hr3, hr4, hr5, hr6, hr7⟩
+        rw [hp.l_gen_rec_for] at hlgr'; injection hlgr' with hdgr'; subst hdgr'
+        rcases evalList_8 hvsgr' with ⟨r1, r2, r3, r4, r5, r6, r7, r8, rfl, hr1, hr2, hr3, hr4, hr5, hr6, hr7, hr8⟩
         obtain rfl := eval_var_eq hr1 rfl; obtain rfl := eval_var_eq hr2 rfl
         obtain rfl := eval_var_eq hr3 rfl; obtain rfl := eval_var_eq hr4 rfl
-        obtain rfl := eval_var_eq hr5 rfl; obtain rfl := eval_var_eq hr6 rfl; obtain rfl := eval_var_eq hr7 rfl
-        -- Unpack `gen-rec`
+        obtain rfl := eval_var_eq hr5 rfl; obtain rfl := eval_var_eq hr6 rfl
+        obtain rfl := eval_var_eq hr7 rfl; obtain rfl := eval_var_eq hr8 rfl
+        -- Unpack `gen-rec-for`
         rcases eval_matchE_inv hbgr' with ⟨vb, hvb, hmb⟩; obtain rfl := eval_var_eq hvb rfl
         rcases match_con_inv hmb with ⟨bargs, hbv, _, hgb1⟩ | ⟨hne, _⟩
         · injection hbv with _ hba; subst hba
@@ -4395,18 +4530,59 @@ private theorem evalN_gen_recs_shape {p : Prog} {S : IndSem p} (hp : IndProg p S
               rcases eval_to_evalN hbl2 with ⟨nl2, hbl2N⟩
               rcases evalN_length_inv hp nl2 hbl2N with ⟨csL', hcsL', rfl⟩
               have hcs_eq := encodeList_inj hcsL'; subst hcs_eq
-              -- Recursive call `gen-recs`
+              -- Recursive call `gen-recs-for`
               rcases evalN_global_inv hg2 with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
-              rw [hp.l_gen_recs] at hlg; injection hlg with hdg; subst hdg
-              rcases evalListN_7 hvsg with ⟨_, _, _, _, _, _, _, s1, s2, s3, s4, s5, s6, s7, _, _, _, _, _, _, _, rfl, hs1, hs2, hs3, hs4, hs5, hs6, hs7⟩
+              rw [hp.l_gen_recs_for] at hlg; injection hlg with hdg; subst hdg
+              rcases evalListN_8 hvsg with ⟨_, _, _, _, _, _, _, _, s1, s2, s3, s4, s5, s6, s7, s8, _, _, _, _, _, _, _, _, rfl, hs1, hs2, hs3, hs4, hs5, hs6, hs7, hs8⟩
               obtain rfl := evalN_var_eq hs1 rfl; obtain rfl := evalN_var_eq hs2 rfl
               obtain rfl := evalN_var_eq hs3 rfl; obtain rfl := evalN_var_eq hs5 rfl
-              obtain rfl := evalN_var_eq hs6 rfl; obtain rfl := evalN_var_eq hs7 rfl
+              obtain rfl := evalN_var_eq hs6 rfl; obtain rfl := evalN_var_eq hs7 rfl; obtain rfl := evalN_var_eq hs8 rfl
               exact GenRecsShape.cons tn tty tele nidx cs rest k6 rtype vrts g2 (ih mg (by omega) hbg)
             · cases hnil3
           · cases hnil2
         · exact absurd rfl (hne [us, np, names, pctx, lvl, encodeList tsL, encodeList csL] rfl)
       · cases hnil
+
+private theorem eval_generate_recursors_for_sound {p : Prog} {S : IndSem p} (hp : IndProg p S)
+    {E2 us np names pctx lvl : Val} {tsL csL : List Val} {elim k withRules axioms gens : Val}
+    (h : Eval p [("env2", E2),
+                 ("blk", Val.con "Block" [us, np, names, pctx, lvl, encodeList tsL, encodeList csL]),
+                 ("elim", elim), ("k", k), ("with-rules", withRules), ("axioms", axioms)]
+      fn_generate_recursors_for.body (Result.val gens)) :
+    ∃ recUs,
+      ((∃ u, elim = Val.con "Some" [u] ∧ recUs = Val.con "Cons" [u, us]) ∨
+       (elim = Val.con "None" [] ∧ recUs = us)) ∧
+      GenRecsShape np (Val.int tsL.length) (Val.int csL.length) recUs k axioms (encodeList tsL) gens := by
+  rcases eval_matchE_inv h with ⟨vb, hvb, hmb⟩; obtain rfl := eval_var_eq hvb rfl
+  rcases match_con_inv hmb with ⟨bargs, hv, _, hb1⟩ | ⟨hne, _⟩
+  · injection hv with _ hba; subst hba
+    rcases eval_letE_inv hb1 with ⟨recUs, hrecUs, hb2⟩
+    have hru : (∃ u, elim = Val.con "Some" [u] ∧ recUs = Val.con "Cons" [u, us]) ∨
+               (elim = Val.con "None" [] ∧ recUs = us) := by
+      rcases eval_matchE_inv hrecUs with ⟨ve, hve, hme⟩; obtain rfl := eval_var_eq hve rfl
+      rcases match_con_inv hme with ⟨a0, rfl, hl0, hbs⟩ | ⟨_, hme2⟩
+      · rcases a0 with _ | ⟨u, _ | _⟩ <;> try (cases hl0)
+        rcases eval_con_inv hbs with ⟨vc, hvc, rfl⟩
+        rcases evalList_2 hvc with ⟨c1, c2, rfl, hc1, hc2⟩
+        obtain rfl := eval_var_eq hc1 rfl; obtain rfl := eval_var_eq hc2 rfl
+        exact Or.inl ⟨u, rfl, rfl⟩
+      · rcases match_con_inv hme2 with ⟨a1, rfl, hl1, hbn⟩ | ⟨_, hnil⟩
+        · rcases a1 with _ | _ <;> try (cases hl1)
+          obtain rfl := eval_var_eq hbn rfl; exact Or.inr ⟨rfl, rfl⟩
+        · cases hnil
+    rcases eval_letE_inv hb2 with ⟨_, _, hb3⟩
+    rcases eval_letE_inv hb3 with ⟨_, _, hb4⟩
+    rcases eval_letE_inv hb4 with ⟨_, _, hb5⟩
+    rcases eval_letE_inv hb5 with ⟨_, _, hb6⟩
+    rcases eval_global_inv hb6 with ⟨vs, d, hvs, hl, _, hb7⟩
+    rw [hp.l_gen_recs_for] at hl; injection hl with hd; subst hd
+    rcases evalList_8 hvs with ⟨a1, a2, a3, a4, a5, a6, a7, a8, rfl, _, ha2, ha3, _, ha5, ha6, ha7, ha8⟩
+    obtain rfl := eval_var_eq ha2 rfl; obtain rfl := eval_var_eq ha3 rfl
+    obtain rfl := eval_var_eq ha5 rfl; obtain rfl := eval_var_eq ha6 rfl
+    obtain rfl := eval_var_eq ha7 rfl; obtain rfl := eval_var_eq ha8 rfl
+    rcases eval_to_evalN hb7 with ⟨n, hn⟩
+    exact ⟨recUs, hru, evalN_gen_recs_for_shape hp n hn⟩
+  · exact absurd rfl (hne [us, np, names, pctx, lvl, encodeList tsL, encodeList csL] rfl)
 
 /-- **O-IND-4 (Theorem 4.1):** Soundness of `generate-recursors` and `self-check` (I-REC). -/
 theorem O_IND_4_generate_recursors_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
@@ -4424,35 +4600,13 @@ theorem O_IND_4_generate_recursors_sound {p : Prog} {S : IndSem p} (hp : IndProg
       SelfCheckOk p S E3 gens) := by
   constructor
   · intro E2 us np names pctx lvl tsL csL elim k axioms gens h
-    rcases eval_matchE_inv h with ⟨vb, hvb, hmb⟩; obtain rfl := eval_var_eq hvb rfl
-    rcases match_con_inv hmb with ⟨bargs, hv, _, hb1⟩ | ⟨hne, _⟩
-    · injection hv with _ hba; subst hba
-      rcases eval_letE_inv hb1 with ⟨recUs, hrecUs, hb2⟩
-      have hru : (∃ u, elim = Val.con "Some" [u] ∧ recUs = Val.con "Cons" [u, us]) ∨
-                 (elim = Val.con "None" [] ∧ recUs = us) := by
-        rcases eval_matchE_inv hrecUs with ⟨ve, hve, hme⟩; obtain rfl := eval_var_eq hve rfl
-        rcases match_con_inv hme with ⟨a0, rfl, hl0, hbs⟩ | ⟨_, hme2⟩
-        · rcases a0 with _ | ⟨u, _ | _⟩ <;> try (cases hl0)
-          rcases eval_con_inv hbs with ⟨vc, hvc, rfl⟩
-          rcases evalList_2 hvc with ⟨c1, c2, rfl, hc1, hc2⟩
-          obtain rfl := eval_var_eq hc1 rfl; obtain rfl := eval_var_eq hc2 rfl
-          exact Or.inl ⟨u, rfl, rfl⟩
-        · rcases match_con_inv hme2 with ⟨a1, rfl, hl1, hbn⟩ | ⟨_, hnil⟩
-          · rcases a1 with _ | _ <;> try (cases hl1)
-            obtain rfl := eval_var_eq hbn rfl; exact Or.inr ⟨rfl, rfl⟩
-          · cases hnil
-      rcases eval_letE_inv hb2 with ⟨_, _, hb3⟩
-      rcases eval_letE_inv hb3 with ⟨_, _, hb4⟩
-      rcases eval_letE_inv hb4 with ⟨_, _, hb5⟩
-      rcases eval_letE_inv hb5 with ⟨_, _, hb6⟩
-      rcases eval_global_inv hb6 with ⟨vs, d, hvs, hl, _, hb7⟩
-      rw [hp.l_gen_recs] at hl; injection hl with hd; subst hd
-      rcases evalList_7 hvs with ⟨a1, a2, a3, a4, a5, a6, a7, rfl, _, ha2, ha3, _, ha5, ha6, ha7⟩
-      obtain rfl := eval_var_eq ha2 rfl; obtain rfl := eval_var_eq ha3 rfl
-      obtain rfl := eval_var_eq ha5 rfl; obtain rfl := eval_var_eq ha6 rfl; obtain rfl := eval_var_eq ha7 rfl
-      rcases eval_to_evalN hb7 with ⟨n, hn⟩
-      exact ⟨recUs, hru, evalN_gen_recs_shape hp n hn⟩
-    · exact absurd rfl (hne [us, np, names, pctx, lvl, encodeList tsL, encodeList csL] rfl)
+    rcases eval_global_inv h with ⟨vs, d, hvs, hl, _, hb⟩
+    rw [hp.l_generate_recursors_for] at hl; injection hl with hd; subst hd
+    rcases evalList_6 hvs with ⟨a1, a2, a3, a4, a5, a6, rfl, ha1, ha2, ha3, ha4, ha5, ha6⟩
+    obtain rfl := eval_var_eq ha1 rfl; obtain rfl := eval_var_eq ha2 rfl
+    obtain rfl := eval_var_eq ha3 rfl; obtain rfl := eval_var_eq ha4 rfl
+    obtain rfl := eval_var_eq ha6 rfl
+    exact eval_generate_recursors_for_sound hp hb
   · intro E3 gens h
     rcases eval_to_evalN h with ⟨n, hn⟩
     exact evalN_self_check_sound hp n hn
@@ -4490,7 +4644,9 @@ private theorem evalN_stage_type_list_sound {p : Prog} {S : IndSem p} (hp : IndP
           obtain rfl := evalN_var_eq hvt2 rfl
           rcases matchN_con_inv hmt2 with ⟨_, targs, rfl, rfl, htlen, hb2⟩ | ⟨_, _, _, hnil2⟩
           · rcases targs with _ | ⟨tn, _ | ⟨tty, _ | ⟨tele, _ | ⟨nidx, _ | ⟨cs, _ | _⟩⟩⟩⟩⟩ <;> try (cases htlen)
-            rcases evalN_global_inv hb2 with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
+            rcases evalN_letE_inv hb2 with ⟨_, thisRefl, rfl, _, hb2a⟩
+            rcases evalN_letE_inv hb2a with ⟨_, nextRefl, rfl, _, hb2b⟩
+            rcases evalN_global_inv hb2b with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
             rw [hp.l_stage_type_list] at hlg; injection hlg with hdg; subst hdg
             cases hvsg with
             | cons _ _ _ _ _ _ he1 hr1 =>
@@ -4676,13 +4832,21 @@ def ClaimedExprEqOk (S : IndSem p) (E Δ Γ claimed generated rt : Val) : Prop :
    S.DefEq E Δ Γ claimed generated)
 
 /-- Declarative type-claim matching (`compare-types`, I-EXPORT):
-    every `TypeClaim` matches the corresponding derived `TypeInfo` in order. -/
-inductive TypeClaimsOk (us np names isRec isRefl nnested : Val) : List Val → List Val → Prop where
-  | nil : TypeClaimsOk us np names isRec isRefl nnested [] []
-  | cons (n ty tele nidx cs cctors : Val) (rest more : List Val) :
+    every `TypeClaim` matches the corresponding derived `TypeInfo` in order;
+    slot 10 (`isRefl`) is matched uniformly when non-`Cons` (format 3.1.0 `Bool`)
+    or element-wise when a `Cons` list of `IndFlags` (format 3.2.0). -/
+inductive TypeClaimsOk (us np names isRec : Val) : Val → Val → List Val → List Val → Prop where
+  | nil (isRefl nnested : Val) : TypeClaimsOk us np names isRec isRefl nnested [] []
+  | consBool (isRefl nnested n ty tele nidx cs cctors : Val) (rest more : List Val) :
+      (∀ f frest, isRefl ≠ Val.con "Cons" [f, frest]) →
       TypeClaimsOk us np names isRec isRefl nnested rest more →
       TypeClaimsOk us np names isRec isRefl nnested
         (Val.con "TypeClaim" [n, us, ty, np, nidx, names, cctors, nnested, isRec, isRefl] :: rest)
+        (Val.con "TypeInfo" [n, ty, tele, nidx, cs] :: more)
+  | consFlags (f frest nnested n ty tele nidx cs cctors : Val) (rest more : List Val) :
+      TypeClaimsOk us np names isRec frest nnested rest more →
+      TypeClaimsOk us np names isRec (Val.con "Cons" [f, frest]) nnested
+        (Val.con "TypeClaim" [n, us, ty, np, nidx, names, cctors, nnested, isRec, f] :: rest)
         (Val.con "TypeInfo" [n, ty, tele, nidx, cs] :: more)
 
 /-- Declarative constructor-claim matching (`compare-ctors`, I-EXPORT):
@@ -4768,7 +4932,7 @@ private theorem evalN_compare_type_list_sound {p : Prog} {S : IndSem p} (hp : In
       cases tcsL with
       | nil =>
         cases typesL with
-        | nil => exact TypeClaimsOk.nil
+        | nil => exact TypeClaimsOk.nil isRefl nnested
         | cons _ _ => simp at hlen
       | cons tc rest =>
         cases typesL with
@@ -4787,7 +4951,34 @@ private theorem evalN_compare_type_list_sound {p : Prog} {S : IndSem p} (hp : In
                   rcases evalN_matchE_inv hb4 with ⟨_, vtc, rfl, hvtc, hmtc⟩; obtain rfl := evalN_var_eq hvtc rfl
                   rcases matchN_con_inv hmtc with ⟨_, cla, rfl, rfl, hcllen, hb5⟩ | ⟨_, _, _, hnil2⟩
                   · rcases cla with _ | ⟨cn, _ | ⟨cus, _ | ⟨cty, _ | ⟨cnp, _ | ⟨cni, _ | ⟨clall, _ | ⟨cctors, _ | ⟨cnest, _ | ⟨crec, _ | ⟨crefl, _ | _⟩⟩⟩⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hcllen)
-                    rcases evalN_seq_inv hp hb5 with ⟨_, _, _, _, _, hchk, hrec⟩
+                    rcases evalN_letE_inv hb5 with ⟨_, thisRefl, rfl, hthis, hb5a⟩
+                    rcases evalN_letE_inv hb5a with ⟨_, nextRefl, rfl, hnext, hb5b⟩
+                    have hrefl_split :
+                        (∃ f frest, isRefl = Val.con "Cons" [f, frest] ∧ thisRefl = f ∧ nextRefl = frest) ∨
+                        ((∀ f frest, isRefl ≠ Val.con "Cons" [f, frest]) ∧ thisRefl = isRefl ∧ nextRefl = isRefl) := by
+                      rcases evalN_matchE_inv hthis with ⟨_, vr1, _, hvr1, hmr1⟩
+                      obtain rfl := evalN_var_eq hvr1 rfl
+                      rcases evalN_matchE_inv hnext with ⟨_, vr2, _, hvr2, hmr2⟩
+                      obtain rfl := evalN_var_eq hvr2 rfl
+                      rcases matchN_con_inv hmr1 with ⟨_, fa1, _, hr1_eq, hfl1, hbt1⟩ | ⟨_, _, hne1', hmd1⟩
+                      · rcases fa1 with _ | ⟨f, _ | ⟨frest, _ | _⟩⟩ <;> try (cases hfl1)
+                        obtain rfl := evalN_var_eq hbt1 rfl
+                        rcases matchN_con_inv hmr2 with ⟨_, fa2, _, hr2_eq, hfl2, hbt2⟩ | ⟨_, _, hne2', _⟩
+                        · rcases fa2 with _ | ⟨f', _ | ⟨frest', _ | _⟩⟩ <;> try (cases hfl2)
+                          rw [hr1_eq] at hr2_eq; injection hr2_eq with _ hfa; injection hfa with hf' hfa2; injection hfa2 with hfrest' _
+                          subst hf'; subst hfrest'
+                          obtain rfl := evalN_var_eq hbt2 rfl
+                          exact Or.inl ⟨f, frest, hr1_eq, rfl, rfl⟩
+                        · exact absurd rfl (hne2' [f, frest] hr1_eq)
+                      · rcases matchN_default_inv hmd1 with ⟨_, _, hbd1⟩
+                        obtain rfl := evalN_var_eq hbd1 rfl
+                        rcases matchN_con_inv hmr2 with ⟨_, fa2, _, hr2_eq, hfl2, _⟩ | ⟨_, _, _, hmd2⟩
+                        · rcases fa2 with _ | ⟨f', _ | ⟨frest', _ | _⟩⟩ <;> try (cases hfl2)
+                          exact absurd rfl (hne1' [f', frest'] hr2_eq)
+                        · rcases matchN_default_inv hmd2 with ⟨_, _, hbd2⟩
+                          obtain rfl := evalN_var_eq hbd2 rfl
+                          exact Or.inr ⟨fun f frest heq => absurd rfl (hne1' [f, frest] heq), rfl, rfl⟩
+                    rcases evalN_seq_inv hp hb5b with ⟨_, _, _, _, _, hchk, hrec⟩
                     rcases evalN_global_inv hchk with ⟨_, vschk, dchk, _, hvschk, hlchk, _, _⟩
                     rw [hp.l_checks] at hlchk; injection hlchk with hdchk; subst hdchk
                     rcases evalListN_1 hvschk with ⟨_, _, _, rfl, hl0⟩
@@ -4850,7 +5041,7 @@ private theorem evalN_compare_type_list_sound {p : Prog} {S : IndSem p} (hp : In
                       rcases evalListN_3 hvs with ⟨_, _, _, _, _, _, _, _, _, rfl, _, ha, hb'⟩
                       obtain rfl := evalN_var_eq ha rfl; obtain rfl := evalN_var_eq hb' rfl
                       exact eval_claim_eq_inv (evalN_to_eval hb)
-                    have h10 : crefl = isRefl := by
+                    have h10 : crefl = thisRefl := by
                       rcases evalN_global_inv hc10 with ⟨_, vs, d, _, hvs, hl, _, hb⟩
                       rw [hp.l_claim_eq] at hl; injection hl with hd; subst hd
                       rcases evalListN_3 hvs with ⟨_, _, _, _, _, _, _, _, _, rfl, _, ha, hb'⟩
@@ -4862,8 +5053,12 @@ private theorem evalN_compare_type_list_sound {p : Prog} {S : IndSem p} (hp : In
                     rcases evalListN_6 hvsg with ⟨_, _, _, _, _, _, g1, g2, g3, g4, g5, g6, _, _, _, _, _, _, rfl, hg1, hg2, hg3, hg4, hg5, hg6⟩
                     obtain rfl := evalN_var_eq hg1 rfl; obtain rfl := evalN_var_eq hg2 rfl; obtain rfl := evalN_var_eq hg3 rfl
                     obtain rfl := evalN_var_eq hg4 rfl; obtain rfl := evalN_var_eq hg5 rfl; obtain rfl := evalN_var_eq hg6 rfl
-                    exact TypeClaimsOk.cons cn cty tele cni cs cctors rest more
-                      (ih mg (by omega) (Nat.succ.inj hlen) hbg)
+                    have hrest := ih mg (by omega) (Nat.succ.inj hlen) hbg
+                    rcases hrefl_split with ⟨f, frest, hr1, hr2, hr3⟩ | ⟨hneR, hr1, hr2⟩
+                    · rw [hr1, hr2]; rw [hr3] at hrest
+                      exact TypeClaimsOk.consFlags f frest cnest cn cty tele cni cs cctors rest more hrest
+                    · rw [hr1]; rw [hr2] at hrest
+                      exact TypeClaimsOk.consBool isRefl cnest cn cty tele cni cs cctors rest more hneR hrest
                   · cases hnil2
                 · cases hnil
               · exact absurd rfl (hne2 [t, encodeList more] rfl)
@@ -5968,10 +6163,510 @@ private theorem genRecsShape_names_ok {p : Prog} {S : IndSem p}
         exact S.recNameIsName hn
       | tail _ hg' => exact hgens_ok g hg'
 
+private theorem eval_block_level_inv {p : Prog} {us np names pctx lvl types ctors r : Val}
+    (h : Eval p [("blk", Val.con "Block" [us, np, names, pctx, lvl, types, ctors])]
+      fn_block_level.body (Result.val r)) : r = lvl := by
+  rcases eval_matchE_inv h with ⟨vb, hvb, hmb⟩; obtain rfl := eval_var_eq hvb rfl
+  rcases match_con_inv hmb with ⟨bargs, hv, _, hb⟩ | ⟨hne, _⟩
+  · injection hv with _ hba; subst hba
+    exact (eval_var_eq hb rfl).symm
+  · exact absurd rfl (hne [us, np, names, pctx, lvl, types, ctors] rfl)
+
+private theorem eval_block_impredicative32_inv {p : Prog} {fls r : Val}
+    (h : Eval p [("fls", fls)] fn_block_impredicative32_p.body (Result.val r)) :
+    ∃ imp ik proj eta large rest,
+      fls = Val.con "Cons" [Val.con "IndFlags" [imp, ik, proj, eta, large], rest] ∧ r = imp := by
+  rcases eval_matchE_inv h with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+  rcases match_con_inv hmf with ⟨a1, rfl, hl1, hb1⟩ | ⟨_, hnil⟩
+  · rcases a1 with _ | ⟨f, _ | ⟨rest, _ | _⟩⟩ <;> try (cases hl1)
+    rcases eval_matchE_inv hb1 with ⟨vf2, hvf2, hmf2⟩; obtain rfl := eval_var_eq hvf2 rfl
+    rcases match_con_inv hmf2 with ⟨a2, rfl, hl2, hb2⟩ | ⟨_, hnil2⟩
+    · rcases a2 with _ | ⟨imp, _ | ⟨ik, _ | ⟨proj, _ | ⟨eta, _ | ⟨large, _ | _⟩⟩⟩⟩⟩ <;> try (cases hl2)
+      exact ⟨imp, ik, proj, eta, large, rest, rfl, (eval_var_eq hb2 rfl).symm⟩
+    · cases hnil2
+  · cases hnil
+
+private theorem eval_block_large32_inv {p : Prog} {fls r : Val}
+    (h : Eval p [("fls", fls)] fn_block_large32_p.body (Result.val r)) :
+    ∃ imp ik proj eta large rest,
+      fls = Val.con "Cons" [Val.con "IndFlags" [imp, ik, proj, eta, large], rest] ∧ r = large := by
+  rcases eval_matchE_inv h with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+  rcases match_con_inv hmf with ⟨a1, rfl, hl1, hb1⟩ | ⟨_, hnil⟩
+  · rcases a1 with _ | ⟨f, _ | ⟨rest, _ | _⟩⟩ <;> try (cases hl1)
+    rcases eval_matchE_inv hb1 with ⟨vf2, hvf2, hmf2⟩; obtain rfl := eval_var_eq hvf2 rfl
+    rcases match_con_inv hmf2 with ⟨a2, rfl, hl2, hb2⟩ | ⟨_, hnil2⟩
+    · rcases a2 with _ | ⟨imp, _ | ⟨ik, _ | ⟨proj, _ | ⟨eta, _ | ⟨large, _ | _⟩⟩⟩⟩⟩ <;> try (cases hl2)
+      exact ⟨imp, ik, proj, eta, large, rest, rfl, (eval_var_eq hb2 rfl).symm⟩
+    · cases hnil2
+  · cases hnil
+
+private theorem eval_block_k32_inv {p : Prog} {fls r : Val}
+    (h : Eval p [("fls", fls)] fn_block_k32_p.body (Result.val r)) :
+    ∃ imp ik proj eta large rest,
+      fls = Val.con "Cons" [Val.con "IndFlags" [imp, ik, proj, eta, large], rest] ∧ r = ik := by
+  rcases eval_matchE_inv h with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+  rcases match_con_inv hmf with ⟨a1, rfl, hl1, hb1⟩ | ⟨_, hnil⟩
+  · rcases a1 with _ | ⟨f, _ | ⟨rest, _ | _⟩⟩ <;> try (cases hl1)
+    rcases eval_matchE_inv hb1 with ⟨vf2, hvf2, hmf2⟩; obtain rfl := eval_var_eq hvf2 rfl
+    rcases match_con_inv hmf2 with ⟨a2, rfl, hl2, hb2⟩ | ⟨_, hnil2⟩
+    · rcases a2 with _ | ⟨imp, _ | ⟨ik, _ | ⟨proj, _ | ⟨eta, _ | ⟨large, _ | _⟩⟩⟩⟩⟩ <;> try (cases hl2)
+      exact ⟨imp, ik, proj, eta, large, rest, rfl, (eval_var_eq hb2 rfl).symm⟩
+    · cases hnil2
+  · cases hnil
+
+private theorem evalN_nth_inv {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {xs : List Val} {i : Int} {r : Val},
+    0 ≤ i →
+    EvalN p n [("xs", encodeList xs), ("i", Val.int i)] fn_nth.body (Result.val r) →
+    ∃ (hi : i.toNat < xs.length), r = xs[i.toNat] := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    intro xs i r hi0 h
+    rcases evalN_matchE_inv h with ⟨_, vxs, rfl, hvxs, hm⟩
+    obtain rfl := evalN_var_eq hvxs rfl
+    cases xs with
+    | nil =>
+      rcases matchN_con_inv hm with ⟨_, _, _, hv, _, _⟩ | ⟨_, _, _, hnil⟩
+      · simp [encodeList] at hv
+      · cases hnil
+    | cons hd tl =>
+      rcases matchN_con_inv hm with ⟨_, a1, rfl, hv, _, hb⟩ | ⟨_, _, hne, _⟩
+      · injection hv with _ hargs; subst hargs
+        rcases evalN_matchE_inv hb with ⟨_, veq, rfl, hveq, hmeq⟩
+        rcases evalN_prim_inv hveq with ⟨_, vsp, _, hvsp, hpp⟩
+        rcases evalListN_2 hvsp with ⟨_, _, p1, p2, _, _, rfl, hp1, hp2⟩
+        obtain rfl := evalN_var_eq hp1 rfl; obtain rfl := evalN_int_inv hp2
+        rcases eval_prim_intEq_inv hpp with ⟨ix, iy, hix, hiy, heq⟩
+        injection hix with hix'; injection hiy with hiy'; subst hix'; subst hiy'
+        rcases matchN_bool_inv hmeq with ⟨_, _, ⟨rfl, hT⟩ | ⟨rfl, hF⟩⟩
+        · rcases heq with ⟨_, rfl⟩ | ⟨hbad, _⟩
+          · obtain rfl := evalN_var_eq hT rfl
+            exact ⟨by simp, rfl⟩
+          · simp at hbad
+        · rcases heq with ⟨hbad, _⟩ | ⟨_, hne0⟩
+          · simp at hbad
+          · rcases evalN_global_inv hF with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
+            rw [hp.l_nth] at hlg; injection hlg with hdg; subst hdg
+            rcases evalListN_2 hvsg with ⟨_, _, g1, g2, _, _, rfl, hg1, hg2⟩
+            obtain rfl := evalN_var_eq hg1 rfl
+            rcases evalN_prim_inv hg2 with ⟨_, vsub, _, hvsub, hpsub⟩
+            rcases evalListN_2 hvsub with ⟨_, _, s1, s2, _, _, rfl, hs1, hs2⟩
+            obtain rfl := evalN_var_eq hs1 rfl; obtain rfl := evalN_int_inv hs2
+            rcases eval_prim_sub_inv hpsub with ⟨sx, sy, hsx, hsy, rfl⟩
+            injection hsx with hsx'; injection hsy with hsy'; subst hsx'; subst hsy'
+            have hi1 : 0 ≤ i - 1 := by omega
+            rcases ih mg (by omega) hi1 hbg with ⟨hsub, hr⟩
+            have hto : i.toNat = (i - 1).toNat + 1 := by omega
+            have hlt : i.toNat < (hd :: tl).length := by simp only [List.length_cons]; omega
+            refine ⟨hlt, ?_⟩
+            rw [hr]
+            generalize i.toNat = k at hlt hto ⊢
+            subst hto
+            rfl
+      · exact absurd rfl (hne [hd, encodeList tl] rfl)
+
+private theorem evalN_ctors_of_inv {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {csL : List Val} {j i : Int} {r : Val},
+    EvalN p n [("ctors", encodeList csL), ("j", Val.int j), ("i", Val.int i)]
+      fn_ctors_of.body (Result.val r) →
+    ∃ mineL, r = encodeList mineL ∧
+      ∀ ic ∈ mineL, ∃ (ci : Int) (c : Val), ic = Val.con "MkPair" [Val.int ci, c] ∧ c ∈ csL := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    intro csL j i r h
+    rcases evalN_matchE_inv h with ⟨_, vcs, rfl, hvcs, hm⟩
+    obtain rfl := evalN_var_eq hvcs rfl
+    cases csL with
+    | nil =>
+      rcases matchN_con_inv hm with ⟨_, a0, rfl, _, hl0, hb0⟩ | ⟨_, _, hne, _⟩
+      · rcases a0 with _ | _
+        · rcases evalN_con_inv hb0 with ⟨_, vsn, _, hvsn, rfl⟩; obtain rfl := evalListN_0 hvsn
+          exact ⟨[], rfl, fun _ hm' => by cases hm'⟩
+        · cases hl0
+      · exact absurd rfl (hne [] rfl)
+    | cons c rest =>
+      rcases matchN_con_inv hm with ⟨_, _, _, hv, _, _⟩ | ⟨_, rfl, _, hm2⟩
+      · simp [encodeList] at hv
+      · rcases matchN_con_inv hm2 with ⟨_, a1, rfl, hv, _, hb1⟩ | ⟨_, _, hne, _⟩
+        · injection hv with _ ha1; subst ha1
+          rcases evalN_matchE_inv hb1 with ⟨_, vc, rfl, hvc, hmc⟩
+          obtain rfl := evalN_var_eq hvc rfl
+          rcases matchN_con_inv hmc with ⟨_, ca, rfl, rfl, hclen, hb2⟩ | ⟨_, _, _, hnil⟩
+          · rcases ca with _ | ⟨cn, _ | ⟨cty, _ | ⟨ow, _ | ⟨cidx, _ | ⟨ct, _ | ⟨nf, _ | ⟨lv, _ | ⟨po, _ | ⟨idx, _ | _⟩⟩⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hclen)
+            rcases evalN_matchE_inv hb2 with ⟨_, veq, rfl, _, hmeq⟩
+            rcases matchN_bool_inv hmeq with ⟨_, _, ⟨rfl, hT⟩ | ⟨rfl, hF⟩⟩
+            · rcases evalN_con_inv hT with ⟨_, vsc, _, hvsc, rfl⟩
+              rcases evalListN_2 hvsc with ⟨_, _, c1, c2, _, _, rfl, hc1, hc2⟩
+              rcases evalN_con_inv hc1 with ⟨_, vsp, _, hvsp, rfl⟩
+              rcases evalListN_2 hvsp with ⟨_, _, p1, p2, _, _, rfl, hp1, hp2⟩
+              obtain rfl := evalN_var_eq hp1 rfl; obtain rfl := evalN_var_eq hp2 rfl
+              rcases evalN_global_inv hc2 with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
+              rw [hp.l_ctors_of] at hlg; injection hlg with hdg; subst hdg
+              rcases evalListN_3 hvsg with ⟨_, _, _, g1, g2, g3, _, _, _, rfl, hg1, hg2, hg3⟩
+              obtain rfl := evalN_var_eq hg1 rfl; obtain rfl := evalN_var_eq hg2 rfl
+              rcases evalN_prim_inv hg3 with ⟨_, vsa, _, hvsa, hpa⟩
+              rcases evalListN_2 hvsa with ⟨_, _, a1', a2', _, _, rfl, ha1', ha2'⟩
+              obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_int_inv ha2'
+              rcases eval_prim_add_inv hpa with ⟨x, y, hx, hy, rfl⟩
+              injection hx with hx'; injection hy with hy'; subst hx'; subst hy'
+              rcases ih mg (by omega) hbg with ⟨restL, rfl, hrest⟩
+              refine ⟨_ :: restL, rfl, fun ic hic => ?_⟩
+              cases hic with
+              | head => exact ⟨i, _, rfl, List.mem_cons_self⟩
+              | tail _ ht =>
+                rcases hrest ic ht with ⟨ci', c', rfl, hc'⟩
+                exact ⟨ci', c', rfl, List.mem_cons_of_mem _ hc'⟩
+            · rcases evalN_global_inv hF with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
+              rw [hp.l_ctors_of] at hlg; injection hlg with hdg; subst hdg
+              rcases evalListN_3 hvsg with ⟨_, _, _, g1, g2, g3, _, _, _, rfl, hg1, hg2, hg3⟩
+              obtain rfl := evalN_var_eq hg1 rfl; obtain rfl := evalN_var_eq hg2 rfl
+              rcases evalN_prim_inv hg3 with ⟨_, vsa, _, hvsa, hpa⟩
+              rcases evalListN_2 hvsa with ⟨_, _, a1', a2', _, _, rfl, ha1', ha2'⟩
+              obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_int_inv ha2'
+              rcases eval_prim_add_inv hpa with ⟨x, y, hx, hy, rfl⟩
+              injection hx with hx'; injection hy with hy'; subst hx'; subst hy'
+              rcases ih mg (by omega) hbg with ⟨restL, rfl, hrest⟩
+              refine ⟨restL, rfl, fun ic hic => ?_⟩
+              rcases hrest ic hic with ⟨ci', c', rfl, hc'⟩
+              exact ⟨ci', c', rfl, List.mem_cons_of_mem _ hc'⟩
+          · cases hnil
+        · exact absurd rfl (hne [c, encodeList rest] rfl)
+
+/-- Declarative postcondition of `validate-flags32` (format 3.2.0, Lean PR #16595):
+    every `IndFlags` entry in `fls` (starting at block position `j`) satisfies the
+    projection, eta, K-like, and large-elimination soundness conditions. -/
+inductive ValidateFlags32Ok {p : Prog} (S : IndSem p) (typesL ctorsL : List Val) (lvl isRec : Val) :
+    Val → Int → Prop where
+  | nil (j : Int) : ValidateFlags32Ok S typesL ctorsL lvl isRec (Val.con "Nil" []) j
+  | cons (j : Int) (hj : j.toNat < typesL.length)
+      (n ty tele nidx cs imp ik proj eta large rest : Val) (mineL : List Val) :
+      typesL[j.toNat] = Val.con "TypeInfo" [n, ty, tele, nidx, cs] →
+      (∀ ic ∈ mineL, ∃ (ci : Int) (c : Val), ic = Val.con "MkPair" [Val.int ci, c] ∧ c ∈ ctorsL) →
+      (proj = Val.con "True" [] → mineL.length = 1 ∧ nidx = Val.int 0 ∧ imp = Val.con "False" []) →
+      (eta = Val.con "True" [] → proj = Val.con "True" [] ∧ isRec = Val.con "False" []) →
+      (ik = Val.con "True" [] →
+        typesL.length = 1 ∧ S.LevelEquiv lvl (Val.con "Zero" []) ∧
+        ∃ ci cn cty co ccidx cct clv cposs cidx,
+          mineL = [Val.con "MkPair" [ci, Val.con "CtorInfo" [cn, cty, co, ccidx, cct, Val.int 0, clv, cposs, cidx]]]) →
+      (large = Val.con "True" [] →
+        imp = Val.con "False" [] ∧
+        (S.LevelLeq (Val.con "Succ" [Val.con "Zero" []]) lvl ∨
+         (typesL.length = 1 ∧
+          (mineL.length = 0 ∨ (mineL.length = 1 ∧ (eta = Val.con "True" [] ∨ ik = Val.con "True" [])))))) →
+      ValidateFlags32Ok S typesL ctorsL lvl isRec rest (j + 1) →
+      ValidateFlags32Ok S typesL ctorsL lvl isRec
+        (Val.con "Cons" [Val.con "IndFlags" [imp, ik, proj, eta, large], rest]) j
+
+private theorem evalN_validate_flags32_sound {p : Prog} {S : IndSem p} (hp : IndProg p S) :
+    ∀ n {us np names pctx lvl isRec fls r : Val} {typesL ctorsL : List Val} {j : Int},
+    0 ≤ j →
+    EvalN p n
+      [("blk", Val.con "Block" [us, np, names, pctx, lvl, encodeList typesL, encodeList ctorsL]),
+       ("is-rec", isRec), ("fls", fls), ("j", Val.int j)]
+      fn_validate_flags32.body (Result.val r) →
+    ValidateFlags32Ok S typesL ctorsL lvl isRec fls j := by
+  intro n
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    intro us np names pctx lvl isRec fls r typesL ctorsL j hj0 h
+    rcases evalN_matchE_inv h with ⟨_, vfls, rfl, hvfls, hmfls⟩
+    obtain rfl := evalN_var_eq hvfls rfl
+    rcases matchN_con_inv hmfls with ⟨_, a0, rfl, rfl, hl0, _⟩ | ⟨_, rfl, _, hmfls2⟩
+    · rcases a0 with _ | _
+      · exact ValidateFlags32Ok.nil j
+      · cases hl0
+    · rcases matchN_con_inv hmfls2 with ⟨_, a1, rfl, rfl, hl1, hb1⟩ | ⟨_, _, _, hnil⟩
+      · rcases a1 with _ | ⟨f, _ | ⟨rest, _ | _⟩⟩ <;> try (cases hl1)
+        rcases evalN_matchE_inv hb1 with ⟨_, vblk, rfl, hvblk, hmblk⟩
+        obtain rfl := evalN_var_eq hvblk rfl
+        rcases matchN_con_inv hmblk with ⟨_, bargs, rfl, hbv, _, hb2⟩ | ⟨_, _, hneB, _⟩
+        · injection hbv with _ hba; subst hba
+          rcases evalN_matchE_inv hb2 with ⟨_, vnth, rfl, hvnth, hmnth⟩
+          rcases evalN_global_inv hvnth with ⟨mn, vsn, dn, _, hvsn, hln, _, hbn⟩
+          rw [hp.l_nth] at hln; injection hln with hdn; subst hdn
+          rcases evalListN_2 hvsn with ⟨_, _, n1, n2, _, _, rfl, hn1, hn2⟩
+          obtain rfl := evalN_var_eq hn1 rfl; obtain rfl := evalN_var_eq hn2 rfl
+          rcases evalN_nth_inv hp mn hj0 hbn with ⟨hj, hnth_eq⟩
+          rcases matchN_con_inv hmnth with ⟨_, ta, rfl, hti, htlen, hb3⟩ | ⟨_, _, _, hnil2⟩
+          · rcases ta with _ | ⟨tn, _ | ⟨tty, _ | ⟨tele, _ | ⟨nidx, _ | ⟨cs, _ | _⟩⟩⟩⟩⟩ <;> try (cases htlen)
+            have htype_j : typesL[j.toNat] = Val.con "TypeInfo" [tn, tty, tele, nidx, cs] := by
+              rw [← hnth_eq, hti]
+            rcases evalN_matchE_inv hb3 with ⟨_, vf, rfl, hvf, hmf⟩
+            obtain rfl := evalN_var_eq hvf rfl
+            rcases matchN_con_inv hmf with ⟨_, fa, rfl, rfl, hflen, hb4⟩ | ⟨_, _, _, hnil3⟩
+            · rcases fa with _ | ⟨imp, _ | ⟨ik, _ | ⟨proj, _ | ⟨eta, _ | ⟨large, _ | _⟩⟩⟩⟩⟩ <;> try (cases hflen)
+              -- let ntypes = length types
+              rcases evalN_letE_inv hb4 with ⟨_, ntypes, rfl, hntypes, hb5⟩
+              rcases evalN_global_inv hntypes with ⟨mnt, vsnt, dnt, _, hvsnt, hlnt, _, hbnt⟩
+              rw [hp.l_length] at hlnt; injection hlnt with hdnt; subst hdnt
+              rcases evalListN_1 hvsnt with ⟨_, vt1, _, rfl, hvt1⟩; obtain rfl := evalN_var_eq hvt1 rfl
+              rcases evalN_length_inv hp mnt hbnt with ⟨typesL', hts', rfl⟩
+              obtain rfl := encodeList_inj hts'
+              -- let mine = ctors-of ctors j 0
+              rcases evalN_letE_inv hb5 with ⟨_, mine, rfl, hmine, hb6⟩
+              rcases evalN_global_inv hmine with ⟨mco, vsco, dco, _, hvsco, hlco, _, hbco⟩
+              rw [hp.l_ctors_of] at hlco; injection hlco with hdco; subst hdco
+              rcases evalListN_3 hvsco with ⟨_, _, _, co1, co2, co3, _, _, _, rfl, hco1, hco2, hco3⟩
+              obtain rfl := evalN_var_eq hco1 rfl; obtain rfl := evalN_var_eq hco2 rfl
+              obtain rfl := evalN_int_inv hco3
+              rcases evalN_ctors_of_inv hp mco hbco with ⟨mineL, rfl, hmineL⟩
+              -- let m = length mine
+              rcases evalN_letE_inv hb6 with ⟨_, mv, rfl, hmv, hb7⟩
+              rcases evalN_global_inv hmv with ⟨mlm, vslm, dlm, _, hvslm, hllm, _, hblm⟩
+              rw [hp.l_length] at hllm; injection hllm with hdlm; subst hdlm
+              rcases evalListN_1 hvslm with ⟨_, vm1, _, rfl, hvm1⟩; obtain rfl := evalN_var_eq hvm1 rfl
+              rcases evalN_length_inv hp mlm hblm with ⟨mineL', hm', rfl⟩
+              obtain rfl := encodeList_inj hm'
+              -- Guard 1: proj
+              rcases evalN_matchE_inv hb7 with ⟨_, vg1, rfl, hvg1, hmg1⟩
+              rcases matchN_bool_inv hmg1 with ⟨_, _, ⟨rfl, hab1⟩ | ⟨rfl, hb8⟩⟩
+              · exact False.elim (evalN_abort_val_false hab1)
+              · have hproj_ok : proj = Val.con "True" [] →
+                    mineL.length = 1 ∧ nidx = Val.int 0 ∧ imp = Val.con "False" [] := by
+                  intro hprojT
+                  rcases evalN_matchE_inv hvg1 with ⟨_, vp1, _, hvp1, hmp1⟩
+                  have hp1eq := evalN_var_eq hvp1 rfl; rw [hprojT] at hp1eq; subst hp1eq
+                  rcases matchN_bool_inv hmp1 with ⟨_, _, ⟨_, hnot1⟩ | ⟨hbad, _⟩⟩
+                  · rcases evalN_global_inv hnot1 with ⟨_, vsn1, dn1, _, hvsn1, hln1, _, hbn1⟩
+                    rw [hp.l_not] at hln1; injection hln1 with hdn1; subst hdn1
+                    rcases evalListN_1 hvsn1 with ⟨_, vn1, _, rfl, hvn1⟩
+                    rcases evalN_not_inv hbn1 with ⟨rfl, _⟩ | ⟨_, hbad2⟩
+                    · rcases evalN_matchE_inv hvn1 with ⟨_, vm1', _, hvm1', hmm1'⟩
+                      rcases matchN_bool_inv hmm1' with ⟨_, _, ⟨rfl, hm1T⟩ | ⟨rfl, hm1F⟩⟩
+                      · rcases evalN_prim_inv hvm1' with ⟨_, vsp1, _, hvsp1, hpp1⟩
+                        rcases evalListN_2 hvsp1 with ⟨_, _, a1', a2', _, _, rfl, ha1', ha2'⟩
+                        obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_int_inv ha2'
+                        rcases eval_prim_intEq_inv hpp1 with ⟨mx, my, hmx, hmy, ⟨_, hm1eq⟩ | ⟨hbad3, _⟩⟩
+                        · injection hmx with hmx'; injection hmy with hmy'; subst hmx'; subst hmy'
+                          have hmLen1 : mineL.length = 1 := by omega
+                          rcases evalN_matchE_inv hm1T with ⟨_, vn0, _, hvn0, hmn0⟩
+                          rcases matchN_bool_inv hmn0 with ⟨_, _, ⟨rfl, hn0T⟩ | ⟨rfl, hn0F⟩⟩
+                          · rcases evalN_prim_inv hvn0 with ⟨_, vsp2, _, hvsp2, hpp2⟩
+                            rcases evalListN_2 hvsp2 with ⟨_, _, b1', b2', _, _, rfl, hb1', hb2'⟩
+                            obtain rfl := evalN_var_eq hb1' rfl; obtain rfl := evalN_int_inv hb2'
+                            rcases eval_prim_intEq_inv hpp2 with ⟨nx, ny, hnx, hny, ⟨_, hn0eq⟩ | ⟨hbad4, _⟩⟩
+                            · injection hny with hny'; subst hny'; subst hn0eq
+                              rcases evalN_global_inv hn0T with ⟨_, vsn2, dn2, _, hvsn2, hln2, _, hbn2⟩
+                              rw [hp.l_not] at hln2; injection hln2 with hdn2; subst hdn2
+                              rcases evalListN_1 hvsn2 with ⟨_, vi2, _, rfl, hvi2⟩
+                              obtain rfl := evalN_var_eq hvi2 rfl
+                              rcases evalN_not_inv hbn2 with ⟨_, hbad5⟩ | ⟨himpF, _⟩
+                              · simp at hbad5
+                              · exact ⟨hmLen1, hnx, himpF⟩
+                            · simp at hbad4
+                          · rcases evalN_con_inv hn0F with ⟨_, _, _, _, hbad4⟩; simp at hbad4
+                        · simp at hbad3
+                      · rcases evalN_con_inv hm1F with ⟨_, _, _, _, hbad3⟩; simp at hbad3
+                    · simp at hbad2
+                  · simp at hbad
+                -- Guard 2: eta
+                rcases evalN_matchE_inv hb8 with ⟨_, vg2, rfl, hvg2, hmg2⟩
+                rcases matchN_bool_inv hmg2 with ⟨_, _, ⟨rfl, hab2⟩ | ⟨rfl, hb9⟩⟩
+                · exact False.elim (evalN_abort_val_false hab2)
+                · have heta_ok : eta = Val.con "True" [] →
+                      proj = Val.con "True" [] ∧ isRec = Val.con "False" [] := by
+                    intro hetaT
+                    rcases evalN_matchE_inv hvg2 with ⟨_, ve1, _, hve1, hme1⟩
+                    have he1eq := evalN_var_eq hve1 rfl; rw [hetaT] at he1eq; subst he1eq
+                    rcases matchN_bool_inv hme1 with ⟨_, _, ⟨_, hnot2⟩ | ⟨hbad, _⟩⟩
+                    · rcases evalN_global_inv hnot2 with ⟨_, vsn1, dn1, _, hvsn1, hln1, _, hbn1⟩
+                      rw [hp.l_not] at hln1; injection hln1 with hdn1; subst hdn1
+                      rcases evalListN_1 hvsn1 with ⟨_, vn1, _, rfl, hvn1⟩
+                      rcases evalN_not_inv hbn1 with ⟨rfl, _⟩ | ⟨_, hbad2⟩
+                      · rcases evalN_matchE_inv hvn1 with ⟨_, vp2, _, hvp2, hmp2⟩
+                        have hp2eq := evalN_var_eq hvp2 rfl
+                        rcases matchN_bool_inv hmp2 with ⟨_, _, ⟨hvp2T, hp2T⟩ | ⟨_, hp2F⟩⟩
+                        · rcases evalN_global_inv hp2T with ⟨_, vsn2, dn2, _, hvsn2, hln2, _, hbn2⟩
+                          rw [hp.l_not] at hln2; injection hln2 with hdn2; subst hdn2
+                          rcases evalListN_1 hvsn2 with ⟨_, vr2, _, rfl, hvr2⟩
+                          obtain rfl := evalN_var_eq hvr2 rfl
+                          rcases evalN_not_inv hbn2 with ⟨_, hbad3⟩ | ⟨hisRecF, _⟩
+                          · simp at hbad3
+                          · exact ⟨hp2eq.trans hvp2T, hisRecF⟩
+                        · rcases evalN_con_inv hp2F with ⟨_, _, _, _, hbad3⟩; simp at hbad3
+                      · simp at hbad2
+                    · simp at hbad
+                  -- Guard 3: ik
+                  rcases evalN_matchE_inv hb9 with ⟨_, vg3, rfl, hvg3, hmg3⟩
+                  rcases matchN_bool_inv hmg3 with ⟨_, _, ⟨rfl, hab3⟩ | ⟨rfl, hb10⟩⟩
+                  · exact False.elim (evalN_abort_val_false hab3)
+                  · have hik_ok : ik = Val.con "True" [] →
+                        typesL.length = 1 ∧ S.LevelEquiv lvl (Val.con "Zero" []) ∧
+                        ∃ ci cn cty co ccidx cct clv cposs cidx,
+                          mineL = [Val.con "MkPair" [ci, Val.con "CtorInfo" [cn, cty, co, ccidx, cct, Val.int 0, clv, cposs, cidx]]] := by
+                      intro hikT
+                      rcases evalN_matchE_inv hvg3 with ⟨_, vk1, _, hvk1, hmk1⟩
+                      have hk1eq := evalN_var_eq hvk1 rfl; rw [hikT] at hk1eq; subst hk1eq
+                      rcases matchN_bool_inv hmk1 with ⟨_, _, ⟨_, hnot3⟩ | ⟨hbad, _⟩⟩
+                      · rcases evalN_global_inv hnot3 with ⟨_, vsn1, dn1, _, hvsn1, hln1, _, hbn1⟩
+                        rw [hp.l_not] at hln1; injection hln1 with hdn1; subst hdn1
+                        rcases evalListN_1 hvsn1 with ⟨_, vn1, _, rfl, hvn1⟩
+                        rcases evalN_not_inv hbn1 with ⟨rfl, _⟩ | ⟨_, hbad2⟩
+                        · rcases evalN_matchE_inv hvn1 with ⟨_, vnt1, _, hvnt1, hmnt1⟩
+                          rcases matchN_bool_inv hmnt1 with ⟨_, _, ⟨rfl, hnt1T⟩ | ⟨rfl, hnt1F⟩⟩
+                          · rcases evalN_prim_inv hvnt1 with ⟨_, vsp1, _, hvsp1, hpp1⟩
+                            rcases evalListN_2 hvsp1 with ⟨_, _, a1', a2', _, _, rfl, ha1', ha2'⟩
+                            obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_int_inv ha2'
+                            rcases eval_prim_intEq_inv hpp1 with ⟨tx, ty', htx, hty', ⟨_, ht1eq⟩ | ⟨hbad3, _⟩⟩
+                            · injection htx with htx'; injection hty' with hty''; subst htx'; subst hty''
+                              have hntLen1 : typesL.length = 1 := by omega
+                              rcases evalN_matchE_inv hnt1T with ⟨_, vle, _, hvle, hmle⟩
+                              rcases matchN_bool_inv hmle with ⟨_, _, ⟨rfl, hleT⟩ | ⟨rfl, hleF⟩⟩
+                              · rcases evalN_global_inv hvle with ⟨_, vsle, dle, _, hvsle, hlle, _, hble⟩
+                                rw [hp.l_level_equiv] at hlle; injection hlle with hdle; subst hdle
+                                rcases evalListN_2 hvsle with ⟨_, _, l1, l2, _, _, rfl, hl1, hl2⟩
+                                obtain rfl := evalN_var_eq hl1 rfl
+                                rcases evalN_con_inv hl2 with ⟨_, vsz, _, hvsz, rfl⟩; obtain rfl := evalListN_0 hvsz
+                                have hprop := S.levelEquivSound (evalN_to_eval hble)
+                                rcases evalN_matchE_inv hleT with ⟨_, vmi, _, hvmi, hmmi⟩
+                                obtain rfl := evalN_var_eq hvmi rfl
+                                cases mineL with
+                                | nil =>
+                                  rcases matchN_con_inv hmmi with ⟨_, _, _, hv0, _, _⟩ | ⟨_, _, _, hmmi2⟩
+                                  · simp [encodeList] at hv0
+                                  · rcases matchN_con_inv hmmi2 with ⟨_, _, _, _, _, hmf0⟩ | ⟨_, _, _, hnil4⟩
+                                    · rcases evalN_con_inv hmf0 with ⟨_, _, _, _, hbad4⟩; simp at hbad4
+                                    · cases hnil4
+                                | cons ic more =>
+                                  rcases matchN_con_inv hmmi with ⟨_, ma1, _, hvm1, _, hbm1⟩ | ⟨_, _, hneM, _⟩
+                                  · injection hvm1 with _ hma1; subst hma1
+                                    rcases evalN_matchE_inv hbm1 with ⟨_, vmore, _, hvmore, hmmore⟩
+                                    rcases matchN_bool_inv hmmore with ⟨_, _, ⟨rfl, hmoreT⟩ | ⟨rfl, hmoreF⟩⟩
+                                    · rcases evalN_prim_inv hvmore with ⟨_, vspm, _, hvspm, hppm⟩
+                                      rcases evalListN_2 hvspm with ⟨_, _, m1', m2', _, _, rfl, hm1', hm2'⟩
+                                      obtain rfl := evalN_var_eq hm1' rfl
+                                      rcases evalN_con_inv hm2' with ⟨_, vsnm, _, hvsnm, rfl⟩; obtain rfl := evalListN_0 hvsnm
+                                      have hmoreNil := eval_prim_eq_true hppm
+                                      have hmore_eq : more = [] := by
+                                        cases more with | nil => rfl | cons _ _ => simp [encodeList] at hmoreNil
+                                      subst hmore_eq
+                                      rcases evalN_matchE_inv hmoreT with ⟨_, vic, _, hvic, hmic⟩
+                                      obtain rfl := evalN_var_eq hvic rfl
+                                      rcases matchN_con_inv hmic with ⟨_, pa, _, hvic_eq, hplen, hbp⟩ | ⟨_, _, _, hnil5⟩
+                                      · rcases pa with _ | ⟨ci, _ | ⟨c0, _ | _⟩⟩ <;> try (cases hplen)
+                                        rcases evalN_matchE_inv hbp with ⟨_, vc0, _, hvc0, hmc0⟩
+                                        obtain rfl := evalN_var_eq hvc0 rfl
+                                        rcases matchN_con_inv hmc0 with ⟨_, cia, _, hvc0_eq, hcilen, hbci⟩ | ⟨_, _, _, hnil6⟩
+                                        · rcases cia with _ | ⟨cn, _ | ⟨cty, _ | ⟨co, _ | ⟨ccidx, _ | ⟨cct, _ | ⟨cnf, _ | ⟨clv, _ | ⟨cposs, _ | ⟨cidx, _ | _⟩⟩⟩⟩⟩⟩⟩⟩⟩ <;> try (cases hcilen)
+                                          rcases evalN_prim_inv hbci with ⟨_, vsnf, _, hvsnf, hpnf⟩
+                                          rcases evalListN_2 hvsnf with ⟨_, _, f1', f2', _, _, rfl, hf1', hf2'⟩
+                                          obtain rfl := evalN_var_eq hf1' rfl; obtain rfl := evalN_int_inv hf2'
+                                          rcases eval_prim_intEq_inv hpnf with ⟨fx, fy, hfx, hfy, ⟨_, hfx0⟩ | ⟨hbad5, _⟩⟩
+                                          · injection hfy with hfy'; subst hfy'; subst hfx0; subst hfx
+                                            exact ⟨hntLen1, hprop, ci, cn, cty, co, ccidx, cct, clv, cposs, cidx,
+                                              by rw [hvic_eq, hvc0_eq]⟩
+                                          · simp at hbad5
+                                        · cases hnil6
+                                      · cases hnil5
+                                    · rcases evalN_con_inv hmoreF with ⟨_, _, _, _, hbad4⟩; simp at hbad4
+                                  · exact absurd rfl (hneM [ic, encodeList more] rfl)
+                              · rcases evalN_con_inv hleF with ⟨_, _, _, _, hbad4⟩; simp at hbad4
+                            · simp at hbad3
+                          · rcases evalN_con_inv hnt1F with ⟨_, _, _, _, hbad3⟩; simp at hbad3
+                        · simp at hbad2
+                      · simp at hbad
+                    -- Guard 4: large
+                    rcases evalN_matchE_inv hb10 with ⟨_, vg4, rfl, hvg4, hmg4⟩
+                    rcases matchN_bool_inv hmg4 with ⟨_, _, ⟨rfl, hab4⟩ | ⟨rfl, hb11⟩⟩
+                    · exact False.elim (evalN_abort_val_false hab4)
+                    · have hlarge_ok : large = Val.con "True" [] →
+                          imp = Val.con "False" [] ∧
+                          (S.LevelLeq (Val.con "Succ" [Val.con "Zero" []]) lvl ∨
+                           (typesL.length = 1 ∧
+                            (mineL.length = 0 ∨ (mineL.length = 1 ∧ (eta = Val.con "True" [] ∨ ik = Val.con "True" []))))) := by
+                        intro hlargeT
+                        rcases evalN_matchE_inv hvg4 with ⟨_, vlg1, _, hvlg1, hmlg1⟩
+                        have hlg1eq := evalN_var_eq hvlg1 rfl; rw [hlargeT] at hlg1eq; subst hlg1eq
+                        rcases matchN_bool_inv hmlg1 with ⟨_, _, ⟨_, hor1⟩ | ⟨hbad, _⟩⟩
+                        · rcases evalN_matchE_inv hor1 with ⟨_, vimp1, _, hvimp1, hmimp1⟩
+                          have himp1eq := evalN_var_eq hvimp1 rfl
+                          rcases matchN_bool_inv hmimp1 with ⟨_, _, ⟨_, himpT⟩ | ⟨himpF, hnotlq⟩⟩
+                          · rcases evalN_con_inv himpT with ⟨_, _, _, _, hbad2⟩; simp at hbad2
+                          · refine ⟨himp1eq.trans himpF, ?_⟩
+                            rcases evalN_matchE_inv hnotlq with ⟨_, vnlq, _, hvnlq, hmnlq⟩
+                            rcases matchN_bool_inv hmnlq with ⟨_, _, ⟨rfl, hnlqT⟩ | ⟨rfl, _⟩⟩
+                            · -- `not (and (= ntypes 1) ...)` evaluated to `False`
+                              rcases evalN_global_inv hnlqT with ⟨_, vsn1, dn1, _, hvsn1, hln1, _, hbn1⟩
+                              rw [hp.l_not] at hln1; injection hln1 with hdn1; subst hdn1
+                              rcases evalListN_1 hvsn1 with ⟨_, vand1, _, rfl, hvand1⟩
+                              rcases evalN_not_inv hbn1 with ⟨rfl, _⟩ | ⟨_, hbad3⟩
+                              · rcases evalN_matchE_inv hvand1 with ⟨_, vnt1, _, hvnt1, hmnt1⟩
+                                rcases matchN_bool_inv hmnt1 with ⟨_, _, ⟨rfl, hnt1T⟩ | ⟨rfl, hnt1F⟩⟩
+                                · rcases evalN_prim_inv hvnt1 with ⟨_, vsp1, _, hvsp1, hpp1⟩
+                                  rcases evalListN_2 hvsp1 with ⟨_, _, a1', a2', _, _, rfl, ha1', ha2'⟩
+                                  obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_int_inv ha2'
+                                  rcases eval_prim_intEq_inv hpp1 with ⟨tx, ty', htx, hty', ⟨_, ht1eq⟩ | ⟨hbad4, _⟩⟩
+                                  · injection htx with htx'; injection hty' with hty''; subst htx'; subst hty''
+                                    have hntLen1 : typesL.length = 1 := by omega
+                                    refine Or.inr ⟨hntLen1, ?_⟩
+                                    rcases evalN_matchE_inv hnt1T with ⟨_, vm0, _, hvm0, hmm0⟩
+                                    rcases matchN_bool_inv hmm0 with ⟨_, _, ⟨rfl, _⟩ | ⟨rfl, hm0F⟩⟩
+                                    · rcases evalN_prim_inv hvm0 with ⟨_, vsp2, _, hvsp2, hpp2⟩
+                                      rcases evalListN_2 hvsp2 with ⟨_, _, b1', b2', _, _, rfl, hb1', hb2'⟩
+                                      obtain rfl := evalN_var_eq hb1' rfl; obtain rfl := evalN_int_inv hb2'
+                                      rcases eval_prim_intEq_inv hpp2 with ⟨mx, my, hmx, hmy, ⟨_, hm0eq⟩ | ⟨hbad5, _⟩⟩
+                                      · injection hmx with hmx'; injection hmy with hmy'; subst hmx'; subst hmy'
+                                        exact Or.inl (by omega)
+                                      · simp at hbad5
+                                    · rcases evalN_matchE_inv hm0F with ⟨_, vm1', _, hvm1', hmm1'⟩
+                                      rcases matchN_bool_inv hmm1' with ⟨_, _, ⟨rfl, hm1T⟩ | ⟨rfl, hm1F⟩⟩
+                                      · rcases evalN_prim_inv hvm1' with ⟨_, vsp3, _, hvsp3, hpp3⟩
+                                        rcases evalListN_2 hvsp3 with ⟨_, _, c1', c2', _, _, rfl, hc1', hc2'⟩
+                                        obtain rfl := evalN_var_eq hc1' rfl; obtain rfl := evalN_int_inv hc2'
+                                        rcases eval_prim_intEq_inv hpp3 with ⟨mx, my, hmx, hmy, ⟨_, hm1eq⟩ | ⟨hbad5, _⟩⟩
+                                        · injection hmx with hmx'; injection hmy with hmy'; subst hmx'; subst hmy'
+                                          refine Or.inr ⟨by omega, ?_⟩
+                                          rcases evalN_matchE_inv hm1T with ⟨_, veta2, _, hveta2, hmeta2⟩
+                                          have heta2eq := evalN_var_eq hveta2 rfl
+                                          rcases matchN_bool_inv hmeta2 with ⟨_, _, ⟨heta2T, _⟩ | ⟨_, hik2⟩⟩
+                                          · exact Or.inl (heta2eq.trans heta2T)
+                                          · exact Or.inr (evalN_var_eq hik2 rfl)
+                                        · simp at hbad5
+                                      · rcases evalN_con_inv hm1F with ⟨_, _, _, _, hbad5⟩; simp at hbad5
+                                  · simp at hbad4
+                                · rcases evalN_con_inv hnt1F with ⟨_, _, _, _, hbad4⟩; simp at hbad4
+                              · simp at hbad3
+                            · -- `not (level<= (Succ Zero) lvl)` evaluated to `False`
+                              rcases evalN_global_inv hvnlq with ⟨_, vsn1, dn1, _, hvsn1, hln1, _, hbn1⟩
+                              rw [hp.l_not] at hln1; injection hln1 with hdn1; subst hdn1
+                              rcases evalListN_1 hvsn1 with ⟨_, vlq1, _, rfl, hvlq1⟩
+                              rcases evalN_not_inv hbn1 with ⟨rfl, _⟩ | ⟨_, hbad3⟩
+                              · rcases evalN_global_inv hvlq1 with ⟨_, vslq, dlq, _, hvslq, hllq, _, hblq⟩
+                                rw [hp.l_level_lt_eq] at hllq; injection hllq with hdlq; subst hdlq
+                                rcases evalListN_2 hvslq with ⟨_, _, lq1, lq2, _, _, rfl, hlq1, hlq2⟩
+                                obtain rfl := evalN_var_eq hlq2 rfl
+                                rcases evalN_con_inv hlq1 with ⟨_, vss, _, hvss, rfl⟩
+                                rcases evalListN_1 hvss with ⟨_, vz, _, rfl, hvz⟩
+                                rcases evalN_con_inv hvz with ⟨_, vsz, _, hvsz, rfl⟩; obtain rfl := evalListN_0 hvsz
+                                exact Or.inl (S.levelLeqSound (evalN_to_eval hblq))
+                              · simp at hbad3
+                        · simp at hbad
+                      -- Recursive call `validate-flags32 blk is-rec rest (+ j 1)`
+                      rcases evalN_global_inv hb11 with ⟨mg, vsg, dg, rfl, hvsg, hlg, _, hbg⟩
+                      rw [hp.l_validate_flags32] at hlg; injection hlg with hdg; subst hdg
+                      rcases evalListN_4 hvsg with ⟨_, _, _, _, g1, g2, g3, g4, _, _, _, _, rfl, hg1, hg2, hg3, hg4⟩
+                      obtain rfl := evalN_var_eq hg1 rfl; obtain rfl := evalN_var_eq hg2 rfl
+                      obtain rfl := evalN_var_eq hg3 rfl
+                      rcases evalN_prim_inv hg4 with ⟨_, vsa, _, hvsa, hpa⟩
+                      rcases evalListN_2 hvsa with ⟨_, _, a1', a2', _, _, rfl, ha1', ha2'⟩
+                      obtain rfl := evalN_var_eq ha1' rfl; obtain rfl := evalN_int_inv ha2'
+                      rcases eval_prim_add_inv hpa with ⟨jx, jy, hjx, hjy, rfl⟩
+                      injection hjx with hjx'; injection hjy with hjy'; subst hjx'; subst hjy'
+                      have hrest := ih mg (by omega) (by omega) hbg
+                      exact ValidateFlags32Ok.cons j hj tn tty tele nidx cs imp ik proj eta large rest mineL
+                        htype_j hmineL hproj_ok heta_ok hik_ok hlarge_ok hrest
+            · cases hnil3
+          · cases hnil2
+        · exact absurd rfl (hneB [us, np, names, pctx, lvl, encodeList typesL, encodeList ctorsL] rfl)
+      · cases hnil
+
 /-- Declarative postcondition of `check-block` (O-IND-5, combining O-IND-1 through O-IND-4 and I-EXPORT).
-    All operational sub-checks (`check-types`, `check-ctors`, `with-ctors`, `block-rec?`,
-    `block-reflexive?`, `large-elim?`, `k-like?`, `elim-name`, `generate-recursors`,
-    `compare-claims`) are discharged to their declarative mathematical postconditions. -/
+    All operational sub-checks (`check-types`, `check-ctors`/`check-ctors-for`, `with-ctors`,
+    `block-rec?`, `block-reflexive?`/`validate-flags32`, `large-elim?`, `k-like?`, `elim-name`,
+    `generate-recursors-for`, `compare-claims`) are discharged to their declarative mathematical
+    postconditions (covering both format 3.1.0 and format 3.2.0 feature flags). -/
 def CheckBlockOk (p : Prog) (S : IndSem p) (E us : Val) (np : Int) (types claims nest env' : Val) : Prop :=
   ∃ (names pctx lvl env1 isRec isRefl axioms large k elim recUs env3 : Val)
     (t0 sp info0 : Val) (rest infRest ctorInfos gensL : List Val),
@@ -5990,25 +6685,30 @@ def CheckBlockOk (p : Prog) (S : IndSem p) (E us : Val) (np : Int) (types claims
       t = Val.con "TypeInfo" [tn, ty, tele, nidx, encodeList csL] ∧
       ∀ c ∈ csL, ∃ (owner ci : Int) (info : Val),
         info ∈ ctorInfos ∧ CtorCheckedOk p S env1 blk0 owner tn (Val.int ci) c info) ∧
-    -- O-IND-3 (derived flags: recursiveness, reflexivity, large elimination I-ELIM, K-like I-K)
+    -- O-IND-3 (derived flags: recursiveness, plus format 3.1.0 reflexive/large-elim/k-like OR format 3.2.0 validated IndFlags)
     (isRec = Val.con "True" [] →
       ∃ c ∈ ctorInfos, ∃ n ty o ci ct nf lv poss idx x,
         c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, lv, poss, idx] ∧
         MemKC x poss ∧ x ≠ Val.con "NotRec" []) ∧
-    (isRefl = Val.con "True" [] →
-      ∃ c ∈ ctorInfos, ∃ (n ty o ci ct nf lv poss idx : Val) (nys : Int) (j : Val),
-        c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, lv, poss, idx] ∧
-        MemKC (Val.con "Rec" [Val.int nys, j]) poss ∧ nys ≠ 0) ∧
-    (large = Val.con "True" [] →
-      S.LevelLeq (Val.con "Succ" [Val.con "Zero" []]) lvl ∨
-      ((info0 :: infRest).length = 1 ∧ (ctorInfos = [] ∨ ∃ c, ctorInfos = [c] ∧
-        ∀ n ty o ci ct nf lvlsL poss idxL,
-          c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, encodeList lvlsL, poss, encodeList idxL] →
-          FieldsElimOk S c np))) ∧
-    (k = Val.con "True" [] →
-      S.LevelEquiv lvl (Val.con "Zero" []) ∧ (info0 :: infRest).length = 1 ∧
-      ∃ n ty o ci ct lv poss idx,
-        ctorInfos = [Val.con "CtorInfo" [n, ty, o, ci, ct, Val.int 0, lv, poss, idx]]) ∧
+    (((isRefl = Val.con "True" [] →
+        ∃ c ∈ ctorInfos, ∃ (n ty o ci ct nf lv poss idx : Val) (nys : Int) (j : Val),
+          c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, lv, poss, idx] ∧
+          MemKC (Val.con "Rec" [Val.int nys, j]) poss ∧ nys ≠ 0) ∧
+      (large = Val.con "True" [] →
+        S.LevelLeq (Val.con "Succ" [Val.con "Zero" []]) lvl ∨
+        ((info0 :: infRest).length = 1 ∧ (ctorInfos = [] ∨ ∃ c, ctorInfos = [c] ∧
+          ∀ n ty o ci ct nf lvlsL poss idxL,
+            c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, encodeList lvlsL, poss, encodeList idxL] →
+            FieldsElimOk S c np))) ∧
+      (k = Val.con "True" [] →
+        S.LevelEquiv lvl (Val.con "Zero" []) ∧ (info0 :: infRest).length = 1 ∧
+        ∃ n ty o ci ct lv poss idx,
+          ctorInfos = [Val.con "CtorInfo" [n, ty, o, ci, ct, Val.int 0, lv, poss, idx]])) ∨
+     (∃ imp0 ik0 proj0 eta0 restFls,
+        isRefl = Val.con "Cons" [Val.con "IndFlags" [imp0, ik0, proj0, eta0, large], restFls] ∧
+        k = ik0 ∧
+        (imp0 = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" [])) ∧
+        ValidateFlags32Ok S (info0 :: infRest) ctorInfos lvl isRec isRefl 0)) ∧
     -- O-IND-4 (I-REC): fresh elimination universe, generated recursor shape, and self-check
     (∀ usL, us = encodeList usL →
       (large = Val.con "True" [] ∧ ∃ u, elim = Val.con "Some" [u] ∧ u ∉ usL) ∨
@@ -6033,8 +6733,10 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
                  ("claims", claims), ("nest", nest)]
       fn_check_block.body (Result.val (Val.con "Ok" [env']))) :
     CheckBlockOk p S E us np types claims nest env' := by
-  rcases eval_letE_inv h with ⟨names, _, hb1⟩
-  rcases eval_letE_inv hb1 with ⟨blk0, hblk0, hb2⟩
+  rcases eval_letE_inv h with ⟨names, _, hb0a⟩
+  rcases eval_letE_inv hb0a with ⟨origCount, _, hb0b⟩
+  rcases eval_letE_inv hb0b with ⟨fopt, _, hb1⟩
+  rcases eval_letE_inv hb1 with ⟨blk0, hblk0, hb2a⟩
   rcases eval_global_inv hblk0 with ⟨vsct, dct, hvsct, hlct, _, hbct⟩
   rw [hp.l_check_types] at hlct; injection hlct with hdct; subst hdct
   rcases evalList_5 hvsct with ⟨t1, t2, t3, t4, t5, rfl, ht1, ht2, ht3, ht4, ht5⟩
@@ -6062,17 +6764,96 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
       rcases htc' with ⟨name, ty0, ctors0, _, _, _, _, _, _, ht0, _, _, _, _, _, hinfo0⟩
       rw [hteq] at hinfo0; injection hinfo0 with _ ha; injection ha with htn _; subst htn
       exact (hblk_names origT (List.mem_cons_of_mem _ horigT) tn ty0 ctors0 ht0).1
+  -- `imp-ok`: splits `fopt` into `(None)` (3.1.0) vs `(Some fls)` (3.2.0) and validates `isImpredicative → lvl == 0`
+  rcases eval_letE_inv hb2a with ⟨_, himpok, hb2⟩
+  have hfopt : fopt = Val.con "None" [] ∨
+      ∃ fls imp0 ik0 proj0 eta0 large0 restFls,
+        fopt = Val.con "Some" [fls] ∧
+        fls = Val.con "Cons" [Val.con "IndFlags" [imp0, ik0, proj0, eta0, large0], restFls] ∧
+        (imp0 = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" [])) := by
+    rcases eval_matchE_inv himpok with ⟨vf, hvf, hmf⟩
+    obtain rfl := eval_var_eq hvf rfl
+    rcases match_con_inv hmf with ⟨a0, rfl, hl0, _⟩ | ⟨_, hmf2⟩
+    · rcases a0 with _ | _
+      · exact Or.inl rfl
+      · cases hl0
+    · rcases match_con_inv hmf2 with ⟨a1, rfl, hl1, hbimp⟩ | ⟨_, hnil⟩
+      · rcases a1 with _ | ⟨fls, _ | _⟩ <;> try (cases hl1)
+        rcases eval_matchE_inv hbimp with ⟨vand, hvand, hmand⟩
+        rcases match_bool_inv hmand with ⟨rfl, hab⟩ | ⟨rfl, _⟩
+        · exact False.elim (eval_abort_val_false hab)
+        · rcases eval_matchE_inv hvand with ⟨vimp, hvimp, hmimp⟩
+          rcases eval_global_inv hvimp with ⟨vsi, di, hvsi, hli, _, hbi⟩
+          rw [hp.l_block_impredicative32_p] at hli; injection hli with hdi; subst hdi
+          rcases evalList_1 hvsi with ⟨vf1, rfl, hvf1⟩; obtain rfl := eval_var_eq hvf1 rfl
+          rcases eval_block_impredicative32_inv hbi with ⟨imp0, ik0, proj0, eta0, large0, restFls, hfls_eq, himp_eq⟩
+          rw [himp_eq] at hmimp
+          refine Or.inr ⟨fls, imp0, ik0, proj0, eta0, large0, restFls, rfl, hfls_eq, fun himpT => ?_⟩
+          rcases match_bool_inv hmimp with ⟨_, hnot⟩ | ⟨himpF, _⟩
+          · rcases eval_global_inv hnot with ⟨vsn, dn, hvsn, hln, _, hbn⟩
+            rw [hp.l_not] at hln; injection hln with hdn; subst hdn
+            rcases evalList_1 hvsn with ⟨vle, rfl, hvle⟩
+            rcases eval_not_inv hbn with ⟨rfl, _⟩ | ⟨_, hbad⟩
+            · rcases eval_global_inv hvle with ⟨vsle, dle, hvsle, hlle, _, hble⟩
+              rw [hp.l_level_equiv] at hlle; injection hlle with hdle; subst hdle
+              rcases evalList_2 hvsle with ⟨l1, l2, rfl, hl1', hl2'⟩
+              rcases eval_global_inv hl1' with ⟨vsbl, dbl, hvsbl, hlbl, _, hbbl⟩
+              rw [hp.l_block_level] at hlbl; injection hlbl with hdbl; subst hdbl
+              rcases evalList_1 hvsbl with ⟨vb1, rfl, hvb1⟩; obtain rfl := eval_var_eq hvb1 rfl
+              have hbl_eq := eval_block_level_inv hbbl; subst hbl_eq
+              rcases eval_con_inv hl2' with ⟨vsz, hvsz, rfl⟩; obtain rfl := evalList_0 hvsz
+              exact S.levelEquivSound hble
+            · simp at hbad
+          · rw [himpT] at himpF; simp at himpF
+      · cases hnil
   rcases eval_letE_inv hb2 with ⟨env1, _, hb3⟩
   rcases eval_letE_inv hb3 with ⟨blk, hblk, hb4⟩
   rcases eval_global_inv hblk with ⟨vswc, dwc, hvswc, hlwc, _, hbwc⟩
   rw [hp.l_with_ctors] at hlwc; injection hlwc with hdwc; subst hdwc
   rcases evalList_2 hvswc with ⟨w1, ctors, rfl, hw1, hctors⟩
   obtain rfl := eval_var_eq hw1 rfl
-  rcases eval_global_inv hctors with ⟨vscc, dcc, hvscc, hlcc, _, hbcc⟩
-  rw [hp.l_check_ctors] at hlcc; injection hlcc with hdcc; subst hdcc
-  rcases evalList_2 hvscc with ⟨c1, c2, rfl, hc1, hc2⟩
-  obtain rfl := eval_var_eq hc1 rfl; obtain rfl := eval_var_eq hc2 rfl
-  rcases O_IND_2_check_ctors_sound hp hbcc with ⟨ctorInfos, rfl, hctors_ok, hctors_back⟩
+  have hctors_res :
+      ∃ ctorInfos, ctors = encodeList ctorInfos ∧
+        (∀ t ∈ info0 :: infRest, ∃ tn ty tele nidx csL,
+          t = Val.con "TypeInfo" [tn, ty, tele, nidx, encodeList csL] ∧
+          ∀ c ∈ csL, ∃ (owner ci : Int) (info : Val),
+            info ∈ ctorInfos ∧ CtorCheckedOk p S env1
+              (Val.con "Block" [us, Val.int np, names, pctx, lvl, encodeList (info0 :: infRest), Val.con "Nil" []])
+              owner tn (Val.int ci) c info) ∧
+        (∀ info ∈ ctorInfos, ∃ t ∈ info0 :: infRest, ∃ tn ty tele nidx csL c,
+          t = Val.con "TypeInfo" [tn, ty, tele, nidx, encodeList csL] ∧ c ∈ csL ∧
+          ∃ (owner ci : Int), CtorCheckedOk p S env1
+            (Val.con "Block" [us, Val.int np, names, pctx, lvl, encodeList (info0 :: infRest), Val.con "Nil" []])
+            owner tn (Val.int ci) c info) := by
+    rcases eval_matchE_inv hctors with ⟨vf, hvf, hmf⟩
+    obtain rfl := eval_var_eq hvf rfl
+    rcases hfopt with hf_none | ⟨fls, imp0, ik0, proj0, eta0, large0, restFls, hf_some, hfls_eq, himp0⟩
+    · rcases match_con_inv hmf with ⟨a0, _, hl0, hbn⟩ | ⟨hne, _⟩
+      · rcases a0 with _ | _ <;> try (cases hl0)
+        rcases eval_global_inv hbn with ⟨vscc, dcc, hvscc, hlcc, _, hbcc⟩
+        rw [hp.l_check_ctors] at hlcc; injection hlcc with hdcc; subst hdcc
+        rcases evalList_2 hvscc with ⟨c1, c2, rfl, hc1, hc2⟩
+        obtain rfl := eval_var_eq hc1 rfl; obtain rfl := eval_var_eq hc2 rfl
+        exact O_IND_2_check_ctors_sound hp hbcc
+      · exact absurd rfl (hne [] hf_none)
+    · rcases match_con_inv hmf with ⟨_, hbad, _, _⟩ | ⟨_, hmf2⟩
+      · rw [hf_some] at hbad; simp at hbad
+      · rcases match_con_inv hmf2 with ⟨a1, hv1, _, hbs⟩ | ⟨hne, _⟩
+        · rw [hf_some] at hv1; injection hv1 with _ ha1; subst ha1
+          rcases eval_global_inv hbs with ⟨vscc, dcc, hvscc, hlcc, _, hbcc⟩
+          rw [hp.l_check_ctors_for] at hlcc; injection hlcc with hdcc; subst hdcc
+          rcases evalList_3 hvscc with ⟨c1, c2, c3, rfl, hc1, hc2, hc3⟩
+          obtain rfl := eval_var_eq hc1 rfl; obtain rfl := eval_var_eq hc2 rfl
+          rcases eval_global_inv hc3 with ⟨vsi, di, hvsi, hli, _, hbi⟩
+          rw [hp.l_block_impredicative32_p] at hli; injection hli with hdi; subst hdi
+          rcases evalList_1 hvsi with ⟨vf1, rfl, hvf1⟩; obtain rfl := eval_var_eq hvf1 rfl
+          rcases eval_block_impredicative32_inv hbi with ⟨imp', _, _, _, _, _, hfls2, rfl⟩
+          rw [hfls_eq] at hfls2
+          injection hfls2 with _ hca; injection hca with hif _
+          injection hif with _ hfa; injection hfa with himp_eq _; subst himp_eq
+          exact eval_check_ctors_for_sound hp himp0 hbcc
+        · exact absurd rfl (hne [fls] hf_some)
+  rcases hctors_res with ⟨ctorInfos, rfl, hctors_ok, hctors_back⟩
   have hblk_eq := eval_with_ctors_inv hbwc; subst hblk_eq
   have hctorInfos_names : CtorInfosNamesOk S (encodeList ctorInfos) := by
     refine ⟨ctorInfos, rfl, fun c hc cn ty o ci ct nf lv po idx hceq => ?_⟩
@@ -6091,17 +6872,15 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
       rw [hteq'] at hinfo0; injection hinfo0 with _ ha1; injection ha1 with _ ha2; injection ha2 with _ ha3
       injection ha3 with _ ha4; injection ha4 with _ ha5; injection ha5 with hcs0 _; subst hcs0
       exact (hblk_names origT (List.mem_cons_of_mem _ horigT) name ty0 (encodeList csL') ht0).2 csL' rfl cc hcc cn cty hcc_eq
-  rcases eval_letE_inv hb4 with ⟨isRec, hisRec, hb5⟩
+  rcases eval_letE_inv hb4 with ⟨isRec, hisRec, hb4b⟩
   rcases eval_global_inv hisRec with ⟨vsr, dr, hvsr, hlr, _, hbr⟩
   rw [hp.l_block_rec_p] at hlr; injection hlr with hdr; subst hdr
   rcases evalList_1 hvsr with ⟨r1, rfl, hr1⟩; obtain rfl := eval_var_eq hr1 rfl
+  rcases eval_letE_inv hb4b with ⟨_, hflagsOk, hb5⟩
   rcases eval_letE_inv hb5 with ⟨isRefl, hisRefl, hb6⟩
-  rcases eval_global_inv hisRefl with ⟨vsrf, drf, hvsrf, hlrf, _, hbrf⟩
-  rw [hp.l_block_reflexive_p] at hlrf; injection hlrf with hdrf; subst hdrf
-  rcases evalList_1 hvsrf with ⟨rf1, rfl, hrf1⟩; obtain rfl := eval_var_eq hrf1 rfl
   rcases eval_letE_inv hb6 with ⟨axioms, _, hb7⟩
   rcases eval_letE_inv hb7 with ⟨env2, henv2, hb8⟩
-  -- `env2 = stage-ctors (stage-types env blk is-rec is-refl axioms) blk axioms` preserves `S.EnvOk`
+  -- `env2 = stage-ctors (stage-types env blk is-rec refl-or-flags axioms) blk axioms` preserves `S.EnvOk`
   have hok2 : S.EnvOk env2 := by
     rcases eval_global_inv henv2 with ⟨vsc, dc, hvsc, hlc, _, hbc⟩
     rw [hp.l_stage_ctors] at hlc; injection hlc with hdc; subst hdc
@@ -6113,13 +6892,8 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
     obtain rfl := eval_var_eq he1 rfl; obtain rfl := eval_var_eq he2 rfl
     exact (O_IND_5_stage_sound hp).2.1 ((O_IND_5_stage_sound hp).1 hok htypeInfos_names hbt) hctorInfos_names hbc
   rcases eval_letE_inv hb8 with ⟨large, hlarge, hb9⟩
-  rcases eval_global_inv hlarge with ⟨vslg, dlg, hvslg, hllg, _, hblg⟩
-  rw [hp.l_large_elim_p] at hllg; injection hllg with hdlg; subst hdlg
-  rcases evalList_1 hvslg with ⟨lg1, rfl, hlg1⟩; obtain rfl := eval_var_eq hlg1 rfl
-  rcases eval_letE_inv hb9 with ⟨k, hk, hb10⟩
-  rcases eval_global_inv hk with ⟨vsk, dk, hvsk, hlk, _, hbk⟩
-  rw [hp.l_k_like_p] at hlk; injection hlk with hdk; subst hdk
-  rcases evalList_1 hvsk with ⟨k1, rfl, hk1⟩; obtain rfl := eval_var_eq hk1 rfl
+  rcases eval_letE_inv hb9 with ⟨k, hk, hb10a⟩
+  rcases eval_letE_inv hb10a with ⟨withRules, _, hb10⟩
   rcases eval_letE_inv hb10 with ⟨elim, helim, hb11⟩
   rcases eval_global_inv helim with ⟨vsel, del, hvsel, hlel, _, hbel⟩
   rw [hp.l_elim_name] at hlel; injection hlel with hdel; subst hdel
@@ -6127,11 +6901,12 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
   obtain rfl := eval_var_eq hel1 rfl; obtain rfl := eval_var_eq hel2 rfl; obtain rfl := eval_var_eq hel3 rfl
   rcases eval_letE_inv hb11 with ⟨gens, hgens, hb12⟩
   rcases eval_global_inv hgens with ⟨vsgr, dgr, hvsgr, hlgr, _, hbgr⟩
-  rw [hp.l_generate_recursors] at hlgr; injection hlgr with hdgr; subst hdgr
-  rcases evalList_5 hvsgr with ⟨g1, g2, g3, g4, g5, rfl, hg1, hg2, hg3, hg4, hg5⟩
+  rw [hp.l_generate_recursors_for] at hlgr; injection hlgr with hdgr; subst hdgr
+  rcases evalList_6 hvsgr with ⟨g1, g2, g3, g4, g5, g6, rfl, hg1, hg2, hg3, hg4, hg5, hg6⟩
   obtain rfl := eval_var_eq hg1 rfl; obtain rfl := eval_var_eq hg2 rfl
-  obtain rfl := eval_var_eq hg3 rfl; obtain rfl := eval_var_eq hg4 rfl; obtain rfl := eval_var_eq hg5 rfl
-  rcases (O_IND_4_generate_recursors_sound hp).1 hbgr with ⟨recUs, hrecUs, hgens_shape⟩
+  obtain rfl := eval_var_eq hg3 rfl; obtain rfl := eval_var_eq hg4 rfl
+  obtain rfl := eval_var_eq hg5 rfl; obtain rfl := eval_var_eq hg6 rfl
+  rcases eval_generate_recursors_for_sound hp hbgr with ⟨recUs, hrecUs, hgens_shape⟩
   rcases genRecsShape_is_list hgens_shape with ⟨gensL, rfl⟩
   have hgens_names : GensNamesOk S (encodeList gensL) := genRecsShape_names_ok hgens_shape htypeInfos_names
   rcases eval_letE_inv hb12 with ⟨env3, henv3, hb13⟩
@@ -6192,23 +6967,113 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
         c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, lv, poss, idx] ∧
         MemKC x poss ∧ x ≠ Val.con "NotRec" [] := fun hT => by
     subst hT; exact (O_IND_3_block_flags_sound hp).1 hbr
-  have hrefl_ok : isRefl = Val.con "True" [] →
-      ∃ c ∈ ctorInfos, ∃ (n ty o ci ct nf lv poss idx : Val) (nys : Int) (j : Val),
-        c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, lv, poss, idx] ∧
-        MemKC (Val.con "Rec" [Val.int nys, j]) poss ∧ nys ≠ 0 := fun hT => by
-    subst hT; exact (O_IND_3_block_flags_sound hp).2 hbrf
-  have hlarge_ok : large = Val.con "True" [] →
-      S.LevelLeq (Val.con "Succ" [Val.con "Zero" []]) lvl ∨
-      ((info0 :: infRest).length = 1 ∧ (ctorInfos = [] ∨ ∃ c, ctorInfos = [c] ∧
-        ∀ n ty o ci ct nf lvlsL poss idxL,
-          c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, encodeList lvlsL, poss, encodeList idxL] →
-          FieldsElimOk S c np)) := fun hT => by
-    subst hT; exact O_IND_3_large_elim_sound hp hblg
-  have hk_ok : k = Val.con "True" [] →
-      S.LevelEquiv lvl (Val.con "Zero" []) ∧ (info0 :: infRest).length = 1 ∧
-      ∃ n ty o ci ct lv poss idx,
-        ctorInfos = [Val.con "CtorInfo" [n, ty, o, ci, ct, Val.int 0, lv, poss, idx]] := fun hT => by
-    subst hT; exact O_IND_3_k_like_sound hp hbk
+  have hflags_ok :
+      ((isRefl = Val.con "True" [] →
+          ∃ c ∈ ctorInfos, ∃ (n ty o ci ct nf lv poss idx : Val) (nys : Int) (j : Val),
+            c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, lv, poss, idx] ∧
+            MemKC (Val.con "Rec" [Val.int nys, j]) poss ∧ nys ≠ 0) ∧
+        (large = Val.con "True" [] →
+          S.LevelLeq (Val.con "Succ" [Val.con "Zero" []]) lvl ∨
+          ((info0 :: infRest).length = 1 ∧ (ctorInfos = [] ∨ ∃ c, ctorInfos = [c] ∧
+            ∀ n ty o ci ct nf lvlsL poss idxL,
+              c = Val.con "CtorInfo" [n, ty, o, ci, ct, nf, encodeList lvlsL, poss, encodeList idxL] →
+              FieldsElimOk S c np))) ∧
+        (k = Val.con "True" [] →
+          S.LevelEquiv lvl (Val.con "Zero" []) ∧ (info0 :: infRest).length = 1 ∧
+          ∃ n ty o ci ct lv poss idx,
+            ctorInfos = [Val.con "CtorInfo" [n, ty, o, ci, ct, Val.int 0, lv, poss, idx]])) ∨
+      (∃ imp0 ik0 proj0 eta0 restFls,
+        isRefl = Val.con "Cons" [Val.con "IndFlags" [imp0, ik0, proj0, eta0, large], restFls] ∧
+        k = ik0 ∧
+        (imp0 = Val.con "True" [] → S.LevelEquiv lvl (Val.con "Zero" [])) ∧
+        ValidateFlags32Ok S (info0 :: infRest) ctorInfos lvl isRec isRefl 0) := by
+    rcases hfopt with hf_none | ⟨fls, imp0, ik0, proj0, eta0, large0, restFls, hf_some, hfls_eq, himp0⟩
+    · left
+      refine ⟨?_, ?_, ?_⟩
+      · intro hT
+        rcases eval_matchE_inv hisRefl with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨a0, _, hl0, hbn⟩ | ⟨hne, _⟩
+        · rcases a0 with _ | _ <;> try (cases hl0)
+          rcases eval_global_inv hbn with ⟨vsrf, drf, hvsrf, hlrf, _, hbrf⟩
+          rw [hp.l_block_reflexive_p] at hlrf; injection hlrf with hdrf; subst hdrf
+          rcases evalList_1 hvsrf with ⟨rf1, rfl, hrf1⟩; obtain rfl := eval_var_eq hrf1 rfl
+          subst hT; exact (O_IND_3_block_flags_sound hp).2 hbrf
+        · exact absurd rfl (hne [] hf_none)
+      · intro hT
+        rcases eval_matchE_inv hlarge with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨a0, _, hl0, hbn⟩ | ⟨hne, _⟩
+        · rcases a0 with _ | _ <;> try (cases hl0)
+          rcases eval_global_inv hbn with ⟨vslg, dlg, hvslg, hllg, _, hblg⟩
+          rw [hp.l_large_elim_p] at hllg; injection hllg with hdlg; subst hdlg
+          rcases evalList_1 hvslg with ⟨lg1, rfl, hlg1⟩; obtain rfl := eval_var_eq hlg1 rfl
+          subst hT; exact O_IND_3_large_elim_sound hp hblg
+        · exact absurd rfl (hne [] hf_none)
+      · intro hT
+        rcases eval_matchE_inv hk with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨a0, _, hl0, hbn⟩ | ⟨hne, _⟩
+        · rcases a0 with _ | _ <;> try (cases hl0)
+          rcases eval_global_inv hbn with ⟨vsk, dk, hvsk, hlk, _, hbk⟩
+          rw [hp.l_k_like_p] at hlk; injection hlk with hdk; subst hdk
+          rcases evalList_1 hvsk with ⟨k1, rfl, hk1⟩; obtain rfl := eval_var_eq hk1 rfl
+          subst hT; exact O_IND_3_k_like_sound hp hbk
+        · exact absurd rfl (hne [] hf_none)
+    · right
+      have hisRefl_eq : isRefl = fls := by
+        rcases eval_matchE_inv hisRefl with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨_, hbad, _, _⟩ | ⟨_, hmf2⟩
+        · rw [hf_some] at hbad; simp at hbad
+        · rcases match_con_inv hmf2 with ⟨a1, hv1, _, hbs⟩ | ⟨hne, _⟩
+          · rw [hf_some] at hv1; injection hv1 with _ ha1; subst ha1
+            exact (eval_var_eq hbs rfl).symm
+          · exact absurd rfl (hne [fls] hf_some)
+      have hlarge_eq : large = large0 := by
+        rcases eval_matchE_inv hlarge with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨_, hbad, _, _⟩ | ⟨_, hmf2⟩
+        · rw [hf_some] at hbad; simp at hbad
+        · rcases match_con_inv hmf2 with ⟨a1, hv1, _, hbs⟩ | ⟨hne, _⟩
+          · rw [hf_some] at hv1; injection hv1 with _ ha1; subst ha1
+            rcases eval_global_inv hbs with ⟨vslg, dlg, hvslg, hllg, _, hblg⟩
+            rw [hp.l_block_large32_p] at hllg; injection hllg with hdlg; subst hdlg
+            rcases evalList_1 hvslg with ⟨vf1, rfl, hvf1⟩; obtain rfl := eval_var_eq hvf1 rfl
+            rcases eval_block_large32_inv hblg with ⟨_, _, _, _, large', _, hfls2, hleq⟩
+            rw [hfls_eq] at hfls2
+            injection hfls2 with _ hca; injection hca with hif _
+            injection hif with _ hfa; injection hfa with _ hfa2
+            injection hfa2 with _ hfa3; injection hfa3 with _ hfa4
+            injection hfa4 with _ hfa5; injection hfa5 with hlg' _
+            rw [hleq, ← hlg']
+          · exact absurd rfl (hne [fls] hf_some)
+      have hk_eq : k = ik0 := by
+        rcases eval_matchE_inv hk with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨_, hbad, _, _⟩ | ⟨_, hmf2⟩
+        · rw [hf_some] at hbad; simp at hbad
+        · rcases match_con_inv hmf2 with ⟨a1, hv1, _, hbs⟩ | ⟨hne, _⟩
+          · rw [hf_some] at hv1; injection hv1 with _ ha1; subst ha1
+            rcases eval_global_inv hbs with ⟨vsk, dk, hvsk, hlk, _, hbk⟩
+            rw [hp.l_block_k32_p] at hlk; injection hlk with hdk; subst hdk
+            rcases evalList_1 hvsk with ⟨vf1, rfl, hvf1⟩; obtain rfl := eval_var_eq hvf1 rfl
+            rcases eval_block_k32_inv hbk with ⟨_, ik', _, _, _, _, hfls2, hkeq⟩
+            rw [hfls_eq] at hfls2
+            injection hfls2 with _ hca; injection hca with hif _
+            injection hif with _ hfa; injection hfa with _ hfa2
+            injection hfa2 with hik' _
+            rw [hkeq, ← hik']
+          · exact absurd rfl (hne [fls] hf_some)
+      have hval32 : ValidateFlags32Ok S (info0 :: infRest) ctorInfos lvl isRec fls 0 := by
+        rcases eval_matchE_inv hflagsOk with ⟨vf, hvf, hmf⟩; obtain rfl := eval_var_eq hvf rfl
+        rcases match_con_inv hmf with ⟨_, hbad, _, _⟩ | ⟨_, hmf2⟩
+        · rw [hf_some] at hbad; simp at hbad
+        · rcases match_con_inv hmf2 with ⟨a1, hv1, _, hbs⟩ | ⟨hne, _⟩
+          · rw [hf_some] at hv1; injection hv1 with _ ha1; subst ha1
+            rcases eval_global_inv hbs with ⟨vsv, dv, hvsv, hlv, _, hbv⟩
+            rw [hp.l_validate_flags32] at hlv; injection hlv with hdv; subst hdv
+            rcases evalList_4 hvsv with ⟨v1, v2, v3, v4, rfl, hv1', hv2', hv3', hv4'⟩
+            obtain rfl := eval_var_eq hv1' rfl; obtain rfl := eval_var_eq hv2' rfl
+            obtain rfl := eval_var_eq hv3' rfl; obtain rfl := eval_int_inv hv4'
+            rcases eval_to_evalN hbv with ⟨nv, hnv⟩
+            exact evalN_validate_flags32_sound hp nv (by omega) hnv
+          · exact absurd rfl (hne [fls] hf_some)
+      exact ⟨imp0, ik0, proj0, eta0, restFls, by rw [hisRefl_eq, hfls_eq, hlarge_eq], hk_eq, himp0, by rw [hisRefl_eq]; exact hval32⟩
   have helim_ok : ∀ usL, us = encodeList usL →
       (large = Val.con "True" [] ∧ ∃ u, elim = Val.con "Some" [u] ∧ u ∉ usL) ∨
       (large = Val.con "False" [] ∧ elim = Val.con "None" []) := fun usL hus => by
@@ -6232,7 +7097,7 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
     have hclaims_ok := (O_IND_5_compare_claims_sound hp).2 hbcc2
     exact ⟨names, pctx, lvl, env1, isRec, isRefl, axioms, large, k, elim, recUs, env',
       t0, sp, info0, rest, infRest, ctorInfos, gensL,
-      rfl, htc0, hlenRest, htcRest, hctors_ok, hrec_ok, hrefl_ok, hlarge_ok, hk_ok,
+      rfl, htc0, hlenRest, htcRest, hctors_ok, hrec_ok, hflags_ok,
       helim_ok, hrecUs, hgens_shape, hsc_ok, hok3, Or.inl ⟨rfl, rfl, hclaims_ok⟩⟩
   · rcases match_con_inv hmn2 with ⟨a1, rfl, hl1, hbs⟩ | ⟨_, hnil⟩
     · rcases a1 with _ | ⟨tr, _ | _⟩ <;> try (cases hl1)
@@ -6246,7 +7111,7 @@ private theorem eval_check_block_sound {p : Prog} {S : IndSem p} (hp : IndProg p
       have hfin := hp.finishNestedSound hlfn hlenfn hbfn
       exact ⟨names, pctx, lvl, env1, isRec, isRefl, axioms, large, k, elim, recUs, env3,
         t0, sp, info0, rest, infRest, ctorInfos, gensL,
-        rfl, htc0, hlenRest, htcRest, hctors_ok, hrec_ok, hrefl_ok, hlarge_ok, hk_ok,
+        rfl, htc0, hlenRest, htcRest, hctors_ok, hrec_ok, hflags_ok,
         helim_ok, hrecUs, hgens_shape, hsc_ok, hok3, Or.inr ⟨tr, rfl, hfin⟩⟩
     · cases hnil
 

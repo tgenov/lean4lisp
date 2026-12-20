@@ -22,6 +22,8 @@
 
 (in-package #:lean4lisp.kernel)
 
+(declaim (special +byte-array+ +string+))
+
 (defconstant +default-fuel+ 100000000 "Per declaration, 10^8 (ADR-034).")
 
 (defvar *fuel* +default-fuel+
@@ -244,23 +246,40 @@ test is conservative)."
                (append (subseq (get-app-args type) 0 p)
                        (loop for i below nf collect (mk-proj s i e))))))))
 
-(defun %struct-eta-major (rv major)
-  "R-IOTA-ETA.  If MAJOR is not a constructor application, its type is a
-structure-like I.{ls} ps and not a proposition, return its eta expansion.
-[MATH] Not for propositions: that would project data out of a proof
-(SOUNDNESS.md R-PROP-1)."
-  (with-rule (iota-eta)
+(defun %struct-eta-prop-major (rv major)
+  "Format 3.2.0 R-IOTA-ETA before WHNF on a proposition major premise
+(Lean PR #15371): avoids diverging on non-normalizing proofs."
+  (when (not (constructor-app-p major))
     (let ((s (recursor-val-induct rv)))
-      (if (not (structure-like-val *env* s))
-          major
+      (multiple-value-bind (iv cinfo) (structure-like-val *env* s)
+        (declare (ignore cinfo))
+        (when (and iv (inductive-val-flags iv))
           (let* ((mtype (whnf (infer-type major)))
                  (head (get-app-fn mtype)))
-            (if (and (const-p head) (eq (const-name head) s)
-                     (= (length (get-app-args mtype))
-                        (inductive-val-num-params (structure-like-val *env* s)))
-                     (not (struct-instance-prop-p mtype)))
-                (expand-eta-struct mtype major)
-                major))))))
+            (when (and (const-p head) (eq (const-name head) s)
+                       (= (length (get-app-args mtype)) (inductive-val-num-params iv))
+                       (struct-instance-prop-p mtype))
+              (with-rule (iota-eta)
+                (expand-eta-struct mtype major)))))))))
+
+(defun %struct-eta-major (rv major)
+  "R-IOTA-ETA.  If MAJOR is not a constructor application, its type is a
+structure-like I.{ls} ps (and in format 3.1.0, not a proposition), return
+its eta expansion.  [MATH] Not for propositions in 3.1.0 (R-PROP-1)."
+  (with-rule (iota-eta)
+    (let ((s (recursor-val-induct rv)))
+      (multiple-value-bind (iv cinfo) (structure-like-val *env* s)
+        (declare (ignore cinfo))
+        (if (not iv)
+            major
+            (let* ((mtype (whnf (infer-type major)))
+                   (head (get-app-fn mtype)))
+              (if (and (const-p head) (eq (const-name head) s)
+                       (= (length (get-app-args mtype)) (inductive-val-num-params iv))
+                       (or (inductive-val-flags iv)
+                           (not (struct-instance-prop-p mtype))))
+                  (expand-eta-struct mtype major)
+                  major)))))))
 
 (defun constructor-app-p (e)
   "The head of E is a constructor constant."
@@ -273,21 +292,38 @@ structure-like I.{ls} ps and not a proposition, return its eta expansion.
   "R-PROJ.  Return the reduct of the projection E, or NIL."
   (with-rule (proj-reduce)
     (let ((c (whnf (proj-struct e))))
-      ;; C-STRLIT: a string literal is its expansion (literal.lisp).
-      (when (str-lit-p c)
-        (let ((x (str-lit-expand c)))
-          (when x (setf c (whnf x)))))
-      (let* ((h (get-app-fn c))
-             (info (and (const-p h) (env-lookup *env* (const-name h)))))
-        (when (and info (eq (constant-kind info) :constructor))
-          (let* ((cv (constant-extra info))
-                 (args (get-app-args c))
-                 (p (constructor-val-num-params cv)))
-            (when (and (eq (constructor-val-induct cv) (proj-struct-name e))
-                       (= (length args) (+ p (constructor-val-num-fields cv)))
-                       (< (proj-index e) (constructor-val-num-fields cv)))
-              (tick)
-              (nth (+ p (proj-index e)) args))))))))
+      (cond
+        ;; Format 3.2.0 ByteArray.0 (byteArrayLit bs) ~> Array.mk.{0} UInt8 [...]
+        ((and (byte-array-lit-p c)
+              (eq (proj-struct-name e) +byte-array+)
+              (zerop (proj-index e))
+              (byte-array-shape-p))
+         (tick)
+         (byte-array-data-expand (byte-array-lit-value c)))
+        ;; Format 3.2.0 String.0 (strLit s) ~> byteArrayLit (utf8 s)
+        ((and (str-lit-p c)
+              (str-v32-p *env*)
+              (eq (proj-struct-name e) +string+)
+              (zerop (proj-index e))
+              (str-shape-32-p))
+         (tick)
+         (mk-byte-array-lit (utf8-bytes-of-string (str-lit-value c))))
+        (t
+         ;; C-STRLIT (format 3.1.0): a string literal is its expansion (literal.lisp).
+         (when (and (str-lit-p c) (not (str-v32-p *env*)))
+           (let ((x (str-lit-expand c)))
+             (when x (setf c (whnf x)))))
+         (let* ((h (get-app-fn c))
+                (info (and (const-p h) (env-lookup *env* (const-name h)))))
+           (when (and info (eq (constant-kind info) :constructor))
+             (let* ((cv (constant-extra info))
+                    (args (get-app-args c))
+                    (p (constructor-val-num-params cv)))
+               (when (and (eq (constructor-val-induct cv) (proj-struct-name e))
+                          (= (length args) (+ p (constructor-val-num-fields cv)))
+                          (< (proj-index e) (constructor-val-num-fields cv)))
+                 (tick)
+                 (nth (+ p (proj-index e)) args))))))))))
 
 (defrule-doc quot-reduce :kind :reduction
   :judgment "Quot.lift α r β f h (Quot.mk α' r' a) extra ~> f a extra;   Quot.ind α r β h (Quot.mk α' r' a) extra ~> h a extra"
@@ -330,16 +366,21 @@ reduct, or NIL if no iota step applies."
               ;; computation that K makes unnecessary (ADR-032).
               (when (recursor-val-k rv)
                 (setf major (%k-major rv major)))
-              (setf major (whnf major))
-              ;; C-NATLIT, C-STRLIT: a literal major premise is its
-              ;; expansion (literal.lisp).  NIL (no shape) leaves it stuck.
-              (cond ((nat-lit-p major)
-                     (setf major (or (nat-lit-expand major) major)))
-                    ((str-lit-p major)
-                     (let ((x (str-lit-expand major)))
-                       (when x (setf major (whnf x))))))
-              (unless (constructor-app-p major)
-                (setf major (%struct-eta-major rv major)))
+              (let ((eta-prop (and (not (recursor-val-k rv))
+                                   (%struct-eta-prop-major rv major))))
+                (if eta-prop
+                    (setf major eta-prop)
+                    (progn
+                      (setf major (whnf major))
+                      ;; C-NATLIT, C-STRLIT: a literal major premise is its
+                      ;; expansion (literal.lisp).  NIL (no shape) leaves it stuck.
+                      (cond ((nat-lit-p major)
+                             (setf major (or (nat-lit-expand major) major)))
+                            ((and (str-lit-p major) (not (str-v32-p *env*)))
+                             (let ((x (str-lit-expand major)))
+                               (when x (setf major (whnf x))))))
+                      (unless (constructor-app-p major)
+                        (setf major (%struct-eta-major rv major))))))
               ;; The fields start after the parameters of the CONSTRUCTOR.
               ;; For the recursor of an auxiliary type of a nested block
               ;; (I.rec_k), the constructor belongs to the nested inductive
@@ -439,7 +480,7 @@ nesting level, not one level per step (ARCHITECTURE.md ADR-017).  The steps
 and their order are those of the recursive form: each iteration applies one
 rule of SPEC §5.1 to the current term."
   (typecase e
-    ((or sort pi lam const nat-lit str-lit bvar) e)
+    ((or sort pi lam const nat-lit str-lit byte-array-lit bvar) e)
     (fvar (if (fvar-value e) (%whnf-core e) e))
     (t (%with-reduction-cache (second e) (%whnf-core e)))))
 
@@ -481,7 +522,7 @@ unfolding order (DELTA-ORDER, defeq.lisp), never which constants unfold
 literal.lisp (the succ folding of C-NATLIT, and R-NATOP before delta).
 [PERF] The result is stored in the reduction cache (%WITH-REDUCTION-CACHE)."
   (typecase e
-    ((or sort pi lam nat-lit str-lit bvar) e)
+    ((or sort pi lam nat-lit str-lit byte-array-lit bvar) e)
     (t (%with-reduction-cache (third e) (with-depth (%whnf e))))))
 
 (defun %whnf (e)

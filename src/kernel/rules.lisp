@@ -83,6 +83,7 @@ conversion rules).  The implementation uses (WITH-RULE (NAME) ...)."
     (let   let-expr let-name let-type let-value let-body)
     (nat-lit nat-lit nat-lit-value)
     (str-lit str-lit str-lit-value)
+    (byte-array-lit byte-array-lit byte-array-lit-value)
     (proj  proj  proj-struct-name proj-index proj-struct)))
 
 (defun %premise-binding (p)

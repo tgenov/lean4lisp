@@ -319,9 +319,9 @@ the lines of the file (test kc-reader-chunked-json-step)."
 
 (defparameter *literal-constant-names*
   '((:nat "Nat" "Nat.zero" "Nat.succ")
-    (:str "Char" "Char.ofNat" "List.nil" "List.cons" "String.ofList"))
-  "The constants that a literal abbreviates (EXPR-LITERAL-CONSTANTS): the
-first list for any literal, both lists for a string literal.")
+    (:str "Char" "Char.ofNat" "List.nil" "List.cons" "String.ofList")
+    (:ba "List.nil" "List.cons" "Array.mk" "UInt8" "UInt8.ofNat" "ByteArray" "ByteArray.mk"))
+  "The constants that a literal abbreviates (EXPR-LITERAL-CONSTANTS).")
 
 (defun kc-decl-constants (decl)
   "The CL names of the constants that the KC declaration DECL uses, with the
@@ -331,7 +331,7 @@ rec claim types and the rule right-hand sides).  Bookkeeping for V-4 and
 V-6 only: a missing name can give REJECTED instead of UNKNOWN, never
 ACCEPTED, because a constant that failed is not in the KC environment."
   (let ((seen (make-hash-table :test 'eq)) (names (make-hash-table :test 'eq))
-        (todo '()) (nat nil) (str nil))
+        (todo '()) (nat nil) (str nil) (ba nil))
     (flet ((add (e) (push e todo))
            (field (v i) (svref v i)))
       (let ((c (kc-ctor-name decl)))
@@ -356,10 +356,14 @@ ACCEPTED, because a constant that failed is not in the KC environment."
                      (cond ((equal c "Const") (setf (gethash (kc-decode-name (field e 1)) names) t))
                            ((equal c "NatLit") (setf nat t))
                            ((equal c "StrLit") (setf str t))
+                           ((equal c "ByteArrayLit") (setf ba t))
                            ((member c '("App" "Lam" "Pi") :test #'equal) (add (field e 1)) (add (field e 2)))
                            ((equal c "Let") (add (field e 1)) (add (field e 2)) (add (field e 3)))
                            ((equal c "Proj") (add (field e 3))))))))
       (dolist (group *literal-constant-names*)
-        (when (if (eq (first group) :nat) (or nat str) str)
+        (when (ecase (first group)
+                (:nat (or nat str ba))
+                (:str str)
+                (:ba (or ba str)))
           (dolist (n (rest group)) (setf (gethash (name-from-string n) names) t))))
       (loop for n being the hash-keys of names collect n))))

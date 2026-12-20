@@ -126,13 +126,24 @@
 
 (defrule infer-str-lit
     (:kind :infer :form (str-lit s)
-     :judgment "STR-SHAPE(E)   ⟹   Γ ⊢ strLit s : String"
+     :judgment "STR-SHAPE(E) ∨ STR-SHAPE-32(E)   ⟹   Γ ⊢ strLit s : String"
      :spec "SPEC §4.8 T-STRLIT")
   :premises
-  ((side-condition (str-shape-p)
-                   "the string literal ~S needs String.ofList, Char.ofNat, List and Nat with the shape STR-SHAPE" s))
+  ((side-condition (str-any-shape-p)
+                   "the string literal ~S needs String with STR-SHAPE or STR-SHAPE-32" s))
   :conclusion
   (mk-const +string+ '()))
+
+(defrule infer-byte-array-lit
+    (:kind :infer :form (byte-array-lit bs)
+     :judgment "BYTEARRAY-SHAPE(E)   ⟹   Γ ⊢ byteArrayLit bs : ByteArray"
+     :spec "SPEC §4.8 T-BYTEARRAYLIT")
+  :premises
+  ((side-condition (byte-array-shape-p)
+                   "the ByteArray literal ~A needs ByteArray, Array.mk, UInt8.ofNat, List and Nat with BYTEARRAY-SHAPE"
+                   (expr-to-string (mk-byte-array-lit bs))))
+  :conclusion
+  (mk-const +byte-array+ '()))
 
 (defun proj-field-type (sname idx struct struct-type)
   "The premises of T-PROJ after the inference of STRUCT-TYPE (SPECIFICATION.md
@@ -155,9 +166,12 @@
           (reject "projection ~A.~D: the structure has only ~D fields" sn idx nf))
         (unless (= (length ls) (length (constant-level-params cinfo)))
           (invariant "projection ~A.~D: wrong number of universe levels" sn idx))
-        ;; [MATH] A proposition gives only proofs (SOUNDNESS.md R-PROP-1).  The
-        ;; test is conservative: the declared result level, or inference.
-        (let ((prop (or (inductive-prop-p *env* sname ls) (proposition-p st)))
+        ;; [MATH] A proposition gives only proofs in format 3.1.0 (SOUNDNESS.md
+        ;; R-PROP-1).  Under format 3.2.0 IND-FLAGS, HAS-PROJECTIONS already
+        ;; excludes impredicative inductives, so no per-projection Prop check
+        ;; applies (Lean PR #16595, MaybeProp / projMaybePropPast).
+        (let ((prop (and (null (inductive-val-flags iv))
+                         (or (inductive-prop-p *env* sname ls) (proposition-p st))))
               (r (expr-instantiate-levels (constant-type cinfo)
                                           (mapcar #'cons (constant-level-params cinfo) ls))))
           (flet ((next-pi ()
@@ -234,6 +248,7 @@ EXPR-EQUAL (a term table, expr.lisp, ADR-040).
     (let-expr (rule/infer-let e))
     (nat-lit (rule/infer-nat-lit e))
     (str-lit (rule/infer-str-lit e))
+    (byte-array-lit (rule/infer-byte-array-lit e))
     (proj (rule/infer-proj e))))
 
 (defun check-expr (e expected)

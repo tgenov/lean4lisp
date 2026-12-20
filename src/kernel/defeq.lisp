@@ -111,39 +111,136 @@ are derived here (see the file header)."
       (and (proposition-p ta)
            (defeq-p ta (infer-type b))))))
 
+(defun eta-rec-p (r other)
+  "Format 3.2.0 partial-application recursor eta (Lean PR #15374)."
+  (let* ((h (get-app-fn r))
+         (info (and (const-p h) (env-lookup *env* (const-name h)))))
+    (when (and info (eq (constant-kind info) :recursor))
+      (let* ((rv (constant-extra info))
+             (ind-info (env-lookup *env* (recursor-val-induct rv)))
+             (ind-val (and ind-info (eq (constant-kind ind-info) :inductive)
+                           (constant-extra ind-info))))
+        (when (and (recursor-val-rules rv)
+                   (inductive-val-p ind-val)
+                   (inductive-val-flags ind-val)
+                   (or (recursor-val-k rv)
+                       (structure-like-val *env* (recursor-val-induct rv))))
+          (let* ((mi (recursor-major-index rv))
+                 (cur (length (get-app-args r))))
+            (when (<= cur mi)
+              (let ((rem (1+ (- mi cur)))
+                    (rty (infer-type r))
+                    (oty (infer-type other))
+                    (r-app r)
+                    (o-app other))
+                (dotimes (i rem
+                            (let ((rred (iota-reduce r-app)))
+                              (and rred
+                                   (with-rule (conv-eta)
+                                     (defeq-p rred o-app)))))
+                  (setf rty (whnf rty) oty (whnf oty))
+                  (unless (and (pi-p rty) (pi-p oty)
+                               (defeq-p (binder-type rty) (binder-type oty)))
+                    (return-from eta-rec-p nil))
+                  (let ((fv (fresh-local (binder-name rty) (binder-type rty))))
+                    (setf rty (open-binder (binder-body rty) fv)
+                          oty (open-binder (binder-body oty) fv)
+                          r-app (mk-app r-app fv)
+                          o-app (mk-app o-app fv))))))))))))
+
 (defun eta-struct-p (s tm)
-  "C-ETA-STRUCT, one direction: TM is a fully applied constructor of a
-structure-like type that is not a proposition.  [MATH] Not for
-propositions (SOUNDNESS.md R-PROP-1).  Partial constructor applications are
-not expanded (arena bugs/eta-ctor-alias)."
+  "C-ETA-STRUCT, one direction: TM is a constructor application of a
+structure-like type (in 3.1.0: full arity, not a proposition; in 3.2.0:
+also partial constructor applications, Lean PR #15373)."
   (let* ((h (get-app-fn tm))
          (info (and (const-p h) (env-lookup *env* (const-name h)))))
     (when (and info (eq (constant-kind info) :constructor))
       (let* ((cv (constant-extra info))
              (sname (constructor-val-induct cv))
              (p (constructor-val-num-params cv))
-             (args (get-app-args tm)))
-        (when (and (structure-like-val *env* sname)
-                   (= (length args) (+ p (constructor-val-num-fields cv))))
-          (with-rule (conv-eta-struct)
-            (let ((ty (whnf (infer-type tm))))
-              (and (not (struct-instance-prop-p ty))
-                   (defeq-p (infer-type s) ty)
-                   (loop for i from 0
-                         for b in (nthcdr p args)
-                         always (defeq-p (mk-proj sname i s) b))))))))))
+             (nf (constructor-val-num-fields cv))
+             (args (get-app-args tm))
+             (cur (length args))
+             (total (+ p nf)))
+        (multiple-value-bind (iv cinfo) (structure-like-val *env* sname)
+          (declare (ignore cinfo))
+          (when iv
+            (if (inductive-val-flags iv)
+                (cond
+                  ((= cur total)
+                   (with-rule (conv-eta-struct)
+                     (let ((ty (whnf (infer-type tm))))
+                       (and (defeq-p (infer-type s) ty)
+                            (loop for i from 0
+                                  for b in (nthcdr p args)
+                                  always (defeq-p (mk-proj sname i s) b))))))
+                  ((< cur total)
+                   (with-rule (conv-eta-struct)
+                     (let ((ty (infer-type tm)))
+                       (when (defeq-p (infer-type s) ty)
+                         (let ((s-app s) (t-app tm))
+                           (dotimes (i (- total cur)
+                                       (loop for j from 0
+                                             for b in (nthcdr p (get-app-args t-app))
+                                             always (defeq-p (mk-proj sname j s-app) b)))
+                             (setf ty (whnf ty))
+                             (unless (pi-p ty) (return-from eta-struct-p nil))
+                             (let ((fv (fresh-local (binder-name ty) (binder-type ty))))
+                               (setf ty (open-binder (binder-body ty) fv)
+                                     s-app (mk-app s-app fv)
+                                     t-app (mk-app t-app fv))))))))))
+                (when (= cur total)
+                  (with-rule (conv-eta-struct)
+                    (let ((ty (whnf (infer-type tm))))
+                      (and (not (struct-instance-prop-p ty))
+                           (defeq-p (infer-type s) ty)
+                           (loop for i from 0
+                                 for b in (nthcdr p args)
+                                 always (defeq-p (mk-proj sname i s) b)))))))))))))
+
+(defun %unit-like-type-p (ty &optional peeled)
+  "True when TY is unit-like: in format 3.1.0, a zero-field structure-like
+type (not peeled); in format 3.2.0, a Π into a unit-like type or a hasEta
+structure whose fields are all propositions or unit-like (Lean PR #15372/#16896)."
+  (let ((w (whnf ty)))
+    (if (pi-p w)
+        (let ((fv (fresh-local (binder-name w) (binder-type w))))
+          (%unit-like-type-p (open-binder (binder-body w) fv) t))
+        (let ((h (get-app-fn w)))
+          (when (const-p h)
+            (multiple-value-bind (iv cinfo) (structure-like-val *env* (const-name h))
+              (when iv
+                (let ((nf (constructor-val-num-fields (constant-extra cinfo))))
+                  (if (inductive-val-flags iv)
+                      (or (zerop nf)
+                          (let ((args (get-app-args w))
+                                (ls (const-levels h))
+                                (p (inductive-val-num-params iv)))
+                            (when (and (= (length args) p)
+                                       (= (length ls) (length (constant-level-params cinfo))))
+                              (let ((r (expr-instantiate-levels
+                                        (constant-type cinfo)
+                                        (mapcar #'cons (constant-level-params cinfo) ls))))
+                                (dolist (a args)
+                                  (setf r (whnf r))
+                                  (unless (pi-p r) (return-from %unit-like-type-p nil))
+                                  (setf r (instantiate1 (binder-body r) a)))
+                                (dotimes (i nf t)
+                                  (setf r (whnf r))
+                                  (unless (pi-p r) (return-from %unit-like-type-p nil))
+                                  (let ((dom (binder-type r)))
+                                    (unless (or (proposition-p dom) (%unit-like-type-p dom nil))
+                                      (return-from %unit-like-type-p nil))
+                                    (let ((fv (fresh-local (binder-name r) dom)))
+                                      (setf r (open-binder (binder-body r) fv)))))))))
+                      (and (not peeled) (zerop nf)))))))))))
 
 (defun unit-like-p (a b)
-  "C-UNIT: A and B have the same type, a structure-like type whose
-constructor has zero fields."
+  "C-UNIT: A and B have the same unit-like type."
   (with-rule (conv-unit)
-    (let* ((type-a (whnf (infer-type a)))
-           (h (get-app-fn type-a)))
-      (and (const-p h)
-           (multiple-value-bind (iv cinfo) (structure-like-val *env* (const-name h))
-             (and iv
-                  (zerop (constructor-val-num-fields (constant-extra cinfo)))
-                  (defeq-p type-a (infer-type b))))))))
+    (let ((type-a (infer-type a)))
+      (and (%unit-like-type-p type-a nil)
+           (defeq-p type-a (infer-type b))))))
 
 (defun same-head-const-p (a b)
   (let ((ha (get-app-fn a)) (hb (get-app-fn b)))
@@ -396,9 +493,15 @@ both sides at equal height."
     ((and (app-p a) (app-p b) (app-congruence-p a b)) t)
     ((and (lam-p a) (not (lam-p b))) (eta-p a b))
     ((and (lam-p b) (not (lam-p a))) (eta-p b a))
-    ;; C-NATLIT, C-STRLIT (literal.lisp).
-    ((or (nat-lit-p a) (nat-lit-p b) (str-lit-p a) (str-lit-p b))
-     (literal-defeq-p a b))
+    ;; C-NATLIT, C-STRLIT, format 3.2.0 ByteArrayLit / String (literal.lisp).
+    ;; When literal-defeq-p returns NIL (e.g. ByteArrayLit or 3.2.0 StrLit
+    ;; against a constructor), fall through to structure eta below.
+    ((and (or (nat-lit-p a) (nat-lit-p b) (str-lit-p a) (str-lit-p b)
+              (byte-array-lit-p a) (byte-array-lit-p b))
+          (literal-defeq-p a b))
+     t)
+    ((eta-rec-p a b) t)
+    ((eta-rec-p b a) t)
     ((eta-struct-p a b) t)
     ((eta-struct-p b a) t)
     ((unit-like-p a b) t)

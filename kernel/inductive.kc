@@ -109,30 +109,248 @@
 ;;         the block; for (Some tr), env' is finish-nested
 ;;   rule: I-TYPE, I-MUTUAL, I-CTOR, I-UNIV, I-POS, I-RESULT, I-ELIM, I-K,
 ;;         I-REC, I-EXPORT
-;;   uses: block-axioms, block-rec?, block-reflexive?, check-ctors,
-;;         check-types, compare-claims, elim-name, empty-context,
-;;         finish-nested, generate-recursors, k-like?, large-elim?,
-;;         self-check, seq, stage-ctors, stage-recs, stage-types,
-;;         type-names, with-ctors
+;;   uses: block-axioms, block-flags32, block-impredicative32?, block-k32?,
+;;         block-large32?, block-level, block-rec?, block-reflexive?,
+;;         check-ctors, check-ctors-for, check-types, compare-claims,
+;;         elim-name, empty-context, finish-nested, generate-recursors-for,
+;;         k-like?, large-elim?, length, level-equiv, not, self-check, seq,
+;;         stage-ctors, stage-recs, stage-types, tr-orig-count, type-names,
+;;         validate-flags32, with-ctors
 (define (check-block env us p types claims nest)
   (let* ((names (type-names types))
+         (orig-count (match nest ((None) (length types)) ((Some tr) (tr-orig-count tr))))
+         (fopt (block-flags32 env orig-count claims nest))
          (blk0 (check-types (Scope env us (empty-context)) us p names types)) ; I-TYPE, I-MUTUAL
+         (imp-ok (match fopt
+                   ((None) (True))
+                   ((Some fls) (if (and (block-impredicative32? fls)
+                                        (not (level-equiv (block-level blk0) (Zero))))
+                                   (abort (Reject) "an impredicative inductive type must live in Prop")
+                                   (True)))))
          (env1 (stage-types env blk0 (False) (False) (Nil)))
-         (blk (with-ctors blk0 (check-ctors env1 blk0)))                ; I-CTOR … I-RESULT
+         (blk (with-ctors blk0
+                          (match fopt
+                            ((None) (check-ctors env1 blk0))                  ; I-CTOR … I-RESULT (3.1)
+                            ((Some fls) (check-ctors-for env1 blk0 (block-impredicative32? fls)))))) ; (3.2)
          (is-rec (block-rec? blk))
-         (is-refl (block-reflexive? blk))
+         (flags-ok (match fopt
+                     ((None) (True))
+                     ((Some fls) (validate-flags32 blk is-rec fls 0))))
+         (refl-or-flags (match fopt
+                          ((None) (block-reflexive? blk))
+                          ((Some fls) fls)))
          (axioms (block-axioms env types names))
-         (env2 (stage-ctors (stage-types env blk is-rec is-refl axioms) blk axioms))
-         (large (large-elim? blk))                                      ; I-ELIM
-         (k (k-like? blk))                                              ; I-K
-         (elim (elim-name blk claims large))                            ; I-EXPORT (level name)
-         (gens (generate-recursors env2 blk elim k axioms))             ; I-REC
+         (env2 (stage-ctors (stage-types env blk is-rec refl-or-flags axioms) blk axioms))
+         (large (match fopt
+                  ((None) (large-elim? blk))
+                  ((Some fls) (block-large32? fls))))                         ; I-ELIM
+         (k (match fopt
+              ((None) (k-like? blk))
+              ((Some fls) (block-k32? fls))))                                 ; I-K
+         (with-rules (match fopt
+                       ((None) (True))
+                       ((Some fls) large)))
+         (elim (elim-name blk claims large))                                  ; I-EXPORT (level name)
+         (gens (generate-recursors-for env2 blk elim k with-rules axioms))    ; I-REC
          (env3 (stage-recs env2 gens))
          (sane (self-check env3 gens)))
     (match nest
-      ((None) (seq (compare-claims env3 blk claims gens is-rec is-refl k 0) ; I-EXPORT
+      ((None) (seq (compare-claims env3 blk claims gens is-rec refl-or-flags k 0) ; I-EXPORT
                    (Ok env3)))
-      ((Some tr) (finish-nested env tr blk gens is-rec is-refl k claims)))))
+      ((Some tr) (finish-nested env tr blk gens is-rec refl-or-flags k claims)))))
+
+;; CONTRACT  block-level
+;;   pre:  blk a BlockData
+;;   post: its common result level ℓ
+;;   rule: none (accessor)
+;;   uses: none
+(define (block-level blk)
+  (match blk ((Block us p names pctx lvl types ctors) lvl)))
+
+;; CONTRACT  bool-val?
+;;   pre:  b any value
+;;   post: (True) iff b is (True) or (False)
+;;   rule: none (shape helper)
+;;   uses: none
+(define (bool-val? b)
+  (match b ((True) (True)) ((False) (True)) (_ (False))))
+
+;; CONTRACT  ind-flags?
+;;   pre:  x any value
+;;   post: (True) iff x is (IndFlags imp ik proj eta large) with five Bools
+;;   rule: I-EXPORT (format 3.2.0 feature flags)
+;;   uses: bool-val?
+(define (ind-flags? x)
+  (match x
+    ((IndFlags imp ik proj eta large)
+     (and (bool-val? imp) (and (bool-val? ik) (and (bool-val? proj) (and (bool-val? eta) (bool-val? large))))))
+    (_ (False))))
+
+;; CONTRACT  claims-32?
+;;   pre:  tcs any value
+;;   post: (True) iff tcs starts with a TypeClaim whose slot 10 is IndFlags
+;;   rule: I-EXPORT (format 3.2.0 feature flags)
+;;   uses: ind-flags?
+(define (claims-32? tcs)
+  (match tcs
+    ((Cons tc0 rest)
+     (match tc0
+       ((TypeClaim cn cus cty cnp cni cl-all cctors cnn crec crefl) (ind-flags? crefl))
+       (_ (False))))
+    (_ (False))))
+
+;; CONTRACT  extract-type-flags32
+;;   pre:  tcs a list of values
+;;   post: on return: the list of (IndFlags …) from slot 10 of each TypeClaim
+;;   rule: I-EXPORT (format 3.2.0 feature flags)
+;;   uses: ind-flags?
+(define (extract-type-flags32 tcs)
+  (match tcs
+    ((Nil) (Nil))
+    ((Cons tc rest)
+     (match tc
+       ((TypeClaim cn cus cty cnp cni cl-all cctors cnn crec crefl)
+        (if (ind-flags? crefl)
+            (Cons crefl (extract-type-flags32 rest))
+            (abort (Reject) "export data mismatch: missing inductive feature flags")))
+       (_ (abort (Reject) "export data mismatch: bad type claim"))))))
+
+;; CONTRACT  check-mutual-flags32
+;;   pre:  fls a list of IndFlags; imp0, large0 Bools
+;;   post: on return: every element of fls agrees with imp0 and large0
+;;   rule: I-MUTUAL (format 3.2.0 mutual flag agreement)
+;;   uses: not
+(define (check-mutual-flags32 fls imp0 large0)
+  (match fls
+    ((Nil) (True))
+    ((Cons f rest)
+     (match f
+       ((IndFlags imp ik proj eta large)
+        (cond
+          ((not (equal imp imp0))
+           (abort (Reject) "mutual inductive types must agree on isImpredicative"))
+          ((not (equal large large0))
+           (abort (Reject) "mutual inductive types must agree on hasLargeElim"))
+          (else (check-mutual-flags32 rest imp0 large0))))))))
+
+;; CONTRACT  aux-flags32
+;;   pre:  env an environment; auxes a list of Aux; imp0, large0 Bools
+;;   post: one IndFlags per auxiliary type: imp0 and large0 from the block,
+;;         isK and hasProjections from the container inductive J, hasEta
+;;         (False)
+;;   rule: I-NESTED (format 3.2.0 auxiliary inductive feature flags)
+;;   uses: aux-jname, length, lookup-kind
+(define (aux-flags32 env auxes imp0 large0)
+  (match auxes
+    ((Nil) (Nil))
+    ((Cons a rest)
+     (let f (match (lookup-kind env (aux-jname a))
+              ((Some k)
+               (match k
+                 ((InductiveK np nidx all ctors is-rec jflags jlvl)
+                  (match jflags
+                    ((IndFlags jimp jik jproj jeta jlarge)
+                     (IndFlags imp0 jik jproj (False) large0))
+                    (_ (IndFlags imp0 (False) (and (= nidx 0) (= (length ctors) 1)) (False) large0))))
+                 (_ (IndFlags imp0 (False) (False) (False) large0))))
+              ((None) (IndFlags imp0 (False) (False) (False) large0)))
+       (Cons f (aux-flags32 env rest imp0 large0))))))
+
+;; CONTRACT  block-flags32
+;;   pre:  env an environment; orig-count ≥ 1; claims a ClaimSet; nest
+;;         (None) or (Some tr)
+;;   post: (None) in format 3.1.0; (Some fls) in format 3.2.0 with one
+;;         IndFlags per type of the checked block (original + auxiliary)
+;;   rule: I-MUTUAL, I-NESTED, I-EXPORT (format 3.2.0 feature flags)
+;;   uses: append, aux-flags32, check-mutual-flags32, claims-32?,
+;;         extract-type-flags32, length, list?, seq, tr-auxes
+(define (block-flags32 env orig-count claims nest)
+  (match claims
+    ((NoClaims) (None))
+    ((Claims tcs ccs rcs)
+     (if (and (list? tcs) (claims-32? tcs))
+         (if (= (length tcs) orig-count)
+             (let orig-fls (extract-type-flags32 tcs)
+               (match orig-fls
+                 ((Cons f0 more)
+                  (match f0
+                    ((IndFlags imp0 ik0 proj0 eta0 large0)
+                     (seq (check-mutual-flags32 more imp0 large0)
+                          (Some (match nest
+                                  ((None) orig-fls)
+                                  ((Some tr) (append orig-fls (aux-flags32 env (tr-auxes tr) imp0 large0)))))))))))
+             (abort (Reject) "export data mismatch: number of types"))
+         (None)))))
+
+;; CONTRACT  block-impredicative32?
+;;   pre:  fls a non-empty list of IndFlags
+;;   post: isImpredicative of the first type (shared across the block)
+;;   rule: none (accessor)
+;;   uses: none
+(define (block-impredicative32? fls)
+  (match fls ((Cons f rest) (match f ((IndFlags imp ik proj eta large) imp)))))
+
+;; CONTRACT  block-large32?
+;;   pre:  fls a non-empty list of IndFlags
+;;   post: hasLargeElim of the first type (shared across the block)
+;;   rule: none (accessor)
+;;   uses: none
+(define (block-large32? fls)
+  (match fls ((Cons f rest) (match f ((IndFlags imp ik proj eta large) large)))))
+
+;; CONTRACT  block-k32?
+;;   pre:  fls a non-empty list of IndFlags (already validated)
+;;   post: isK of the first type (can only be (True) when |fls| = 1)
+;;   rule: none (accessor)
+;;   uses: none
+(define (block-k32? fls)
+  (match fls ((Cons f rest) (match f ((IndFlags imp ik proj eta large) ik)))))
+
+;; CONTRACT  validate-flags32
+;;   pre:  blk checked through check-ctors-for; is-rec its recursion flag;
+;;         fls the remaining IndFlags from block position j on
+;;   post: on return: every enabled flag in fls is allowed for its type
+;;   rule: I-ELIM, I-K, T-PROJ, C-ETA-STRUCT (Lean PR #16595)
+;;   uses: ctors-of, length, level-equiv, level<=, not, nth
+(define (validate-flags32 blk is-rec fls j)
+  (match fls
+    ((Nil) (True))
+    ((Cons f rest)
+     (match blk
+       ((Block us p names pctx lvl types ctors)
+        (match (nth types j)
+          ((TypeInfo n ty tele nidx cs)
+           (match f
+             ((IndFlags imp ik proj eta large)
+              (let* ((ntypes (length types))
+                     (mine (ctors-of ctors j 0))
+                     (m (length mine)))
+                (cond
+                  ((and proj (not (and (= m 1) (and (= nidx 0) (not imp)))))
+                   (abort (Reject) "inductive type cannot have projections"))
+                  ((and eta (not (and proj (not is-rec))))
+                   (abort (Reject) "inductive type cannot have eta"))
+                  ((and ik
+                        (not (and (= ntypes 1)
+                                  (and (level-equiv lvl (Zero))
+                                       (match mine
+                                         ((Cons ic more)
+                                          (and (equal more (Nil))
+                                               (match ic
+                                                 ((MkPair ci c)
+                                                  (match c
+                                                    ((CtorInfo cn cty co ccidx cct cnf clv cposs cidx)
+                                                     (= cnf 0)))))))
+                                         ((Nil) (False)))))))
+                   (abort (Reject) "inductive type cannot be marked isK"))
+                  ((and large
+                        (or imp
+                            (and (not (level<= (Succ (Zero)) lvl))
+                                 (not (and (= ntypes 1)
+                                           (or (= m 0)
+                                               (and (= m 1) (or eta ik))))))))
+                   (abort (Reject) "inductive type cannot have large elimination"))
+                  (else (validate-flags32 blk is-rec rest (+ j 1))))))))))))))
 
 ; ------------------------------------------------------------------
 ; Names
@@ -354,7 +572,8 @@
      (stage-type-list env us p names lvl types is-rec is-refl axioms))))
 
 ;; CONTRACT  stage-type-list
-;;   pre:  as stage-types
+;;   pre:  as stage-types; is-refl is a Bool (format 3.1.0) or a list of
+;;         IndFlags matching types (format 3.2.0)
 ;;   post: env plus the constants of the TypeInfos in types
 ;;   rule: SPEC §7.7 (staging)
 ;;   uses: env-insert, ctor-names
@@ -364,10 +583,12 @@
     ((Cons t rest)
      (match t
        ((TypeInfo n ty tele nidx cs)
-        (stage-type-list
-         (env-insert env n (Constant n (InductiveK p nidx names (ctor-names cs) is-rec is-refl lvl)
-                                     us ty (None) 0 (NoHint) axioms (False)))
-         us p names lvl rest is-rec is-refl axioms))))))
+        (let* ((this-refl (match is-refl ((Cons f frest) f) (_ is-refl)))
+               (next-refl (match is-refl ((Cons f frest) frest) (_ is-refl))))
+          (stage-type-list
+           (env-insert env n (Constant n (InductiveK p nidx names (ctor-names cs) is-rec this-refl lvl)
+                                       us ty (None) 0 (NoHint) axioms (False)))
+           us p names lvl rest is-rec next-refl axioms)))))))
 
 ;; CONTRACT  stage-ctors
 ;;   pre:  every check of the constructors passed; env has the types
@@ -420,10 +641,31 @@
 ;;   post: the union of the axiom sets of those constants (ENC-7)
 ;;   rule: SPEC §9.5 (axiom tracking: every constant of the block has the
 ;;         axioms of the constants used in its types)
-;;   uses: block-constants, remove-names, axioms-of-names,
-;;         allowed-assumptions
+;;   uses: allowed-assumptions, axioms-of-names, block-constants-in,
+;;         remove-names
 (define (block-axioms env types names)
-  (allowed-assumptions env (axioms-of-names env (remove-names (block-constants types (Nil)) names) (Nil))))
+  (allowed-assumptions env (axioms-of-names env (remove-names (block-constants-in env types (Nil)) names) (Nil))))
+
+;; CONTRACT  block-constants-in
+;;   pre:  env an environment; types a list of (IndType …); acc strictly increasing
+;;   post: acc plus the constants of every type and constructor type in env
+;;   rule: SPEC §9.5
+;;   uses: ctors-constants-in, expr-dependencies-in
+(define (block-constants-in env types acc)
+  (match types
+    ((Nil) acc)
+    ((Cons t rest)
+     (match t ((IndType n ty cs) (block-constants-in env rest (ctors-constants-in env cs (expr-dependencies-in env ty acc))))))))
+
+;; CONTRACT  ctors-constants-in
+;;   pre:  env an environment; ctors a list of (IndCtor …); acc as block-constants-in
+;;   post: acc plus the constants of every constructor type in env
+;;   rule: SPEC §9.5
+;;   uses: expr-dependencies-in
+(define (ctors-constants-in env ctors acc)
+  (match ctors
+    ((Nil) acc)
+    ((Cons c rest) (match c ((IndCtor n ty) (ctors-constants-in env rest (expr-dependencies-in env ty acc)))))))
 
 ;; CONTRACT  block-constants
 ;;   pre:  types a list of (IndType …); acc a list of names, no duplicates
@@ -464,35 +706,65 @@
 ;;   post: on result: the CtorInfos of all constructors, in block order;
 ;;         each constructor passed I-CTOR, I-UNIV, I-POS and I-RESULT
 ;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
-;;   uses: check-type-ctors
+;;   uses: check-ctors-for, level-equiv
 (define (check-ctors env1 blk)
-  (match blk ((Block us p names pctx lvl types ctors) (check-type-ctors env1 blk 0 types))))
+  (match blk ((Block us p names pctx lvl types ctors)
+              (check-ctors-for env1 blk (level-equiv lvl (Zero))))))
+
+;; CONTRACT  check-ctors-for
+;;   pre:  as check-ctors; allow-higher (True) iff higher field universes
+;;         are permitted (ℓ == 0 in 3.1.0; isImpredicative in 3.2.0)
+;;   post: as check-ctors
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: check-type-ctors-for
+(define (check-ctors-for env1 blk allow-higher)
+  (match blk ((Block us p names pctx lvl types ctors)
+              (check-type-ctors-for env1 blk allow-higher 0 types))))
 
 ;; CONTRACT  check-type-ctors
 ;;   pre:  as check-ctors; j the block position of the first type in types
 ;;   post: the CtorInfos of the constructors of types, in order
 ;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
-;;   uses: check-ctor-list, append
+;;   uses: check-type-ctors-for, level-equiv
 (define (check-type-ctors env1 blk j types)
+  (match blk ((Block us p names pctx lvl ts ctors)
+              (check-type-ctors-for env1 blk (level-equiv lvl (Zero)) j types))))
+
+;; CONTRACT  check-type-ctors-for
+;;   pre:  as check-type-ctors, parameterized by allow-higher
+;;   post: the CtorInfos of the constructors of types, in order
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: append, check-ctor-list-for
+(define (check-type-ctors-for env1 blk allow-higher j types)
   (match types
     ((Nil) (Nil))
     ((Cons t rest)
      (match t
        ((TypeInfo n ty tele nidx cs)
-        (append (check-ctor-list env1 blk j n 0 cs) (check-type-ctors env1 blk (+ j 1) rest)))))))
+        (append (check-ctor-list-for env1 blk allow-higher j n 0 cs)
+                (check-type-ctors-for env1 blk allow-higher (+ j 1) rest)))))))
 
 ;; CONTRACT  check-ctor-list
 ;;   pre:  as check-ctors; cs the constructors of the type tname at block
 ;;         position owner; cidx the position of the first one
 ;;   post: their CtorInfos, in order
 ;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
-;;   uses: check-ctor
+;;   uses: check-ctor-list-for, level-equiv
 (define (check-ctor-list env1 blk owner tname cidx cs)
+  (match blk ((Block us p names pctx lvl types ctors)
+              (check-ctor-list-for env1 blk (level-equiv lvl (Zero)) owner tname cidx cs))))
+
+;; CONTRACT  check-ctor-list-for
+;;   pre:  as check-ctor-list, parameterized by allow-higher
+;;   post: their CtorInfos, in order
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: check-ctor-for
+(define (check-ctor-list-for env1 blk allow-higher owner tname cidx cs)
   (match cs
     ((Nil) (Nil))
     ((Cons c rest)
-     (let info (check-ctor env1 blk owner tname cidx c)
-       (Cons info (check-ctor-list env1 blk owner tname (+ cidx 1) rest))))))
+     (let info (check-ctor-for env1 blk allow-higher owner tname cidx c)
+       (Cons info (check-ctor-list-for env1 blk allow-higher owner tname (+ cidx 1) rest))))))
 
 ;; CONTRACT  check-ctor
 ;;   pre:  env1 = E plus the types; c = (IndCtor name ty), ty closed
@@ -501,9 +773,19 @@
 ;;         every field passed I-UNIV and I-POS; R = I_owner.{us} ps idx
 ;;         syntactically (I-RESULT)
 ;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
-;;   uses: check-result, ctor-fields, ctor-params, empty-context,
-;;         ensure-sort, infer, length
+;;   uses: check-ctor-for, level-equiv
 (define (check-ctor env1 blk owner tname cidx c)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (check-ctor-for env1 blk (level-equiv lvl (Zero)) owner tname cidx c))))
+
+;; CONTRACT  check-ctor-for
+;;   pre:  as check-ctor, parameterized by allow-higher
+;;   post: as check-ctor
+;;   rule: I-CTOR, I-UNIV, I-POS, I-NESTED, I-RESULT
+;;   uses: check-result, ctor-fields-for, ctor-params, empty-context,
+;;         ensure-sort, infer, length
+(define (check-ctor-for env1 blk allow-higher owner tname cidx c)
   (match blk
     ((Block us p names pctx lvl types ctors)
      (match c
@@ -511,7 +793,7 @@
         (let* ((s1 (Scope env1 us (empty-context)))
                (u (ensure-sort s1 (infer s1 ty)))                       ; I-CTOR
                (ctele (ctor-params s1 ty 0 p (Scope env1 us pctx))))
-          (match (ctor-fields (Scope env1 us pctx) blk ctele (Nil) (Nil))
+          (match (ctor-fields-for (Scope env1 us pctx) blk allow-higher ctele (Nil) (Nil))
             ((Fields sf res lvls poss)
              (let idx (check-result sf blk owner tname res)            ; I-RESULT
                (CtorInfo name ty owner cidx ctele (length lvls) lvls poss idx))))))))))
@@ -545,21 +827,32 @@
 ;;         s_i ≤ ℓ unless ℓ == 0 (I-UNIV), and F_i is strictly positive
 ;;         (poss, I-POS); s' = s plus the fields
 ;;   rule: I-CTOR, I-UNIV, I-POS
-;;   uses: ensure-sort, infer, level-equiv, level<=, positivity, scope-push,
-;;         scope-depth, open-body, reverse
+;;   uses: ctor-fields-for, level-equiv
 (define (ctor-fields s blk ty lvls poss)
+  (match blk
+    ((Block us p names pctx lvl types ctors)
+     (ctor-fields-for s blk (level-equiv lvl (Zero)) ty lvls poss))))
+
+;; CONTRACT  ctor-fields-for
+;;   pre:  as ctor-fields; allow-higher (True) iff higher field universes
+;;         are permitted
+;;   post: as ctor-fields, using allow-higher for I-UNIV
+;;   rule: I-CTOR, I-UNIV, I-POS
+;;   uses: ensure-sort, infer, level<=, open-body, positivity, reverse,
+;;         scope-depth, scope-push
+(define (ctor-fields-for s blk allow-higher ty lvls poss)
   (match ty
     ((Pi d b)
      (match blk
        ((Block us p names pctx lvl types ctors)
         (let* ((sl (ensure-sort s (infer s d)))                         ; I-CTOR
-               (univ (if (or (level-equiv lvl (Zero)) (level<= sl lvl))  ; I-UNIV
+               (univ (if (or allow-higher (level<= sl lvl))             ; I-UNIV
                          (True)
                          (abort (Reject) "a constructor field is in a universe that is too large")))
                (pos (positivity s blk d 0))                             ; I-POS
                (k (scope-depth s)))
-          (ctor-fields (scope-push s (LocalDecl d)) blk (open-body b k)
-                       (Cons sl lvls) (Cons pos poss))))))
+          (ctor-fields-for (scope-push s (LocalDecl d)) blk allow-higher (open-body b k)
+                           (Cons sl lvls) (Cons pos poss))))))
     (_ (Fields s ty (reverse lvls) (reverse poss)))))
 
 ;; CONTRACT  positivity
@@ -855,8 +1148,17 @@
 ;;         of SPEC §7.7 I-REC, and the list of rule types
 ;;         Π ps motives minors bs, motive_k idx_c (c ps bs)
 ;;   rule: I-REC, I-K (O-IND-4)
-;;   uses: gen-recs, push-minors, push-motives
+;;   uses: generate-recursors-for
 (define (generate-recursors env2 blk elim k axioms)
+  (generate-recursors-for env2 blk elim k (True) axioms))
+
+;; CONTRACT  generate-recursors-for
+;;   pre:  as generate-recursors; with-rules (False) in format 3.2.0 when
+;;         hasLargeElim = (False), else (True)
+;;   post: as generate-recursors, omitting rules when with-rules is (False)
+;;   rule: I-REC, I-K (O-IND-4)
+;;   uses: gen-recs-for, push-minors, push-motives
+(define (generate-recursors-for env2 blk elim k with-rules axioms)
   (match blk
     ((Block us p names pctx lvl types ctors)
      (let* ((rec-us (match elim ((Some u) (Cons u us)) ((None) us)))
@@ -864,7 +1166,7 @@
             (s0 (Scope env2 rec-us pctx))
             (sm (push-motives s0 blk types elim-level))
             (sn (push-minors sm blk ctors 0)))
-       (gen-recs sn blk types 0 rec-us k axioms)))))
+       (gen-recs-for sn blk types 0 rec-us k with-rules axioms)))))
 
 ;; CONTRACT  push-motives
 ;;   pre:  s the parameter scope (depth p + j); types the TypeInfos from
@@ -999,11 +1301,21 @@
 ;;         TypeInfos from block position j on
 ;;   post: the GenRecs of these types, in order
 ;;   rule: I-REC
-;;   uses: gen-rec
+;;   uses: gen-recs-for
 (define (gen-recs sn blk types j rec-us k axioms)
+  (gen-recs-for sn blk types j rec-us k (True) axioms))
+
+;; CONTRACT  gen-recs-for
+;;   pre:  as gen-recs; with-rules a Bool
+;;   post: the GenRecs of these types, in order
+;;   rule: I-REC
+;;   uses: gen-rec-for
+(define (gen-recs-for sn blk types j rec-us k with-rules axioms)
   (match types
     ((Nil) (Nil))
-    ((Cons t rest) (Cons (gen-rec sn blk t j rec-us k axioms) (gen-recs sn blk rest (+ j 1) rec-us k axioms)))))
+    ((Cons t rest)
+     (Cons (gen-rec-for sn blk t j rec-us k with-rules axioms)
+           (gen-recs-for sn blk rest (+ j 1) rec-us k with-rules axioms)))))
 
 ;; CONTRACT  gen-rec
 ;;   pre:  as gen-recs; t the type at block position j
@@ -1011,9 +1323,17 @@
 ;;         (t : I_j ps is), motive_j is t; the rules of the constructors of
 ;;         I_j, in order; their rule types
 ;;   rule: I-REC, I-K
+;;   uses: gen-rec-for
+(define (gen-rec sn blk t j rec-us k axioms)
+  (gen-rec-for sn blk t j rec-us k (True) axioms))
+
+;; CONTRACT  gen-rec-for
+;;   pre:  as gen-rec; with-rules a Bool
+;;   post: as gen-rec, with rules = (Nil) when with-rules is (False)
+;;   rule: I-REC, I-K
 ;;   uses: apply-args, close-pis, ctors-of, fvar-range, gen-rules, length,
 ;;         open-pis, rec-name, rule-types, scope-depth, scope-push, type-app
-(define (gen-rec sn blk t j rec-us k axioms)
+(define (gen-rec-for sn blk t j rec-us k with-rules axioms)
   (match blk
     ((Block us p names pctx lvl types ctors)
      (match t
@@ -1024,7 +1344,7 @@
              (let* ((st (scope-push si (LocalDecl (type-app blk n q nidx))))
                     (rtype (close-pis st 0 (App (apply-args (FVar (+ p j)) (fvar-range q (+ q nidx)))
                                                 (FVar (+ q nidx)))))
-                    (mine (ctors-of ctors j 0)))
+                    (mine (if with-rules (ctors-of ctors j 0) (Nil))))
                (GenRec (Constant (rec-name n)
                                  (RecK n p nidx (length types) (length ctors)
                                        (gen-rules sn blk mine rec-us) k)
@@ -1218,7 +1538,8 @@
          (abort (Reject) "export data mismatch: number of types")))))
 
 ;; CONTRACT  compare-type-list
-;;   pre:  tcs and types lists of the same length
+;;   pre:  tcs and types lists of the same length; is-refl a Bool (format
+;;         3.1.0) or a list of IndFlags matching types (format 3.2.0)
 ;;   post: as compare-types, pairwise
 ;;   rule: I-EXPORT
 ;;   uses: checks, claim=, ctor-names, seq
@@ -1234,17 +1555,19 @@
              ((TypeInfo n ty tele nidx cs)
               (match tc
                 ((TypeClaim cn cus cty cnp cni cl-all cctors cnested crec crefl)
-                 (seq (checks (list (claim= "type name" cn n)
-                                    (claim= "levelParams of a type" cus us)
-                                    (claim= "type of a type" cty ty)
-                                    (claim= "numParams of a type" cnp p)
-                                    (claim= "numIndices of a type" cni nidx)
-                                    (claim= "all of a type" cl-all names)
-                                    (claim= "ctors of a type" cctors (ctor-names cs))
-                                    (claim= "numNested of a type" cnested nnested)
-                                    (claim= "isRec of a type" crec is-rec)
-                                    (claim= "isReflexive of a type" crefl is-refl)))
-                      (compare-type-list blk rest more is-rec is-refl nnested)))))))))))))
+                 (let* ((this-refl (match is-refl ((Cons f frest) f) (_ is-refl)))
+                        (next-refl (match is-refl ((Cons f frest) frest) (_ is-refl))))
+                   (seq (checks (list (claim= "type name" cn n)
+                                      (claim= "levelParams of a type" cus us)
+                                      (claim= "type of a type" cty ty)
+                                      (claim= "numParams of a type" cnp p)
+                                      (claim= "numIndices of a type" cni nidx)
+                                      (claim= "all of a type" cl-all names)
+                                      (claim= "ctors of a type" cctors (ctor-names cs))
+                                      (claim= "numNested of a type" cnested nnested)
+                                      (claim= "isRec of a type" crec is-rec)
+                                      (claim= "isReflexive of a type" crefl this-refl)))
+                        (compare-type-list blk rest more is-rec next-refl nnested))))))))))))))
 
 ;; CONTRACT  checks
 ;;   pre:  xs the results of checks that abort on failure

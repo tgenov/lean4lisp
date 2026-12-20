@@ -2482,9 +2482,9 @@ theorem eval_check_kind_inv {p : Prog} (hp : DeclProg p)
 theorem eval_decl_axioms_inv {p : Prog} (hp : DeclProg p)
     (t : MTree) (m ty val r : Val) (k : MPlainKind) (name : MName)
     (henc7 : EnvAxiomsEnc7 t)
-    (hdeps_names : ∀ (e acc v : Val),
-      Eval p [("e", e), ("acc", acc)]
-        (Expr.global "expr-dependencies" [Expr.var "e", Expr.var "acc"]) (Result.val v) →
+    (hdeps_names : ∀ (env e acc v : Val),
+      Eval p [("env", env), ("e", e), ("acc", acc)]
+        (Expr.global "expr-dependencies-in" [Expr.var "env", Expr.var "e", Expr.var "acc"]) (Result.val v) →
       ∃ ns : List MName, v = encodeNameList ns)
     (hallowed_enc7 : ∀ (ax0 : List MName) (v : Val),
       StrictlySorted ax0 →
@@ -2515,12 +2515,14 @@ theorem eval_decl_axioms_inv {p : Prog} (hp : DeclProg p)
     cases hmv with
     | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
       rcases eval_global_inv hb with ⟨evs, ed, hevs, helook, helen, hebody⟩
-      rcases evalList_2_inv hevs with ⟨e1, e2, rfl, he1, he2⟩
+      rcases evalList_3_inv hevs with ⟨e0, e1, e2, rfl, he0, he1, he2⟩
+      cases eval_var_eq he0 rfl
       cases eval_var_eq he1 rfl
       rcases eval_con_inv he2 with ⟨nvs, hnvs, hn⟩
       rw [evalList_nil_inv hnvs] at hn; injection hn with hn'; subst hn'
-      apply hdeps_names ty (Val.con "Nil" []) vnames
-      apply Eval.global _ _ _ [ty, Val.con "Nil" []] ed _ _ helook helen hebody
+      apply hdeps_names (encodeEnv t m) ty (Val.con "Nil" []) vnames
+      apply Eval.global _ _ _ [encodeEnv t m, ty, Val.con "Nil" []] ed _ _ helook helen hebody
+      apply EvalList.cons _ _ _ (encodeEnv t m) [ty, Val.con "Nil" []] (Eval.var _ _ _ rfl)
       apply EvalList.cons _ _ _ ty [Val.con "Nil" []] (Eval.var _ _ _ rfl)
       apply EvalList.cons _ _ _ (Val.con "Nil" []) [] (Eval.var _ _ _ rfl)
       exact EvalList.nil _
@@ -2529,10 +2531,12 @@ theorem eval_decl_axioms_inv {p : Prog} (hp : DeclProg p)
       | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
         rcases vargs_1_of_len1 hlen with ⟨v, rfl⟩
         rcases eval_global_inv hb with ⟨evs, ed, hevs, helook, helen, hebody⟩
-        rcases evalList_2_inv hevs with ⟨e1, e2, rfl, he1, he2⟩
+        rcases evalList_3_inv hevs with ⟨e0, e1, e2, rfl, he0, he1, he2⟩
+        cases eval_var_eq he0 rfl
         cases eval_var_eq he1 rfl
-        apply hdeps_names v e2 vnames
-        apply Eval.global _ _ _ [v, e2] ed _ _ helook helen hebody
+        apply hdeps_names (encodeEnv t m) v e2 vnames
+        apply Eval.global _ _ _ [encodeEnv t m, v, e2] ed _ _ helook helen hebody
+        apply EvalList.cons _ _ _ (encodeEnv t m) [v, e2] (Eval.var _ _ _ rfl)
         apply EvalList.cons _ _ _ v [e2] (Eval.var _ _ _ rfl)
         apply EvalList.cons _ _ _ e2 [] (Eval.var _ _ _ rfl)
         exact EvalList.nil _
@@ -2797,9 +2801,9 @@ theorem O_DECL_1_check_kind_sound {p : Prog} (hp : DeclProg p)
 theorem O_DECL_1_make_constant_sound {p : Prog} (hp : DeclProg p)
     (t : MTree) (m us ty val hint r : Val) (k : MPlainKind) (name : MName)
     (henc7 : EnvAxiomsEnc7 t)
-    (hdeps_names : ∀ (e acc v : Val),
-      Eval p [("e", e), ("acc", acc)]
-        (Expr.global "expr-dependencies" [Expr.var "e", Expr.var "acc"]) (Result.val v) →
+    (hdeps_names : ∀ (env e acc v : Val),
+      Eval p [("env", env), ("e", e), ("acc", acc)]
+        (Expr.global "expr-dependencies-in" [Expr.var "env", Expr.var "e", Expr.var "acc"]) (Result.val v) →
       ∃ ns : List MName, v = encodeNameList ns)
     (hallowed_enc7 : ∀ (ax0 : List MName) (v : Val),
       StrictlySorted ax0 →

@@ -762,7 +762,7 @@ static void init_no_hc_syms(void) {
 static Val mk_perm_con(uint32_t sym);
 
 #ifdef KC_NATIVE_GENERATED
-static uint32_t S_EX_BVAR, S_EX_FVAR, S_EX_SORT, S_EX_CONST, S_EX_APP, S_EX_LAM, S_EX_PI, S_EX_LET, S_EX_NATLIT, S_EX_STRLIT, S_EX_PROJ;
+static uint32_t S_EX_BVAR, S_EX_FVAR, S_EX_SORT, S_EX_CONST, S_EX_APP, S_EX_LAM, S_EX_PI, S_EX_LET, S_EX_NATLIT, S_EX_STRLIT, S_EX_BYTEARRAYLIT, S_EX_PROJ;
 static uint32_t S_NM_ANON, S_NM_STR, S_NM_NUM, S_NM_EXT;
 static uint32_t S_ORD_LT, S_ORD_EQ, S_ORD_GT;
 static uint32_t S_TR_LEAF, S_TR_NODE, S_OPT_NONE, S_OPT_SOME;
@@ -839,7 +839,7 @@ static inline void init_expr_meta_syms(void) {
     S_EX_SORT = intern("Sort"); S_EX_CONST = intern("Const");
     S_EX_APP  = intern("App");  S_EX_LAM   = intern("Lam");
     S_EX_PI   = intern("Pi");   S_EX_LET   = intern("Let");
-    S_EX_NATLIT = intern("NatLit"); S_EX_STRLIT = intern("StrLit");
+    S_EX_NATLIT = intern("NatLit"); S_EX_STRLIT = intern("StrLit"); S_EX_BYTEARRAYLIT = intern("ByteArrayLit");
     S_EX_PROJ = intern("Proj");
     S_NM_ANON = intern("Anon"); S_NM_STR = intern("Str");
     S_NM_NUM  = intern("Num");  S_NM_EXT = intern("Ext");
@@ -1033,7 +1033,7 @@ static inline void fill_expr_meta(ConObj *c, uint32_t sym, uint32_t n, const Val
     c->hdr.expr_flags = 0;
     c->hdr.meta = 0;
     if (!g_ex_syms_init) return;
-    if (sym == S_EX_SORT || sym == S_EX_CONST || sym == S_EX_NATLIT || sym == S_EX_STRLIT) {
+    if (sym == S_EX_SORT || sym == S_EX_CONST || sym == S_EX_NATLIT || sym == S_EX_STRLIT || sym == S_EX_BYTEARRAYLIT) {
         c->hdr.expr_flags = 1;
         return;
     }
@@ -3885,6 +3885,7 @@ typedef struct {
     uint64_t q_head, q_tail, next_dispatch, cancel_gen;
     int in_flight;
     bool shutdown;
+    bool progress;
     int64_t fuel;
     uint32_t sym_check_decl;
     uint32_t sym_ok;
@@ -3917,9 +3918,22 @@ static void *par_worker_main(void *arg) {
         bool ok = true;
         for (int j = 0; j < job->count; j++) {
             if (pool->cancel_gen != my_gen) { ok = false; break; }
+            double wt0 = pool->progress ? now_sec() : 0.0;
             Val ca[2] = { job->entries[j].env_before, job->entries[j].decl };
             Result rc = kc_run_sym(pool->sym_check_decl, ca, 2, pool->fuel);
             bool decl_ok = (!rc.is_abort && val_is_con(rc.v1) && VAL_TO_OBJ(rc.v1)->tag == pool->sym_ok);
+            if (pool->progress) {
+                double wdt = now_sec() - wt0;
+                if (wdt >= 3.0) {
+                    Val dn = ((ConObj *)VAL_TO_OBJ(job->entries[j].decl))->fields[1];
+                    char *ds = kc_name_to_str(dn);
+                    fprintf(stderr, "[kc-c] slow worker decl #%" PRIu64 " (%.2fs, %s, %.1f MB): %s\n",
+                            job->idx + (uint64_t)j, wdt, decl_ok ? "ok" : "abort/fail",
+                            (double)g_vbytes / (1024.0 * 1024.0), ds);
+                    fflush(stderr);
+                    free(ds);
+                }
+            }
             arena_reset(&g_varena);
             g_vbytes = 0;
             hc_reseed_builtins();
@@ -4636,19 +4650,44 @@ static int kc_show_declaration(Val env, const char *target_str, int64_t fuel, bo
     return (strict_names && hygiene_hit) ? 1 : 0;
 }
 
-/* Build a KC String (list of codepoint small-ints) from an ASCII C string. */
-static Val kc_ascii_str(const char *s) {
-    size_t n = strlen(s);
+/* Build a KC String (list of Unicode codepoint small-ints) from a UTF-8 C string. */
+static Val kc_utf8_str(const char *s) {
+    size_t blen = strlen(s);
     Val sbuf[64];
-    Val *arr = (n <= 64) ? sbuf : (Val *)xmalloc(n * sizeof(Val));
-    for (size_t i = 0; i < n; i++) arr[i] = VAL_SMALL((uint8_t)s[i]);
+    Val *arr = (blen <= 64) ? sbuf : (Val *)xmalloc(blen * sizeof(Val));
+    size_t n = 0;
+    const uint8_t *p = (const uint8_t *)s;
+    const uint8_t *end = p + blen;
+    while (p < end) {
+        uint8_t b0 = *p;
+        uint32_t cp = b0;
+        if (b0 < 0x80) {
+            p += 1;
+        } else if ((b0 & 0xE0) == 0xC0 && p + 1 < end && (p[1] & 0xC0) == 0x80) {
+            uint32_t c = ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
+            if (c >= 0x80) { cp = c; p += 2; } else { p += 1; }
+        } else if ((b0 & 0xF0) == 0xE0 && p + 2 < end &&
+                   (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+            uint32_t c = ((uint32_t)(b0 & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) |
+                         (uint32_t)(p[2] & 0x3F);
+            if (c >= 0x800 && (c < 0xD800 || c > 0xDFFF)) { cp = c; p += 3; } else { p += 1; }
+        } else if ((b0 & 0xF8) == 0xF0 && p + 3 < end &&
+                   (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
+            uint32_t c = ((uint32_t)(b0 & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+                         ((uint32_t)(p[2] & 0x3F) << 6) | (uint32_t)(p[3] & 0x3F);
+            if (c >= 0x10000 && c <= 0x10FFFF) { cp = c; p += 4; } else { p += 1; }
+        } else {
+            p += 1;
+        }
+        arr[n++] = VAL_SMALL((int64_t)cp);
+    }
     Val r = kc_list(arr, n);
     if (arr != sbuf) free(arr);
     return r;
 }
 
-/* Parse a dotted ASCII Lean name ("Classical.choice") into structured KC Name
- * (Str (Str (Anon) "Classical") "choice"), matching CL's name-from-string. */
+/* Parse a dotted UTF-8 Lean name ("Classical.choice", "Complex.Gammaℝ") into structured
+ * KC Name (Str (Str (Anon) "Classical") "choice"), matching CL's name-from-string. */
 static Val kc_parse_name_str(const char *s) {
     uint32_t S_ANON = intern("Anon"), S_STR = intern("Str");
     Val cur = mk_con(S_ANON, 0, NULL);
@@ -4659,7 +4698,7 @@ static Val kc_parse_name_str(const char *s) {
         char sbuf[64];
         char *comp = (len < sizeof(sbuf)) ? sbuf : (char *)xmalloc(len + 1);
         memcpy(comp, p, len); comp[len] = '\0';
-        Val cs = kc_ascii_str(comp);
+        Val cs = kc_utf8_str(comp);
         if (comp != sbuf) free(comp);
         Val pair[2] = { cur, cs };
         cur = mk_con(S_STR, 2, pair);
@@ -5364,6 +5403,7 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
     memset(&pool, 0, sizeof(pool));
     pool.active = active;
     pool.fuel = fuel;
+    pool.progress = progress;
     pool.sym_check_decl = S_CHECK_DECL;
     pool.sym_ok = S_OK;
     pthread_t *wthreads = NULL;
@@ -5420,8 +5460,26 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
         if (jobs > 1 && pool.q_head < pool.q_tail) { \
             pthread_mutex_lock(&pool.mu); \
             if ((blocking) && active[pool.q_head % MAX_ACTIVE].state == 0) { \
+                double _wt0 = progress ? now_sec() : 0.0; \
                 while (active[pool.q_head % MAX_ACTIVE].state == 0) { \
-                    pthread_cond_wait(&pool.done_cv, &pool.mu); \
+                    if (progress) { \
+                        struct timespec _ts; \
+                        clock_gettime(CLOCK_REALTIME, &_ts); \
+                        _ts.tv_sec += 10; \
+                        pthread_cond_timedwait(&pool.done_cv, &pool.mu, &_ts); \
+                        if (active[pool.q_head % MAX_ACTIVE].state == 0 && (now_sec() - _wt0) >= 5.0) { \
+                            ParJob *_whd = &active[pool.q_head % MAX_ACTIVE]; \
+                            char *_w0 = _whd->count > 0 ? kc_name_to_str(((ConObj *)VAL_TO_OBJ(_whd->entries[0].decl))->fields[1]) : NULL; \
+                            char *_w1 = _whd->count > 1 ? kc_name_to_str(((ConObj *)VAL_TO_OBJ(_whd->entries[_whd->count - 1].decl))->fields[1]) : NULL; \
+                            fprintf(stderr, "[kc-c] waiting %.0fs on job idx=%" PRIu64 " (count=%d): %s%s%s\n", \
+                                    now_sec() - _wt0, _whd->idx, _whd->count, \
+                                    _w0 ? _w0 : "?", _w1 ? " .. " : "", _w1 ? _w1 : ""); \
+                            fflush(stderr); \
+                            free(_w0); free(_w1); \
+                        } \
+                    } else { \
+                        pthread_cond_wait(&pool.done_cv, &pool.mu); \
+                    } \
                 } \
             } \
             while (pool.q_head < pool.q_tail && active[pool.q_head % MAX_ACTIVE].state == 1) { \
@@ -5598,10 +5656,10 @@ static int run_check_export(const char *path, int64_t fuel, bool progress, bool 
                 st = rl.v1;
                 line_no += (int64_t)cnlines;
                 ConObj *sc = (ConObj *)VAL_TO_OBJ(st);
-                Val rev_items = sc->fields[3];
+                Val rev_items = sc->fields[4];
                 if (val_is_con(rev_items) && VAL_TO_OBJ(rev_items)->tag == S_CONS) {
-                    Val nf[4] = { sc->fields[0], sc->fields[1], sc->fields[2], g_val_nil };
-                    st = mk_con(S_RDSTATE, 4, nf);
+                    Val nf[5] = { sc->fields[0], sc->fields[1], sc->fields[2], sc->fields[3], g_val_nil };
+                    st = mk_con(S_RDSTATE, 5, nf);
                     items = kc_reverse_list(rev_items);
                     if (N_ACTIVE() == 0) { n_chunks = 0; }
                     if (n_chunks == cap_chunks) {

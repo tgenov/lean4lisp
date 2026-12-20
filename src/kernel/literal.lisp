@@ -50,6 +50,17 @@
 (defparameter +list-cons+ (name-from-string "List.cons"))
 (defparameter +string+ (name-from-string "String"))
 (defparameter +string-of-list+ (name-from-string "String.ofList"))
+(defparameter +string-of-byte-array+ (name-from-string "String.ofByteArray"))
+(defparameter +array+ (name-from-string "Array"))
+(defparameter +array-mk+ (name-from-string "Array.mk"))
+(defparameter +uint8+ (name-from-string "UInt8"))
+(defparameter +uint8-of-nat+ (name-from-string "UInt8.ofNat"))
+(defparameter +bitvec+ (name-from-string "BitVec"))
+(defparameter +fin+ (name-from-string "Fin"))
+(defparameter +byte-array+ (name-from-string "ByteArray"))
+(defparameter +byte-array-mk+ (name-from-string "ByteArray.mk"))
+(defparameter +byte-array-size+ (name-from-string "ByteArray.size"))
+(defparameter +byte-array-get-as-nat+ (name-from-string "ByteArray.getAsNat!"))
 
 (defvar *nat-extension* :validated
   "The trust mode of the accelerated Nat operations: :VALIDATED (default),
@@ -155,6 +166,117 @@ string literal has the type String by T-CONST and T-APP."
                                                         (list-of u (mk-bvar 2)))))))
              t)))))
 
+(defun %array-of (u a) (mk-app (mk-const +array+ (list u)) a))
+
+(defun byte-array-base-shape-p ()
+  "BYTEARRAY-BASE-SHAPE (format 3.2.0): NAT-SHAPE, UInt8 : Sort 1, List.nil /
+List.cons / Array.mk (constructor), and structure-like ByteArray with
+ByteArray.mk : Array.{0} UInt8 → ByteArray.  Does not yet require UInt8.ofNat."
+  (flet ((list-of (u a) (mk-app (mk-const +list+ (list u)) a)))
+    (let ((u8 (mk-const +uint8+ '()))
+          (arr-mk-info (env-lookup *env* +array-mk+)))
+      (and (nat-shape-p)
+           (%info-with-type +uint8+ nil (%type-1))
+           (%list-ctor-shape-p +list-nil+
+                               (lambda (u)
+                                 (mk-pi (anonymous-name) (mk-sort (mk-succ u))
+                                        (list-of u (mk-bvar 0)))))
+           (%list-ctor-shape-p +list-cons+
+                               (lambda (u)
+                                 (mk-pi (anonymous-name) (mk-sort (mk-succ u))
+                                        (mk-pi (anonymous-name) (mk-bvar 0)
+                                               (mk-pi (anonymous-name) (list-of u (mk-bvar 1))
+                                                      (list-of u (mk-bvar 2)))))))
+           (%list-ctor-shape-p +array-mk+
+                               (lambda (u)
+                                 (mk-pi (anonymous-name) (mk-sort (mk-succ u))
+                                        (mk-pi (anonymous-name) (list-of u (mk-bvar 0))
+                                               (%array-of u (mk-bvar 1))))))
+           arr-mk-info
+           (eq (constant-kind arr-mk-info) :constructor)
+           (%enumeration-shape-p +byte-array+ (list +byte-array-mk+)
+                                 (list (%arrow (%array-of (level-zero) u8)
+                                               (mk-const +byte-array+ '()))))
+           (and (structure-like-val *env* +byte-array+) t)))))
+
+(defun byte-array-shape-p ()
+  "BYTEARRAY-SHAPE (format 3.2.0): BYTEARRAY-BASE-SHAPE and UInt8.ofNat : Nat → UInt8."
+  (and (byte-array-base-shape-p)
+       (%info-with-type +uint8-of-nat+ nil (%arrow (%nat-type) (mk-const +uint8+ '())))
+       t))
+
+(defun str-v32-p (env)
+  "True when String is declared in ENV as a format 3.2.0 inductive with IND-FLAGS."
+  (let ((info (and env (env-lookup env +string+))))
+    (and info
+         (inductive-val-p (constant-extra info))
+         (not (null (inductive-val-flags (constant-extra info)))))))
+
+(defun str-shape-32-p ()
+  "STR-SHAPE-32 (format 3.2.0, Lean PR #16917): BYTEARRAY-SHAPE and String :
+Sort 1 is a format 3.2.0 structure-like inductive with constructor
+String.ofByteArray : Π (b : ByteArray) (_ : p), String."
+  (and (byte-array-shape-p)
+       (%info-with-type +string+ nil (%type-1))
+       (multiple-value-bind (iv cinfo) (structure-like-val *env* +string+)
+         (and iv
+              (inductive-val-flags iv)
+              (zerop (inductive-val-num-params iv))
+              (zerop (inductive-val-num-indices iv))
+              (= (length (inductive-val-all iv)) 1)
+              (eq (first (inductive-val-all iv)) +string+)
+              (= (length (inductive-val-ctors iv)) 1)
+              (eq (first (inductive-val-ctors iv)) +string-of-byte-array+)
+              (null (constant-level-params cinfo))
+              (= (constructor-val-num-fields (constant-extra cinfo)) 2)
+              (let ((ct (constant-type cinfo)))
+                (and (pi-p ct)
+                     (expr-equal (binder-type ct) (mk-const +byte-array+ '()))
+                     (pi-p (binder-body ct))
+                     (expr-equal (binder-body (binder-body ct)) (mk-const +string+ '()))))))
+       t))
+
+(defun str-any-shape-p ()
+  "STR-SHAPE-32 when String is a format 3.2.0 inductive, else STR-SHAPE."
+  (if (str-v32-p *env*) (str-shape-32-p) (str-shape-p)))
+
+(defun utf8-bytes-of-string (s)
+  "Encode the Unicode string S as a fresh (simple-array (unsigned-byte 8) (*))
+of UTF-8 octets."
+  (let ((out (make-array (length s) :element-type '(unsigned-byte 8)
+                                    :adjustable t :fill-pointer 0)))
+    (dotimes (i (length s))
+      (let ((c (char-code (char s i))))
+        (cond
+          ((< c #x80)
+           (vector-push-extend c out))
+          ((< c #x800)
+           (vector-push-extend (logior #xC0 (ash c -6)) out)
+           (vector-push-extend (logior #x80 (logand c #x3F)) out))
+          ((< c #x10000)
+           (vector-push-extend (logior #xE0 (ash c -12)) out)
+           (vector-push-extend (logior #x80 (logand (ash c -6) #x3F)) out)
+           (vector-push-extend (logior #x80 (logand c #x3F)) out))
+          (t
+           (vector-push-extend (logior #xF0 (ash c -18)) out)
+           (vector-push-extend (logior #x80 (logand (ash c -12) #x3F)) out)
+           (vector-push-extend (logior #x80 (logand (ash c -6) #x3F)) out)
+           (vector-push-extend (logior #x80 (logand c #x3F)) out)))))
+    (let ((res (make-array (length out) :element-type '(unsigned-byte 8))))
+      (replace res out)
+      res)))
+
+(defun byte-array-data-expand (bs)
+  "Expand the bytes BS to Array.mk.{0} UInt8 [UInt8.ofNat b0, ...]."
+  (let* ((u8 (mk-const +uint8+ '()))
+         (l0 (list (level-zero)))
+         (cons (mk-app (mk-const +list-cons+ l0) u8))
+         (of-nat (mk-const +uint8-of-nat+ '()))
+         (acc (mk-app (mk-const +list-nil+ l0) u8)))
+    (loop for i from (1- (length bs)) downto 0
+          do (setf acc (mk-app* cons (mk-app of-nat (mk-nat-lit (aref bs i))) acc)))
+    (mk-app* (mk-const +array-mk+ l0) u8 acc)))
+
 ;;; ------------------------------------------------------------------
 ;;; Expansion (C-NATLIT, C-STRLIT)
 
@@ -226,28 +348,58 @@ proposition)."
                       (progn (tick-units (bits-words (integer-length n)))
                              (defeq-p (mk-nat-lit (1- n)) (first args))))))))))
 
+(defun %octets-equal-p (a b)
+  (and (= (length a) (length b))
+       (loop for i below (length a) always (= (aref a i) (aref b i)))))
+
 (defun literal-defeq-p (a b)
-  "Conversion when A or B is a literal (both in whnf).  C-NATLIT and C-STRLIT.
-Two different literals of the same kind give NIL (no derivation; EXPR-EQUAL
-found the equal case before).  A string literal is replaced by its expansion,
-and the comparison starts again; no rule folds an expansion back into a
-string literal, so this cannot loop."
+  "Conversion when A or B is a literal (both in whnf).  C-NATLIT, C-STRLIT,
+and format 3.2.0 ByteArrayLit / String literals.  For format 3.2.0 String or
+ByteArray literals against a non-literal, return NIL so structural-p falls
+through to structure eta."
   (cond ((and (nat-lit-p a) (nat-lit-p b)) (= (nat-lit-value a) (nat-lit-value b)))
         ((and (str-lit-p a) (str-lit-p b)) (string= (str-lit-value a) (str-lit-value b)))
+        ((and (byte-array-lit-p a) (byte-array-lit-p b))
+         (%octets-equal-p (byte-array-lit-value a) (byte-array-lit-value b)))
+        ((or (byte-array-lit-p a) (byte-array-lit-p b)) nil)
         ((nat-lit-p a) (%nat-lit-vs-p a b))
         ((nat-lit-p b) (%nat-lit-vs-p b a))
-        ((str-lit-p a) (let ((x (str-lit-expand a))) (and x (defeq-p x b))))
-        ((str-lit-p b) (let ((x (str-lit-expand b))) (and x (defeq-p a x))))
+        ((and (str-lit-p a) (not (str-v32-p *env*)))
+         (let ((x (str-lit-expand a))) (and x (defeq-p x b))))
+        ((and (str-lit-p b) (not (str-v32-p *env*)))
+         (let ((x (str-lit-expand b))) (and x (defeq-p a x))))
+        ((or (str-lit-p a) (str-lit-p b)) nil)
         (t (invariant "literal-defeq-p: no literal"))))
 
-(defun expr-literal-constants (e)
-  "The constants that the literals of E abbreviate (C-NATLIT, C-STRLIT).
-Axiom and extension tracking and the dependency check (V-4) use them as if
-they occurred in E, because the expansion contains them."
-  (destructuring-bind (consts nat str) (%constant-scan e)
+(defun expr-literal-constants-in (env e)
+  "The constants that the literals of E abbreviate in ENV (C-NATLIT, C-STRLIT,
+format 3.2.0 ByteArrayLit / StrLit)."
+  (destructuring-bind (consts nat str ba) (%constant-scan e)
     (declare (ignore consts))
-    (append (and (or nat str) (list +nat+ +nat-zero+ +nat-succ+))
-            (and str (list +char+ +char-of-nat+ +list-nil+ +list-cons+ +string-of-list+)))))
+    (let ((str32 (and str (str-v32-p env))))
+      (append (and (or nat str ba) (list +nat+ +nat-zero+ +nat-succ+))
+              (and (and str (not str32))
+                   (list +char+ +char-of-nat+ +list-nil+ +list-cons+ +string-of-list+))
+              (and (or ba str32)
+                   (list +list-nil+ +list-cons+ +array-mk+ +uint8+ +uint8-of-nat+
+                         +byte-array+ +byte-array-mk+))))))
+
+(defun expr-dependencies-in (env e)
+  "EXPR-CONSTANTS of E plus EXPR-LITERAL-CONSTANTS-IN ENV of E."
+  (let ((acc (expr-constants e)))
+    (dolist (c (expr-literal-constants-in env e) acc)
+      (pushnew c acc :test #'eq))))
+
+(defun expr-literal-constants (e)
+  "Conservative literal constants of E without an environment (for input
+dependency bookkeeping)."
+  (destructuring-bind (consts nat str ba) (%constant-scan e)
+    (declare (ignore consts))
+    (append (and (or nat str ba) (list +nat+ +nat-zero+ +nat-succ+))
+            (and str (list +char+ +char-of-nat+ +list-nil+ +list-cons+ +string-of-list+))
+            (and (or ba str)
+                 (list +list-nil+ +list-cons+ +array-mk+ +uint8+ +uint8-of-nat+
+                       +byte-array+ +byte-array-mk+)))))
 
 (defun expr-dependencies (e)
   "EXPR-CONSTANTS of E plus EXPR-LITERAL-CONSTANTS of E."
@@ -372,6 +524,47 @@ and results below 2^64 cost 1."
                     (:nat (mk-nat-lit r))
                     (:bool (mk-const (if r +bool-true+ +bool-false+) '()))))))))))))
 
+(defun %byte-array-op-apply (name head args)
+  "Format 3.2.0 accelerated ByteArray.size and ByteArray.getAsNat! on
+byte-array-lit arguments (Lean PR #16917)."
+  (when (null (const-levels head))
+    (cond
+      ((and (eq name +byte-array-size+) (= (length args) 1))
+       (let* ((info (env-lookup *env* +byte-array-size+))
+              (validated (and info (natop-validated-p info))))
+         (when (and info
+                    (or validated (eq *nat-extension* :assume))
+                    (%info-with-type +byte-array-size+ :definition
+                                     (%arrow (mk-const +byte-array+ '()) (%nat-type)))
+                    (byte-array-base-shape-p))
+           (let ((w (whnf (first args))))
+             (when (byte-array-lit-p w)
+               (with-rule (natop-reduce)
+                 (tick)
+                 (unless validated (record-extension "ext:ByteArray.size"))
+                 (mk-nat-lit (length (byte-array-lit-value w)))))))))
+      ((and (eq name +byte-array-get-as-nat+) (= (length args) 2))
+       (let* ((info (env-lookup *env* +byte-array-get-as-nat+))
+              (u8-info (env-lookup *env* +uint8-of-nat+))
+              (v-get (and info (natop-validated-p info)))
+              (v-u8 (and u8-info (natop-validated-p u8-info))))
+         (when (and info u8-info
+                    (or (and v-get v-u8) (eq *nat-extension* :assume))
+                    (%info-with-type +byte-array-get-as-nat+ :definition
+                                     (%arrow (mk-const +byte-array+ '())
+                                             (%arrow (%nat-type) (%nat-type))))
+                    (byte-array-shape-p))
+           (let ((w (whnf (first args))))
+             (when (byte-array-lit-p w)
+               (let ((idx (whnf-nat-value (second args))))
+                 (when idx
+                   (with-rule (natop-reduce)
+                     (tick)
+                     (unless v-get (record-extension "ext:ByteArray.getAsNat!"))
+                     (unless v-u8 (record-extension "ext:UInt8.ofNat"))
+                     (let ((bs (byte-array-lit-value w)))
+                       (mk-nat-lit (if (< idx (length bs)) (aref bs idx) 0))))))))))))))
+
 (defun nat-reduce (e)
   "E is in whnf-core.  Apply the succ folding of C-NATLIT or R-NATOP at the
 head.  Return the reduct, or NIL."
@@ -391,10 +584,11 @@ head.  Return the reduct, or NIL."
                        (mk-nat-lit (1+ n))))))))
             ((eq *nat-extension* :off) nil)
             (t (let ((op (find-natop name)))
-                 (when op
-                   (let ((args (get-app-args e)))
-                     (when (= (length args) 2)
-                       (%natop-apply op h args))))))))))))
+                 (if op
+                     (let ((args (get-app-args e)))
+                       (when (= (length args) 2)
+                         (%natop-apply op h args)))
+                     (%byte-array-op-apply name h (get-app-args e)))))))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Validation (NATOP-VALID)
@@ -838,6 +1032,75 @@ then the operation is not validated."
           (:shift-right (with-rule (natop-valid-shift-right)
                           (eqs (s-0) (s-1)))))))))
 
+(defun %ba-wrap (lst)
+  (mk-app (mk-const +byte-array-mk+ '())
+          (mk-app* (mk-const +array-mk+ (list (level-zero)))
+                   (mk-const +uint8+ '()) lst)))
+
+(defun %uint8-val-proj (u)
+  (mk-proj +fin+ 0 (mk-proj +bitvec+ 0 (mk-proj +uint8+ 0 u))))
+
+(defun %byte-array-op-validate (env info fuel)
+  "Validate ByteArray.size, ByteArray.getAsNat!, and UInt8.ofNat under
+*NAT-EXTENSION* = :OFF (format 3.2.0, Lean PR #16917)."
+  (let ((name (constant-name info)))
+    (when (and (eq (constant-kind info) :definition)
+               (member name (list +byte-array-size+ +byte-array-get-as-nat+ +uint8-of-nat+)
+                       :test #'eq))
+      (let ((ext (%make-extension env)))
+        (%env-add ext info)
+        (with-checking-context (ext '() :fuel fuel)
+          (let ((*nat-extension* :off))
+            (with-rule (natop-valid)
+              (let* ((u8 (mk-const +uint8+ '()))
+                     (lu8 (mk-app (mk-const +list+ (list (level-zero))) u8))
+                     (nil-u8 (mk-app (mk-const +list-nil+ (list (level-zero))) u8))
+                     (cons-u8 (mk-app (mk-const +list-cons+ (list (level-zero))) u8))
+                     (zero (mk-const +nat-zero+ '()))
+                     (succ (lambda (a) (mk-app (mk-const +nat-succ+ '()) a)))
+                     (f (mk-const name '())))
+                (cond
+                  ((eq name +byte-array-size+)
+                   (when (and (byte-array-base-shape-p)
+                              (%info-with-type name :definition
+                                               (%arrow (mk-const +byte-array+ '()) (%nat-type))))
+                     (let ((b (fresh-local (name-from-string "b") u8))
+                           (bs (fresh-local (name-from-string "bs") lu8)))
+                       (and (defeq-p (mk-app f (%ba-wrap nil-u8)) zero)
+                            (defeq-p (mk-app f (%ba-wrap (mk-app* cons-u8 b bs)))
+                                     (funcall succ (mk-app f (%ba-wrap bs))))
+                            t))))
+                  ((eq name +byte-array-get-as-nat+)
+                   (when (and (byte-array-base-shape-p)
+                              (%info-with-type name :definition
+                                               (%arrow (mk-const +byte-array+ '())
+                                                       (%arrow (%nat-type) (%nat-type))))
+                              (projectable-val ext +uint8+)
+                              (projectable-val ext +bitvec+)
+                              (projectable-val ext +fin+))
+                     (let ((b (fresh-local (name-from-string "b") u8))
+                           (bs (fresh-local (name-from-string "bs") lu8))
+                           (i (fresh-local (name-from-string "i") (%nat-type))))
+                       (and (defeq-p (mk-app* f (%ba-wrap nil-u8) i) zero)
+                            (defeq-p (mk-app* f (%ba-wrap (mk-app* cons-u8 b bs)) zero)
+                                     (%uint8-val-proj b))
+                            (defeq-p (mk-app* f (%ba-wrap (mk-app* cons-u8 b bs)) (funcall succ i))
+                                     (mk-app* f (%ba-wrap bs) i))
+                            t))))
+                  ((eq name +uint8-of-nat+)
+                   (let ((mod-info (env-lookup ext (name-from-string "Nat.mod"))))
+                     (when (and (nat-shape-p)
+                                (%info-with-type name :definition (%arrow (%nat-type) u8))
+                                mod-info (natop-validated-p mod-info)
+                                (projectable-val ext +uint8+)
+                                (projectable-val ext +bitvec+)
+                                (projectable-val ext +fin+))
+                       (let ((n (fresh-local (name-from-string "n") (%nat-type))))
+                         (and (defeq-p (%uint8-val-proj (mk-app f n))
+                                       (mk-app* (mk-const (name-from-string "Nat.mod") '())
+                                                n (mk-nat-lit 256)))
+                              t))))))))))))))
+
 (defun natop-validate (env info &key (fuel +default-fuel+))
   "NATOP-VALID.  INFO is the checked CONSTANT-INFO of a new definition (not
 yet in ENV).  Return T when INFO is one of the validatable operations and its
@@ -846,25 +1109,27 @@ uses a new checking context: a new conversion cache, and *NAT-EXTENSION* is
 :OFF, so no acceleration (validated or assumed) takes part.  A NIL result
 leaves the definition accepted, only not validated."
   (let ((op (find-natop (constant-name info))))
-    (when (and op (natop-validation op) (eq (constant-kind info) :definition))
-      (let ((ext (%make-extension env)))
-        (%env-add ext info)
-        (with-checking-context (ext '() :fuel fuel)
-          (let ((*nat-extension* :off))
-            (with-rule (natop-valid)
-              (when (and (nat-shape-p)
-                         (%info-with-type (natop-name op) :definition (%natop-type op))
-                         (or (eq (natop-result op) :nat) (bool-shape-p))
-                         (or (not (eq (natop-validation op) :sub))
-                             (%info-with-type +nat-pred+ :definition (%arrow (%nat-type) (%nat-type)))))
-                (let ((x (fresh-local (name-from-string "x") (%nat-type)))
-                      (y (fresh-local (name-from-string "y") (%nat-type))))
-                  (multiple-value-bind (equations needs) (natop-equations op x y)
-                    (and (every (lambda (n)
-                                  (let ((i (env-lookup ext n)))
-                                    (and i (natop-validated-p i))))
-                                needs)
-                         ;; NIL: a term could not be built (NATOP-TERM).
-                         equations
-                         (every (lambda (eqn) (defeq-p (first eqn) (second eqn))) equations)
-                         t)))))))))))
+    (if (not op)
+        (%byte-array-op-validate env info fuel)
+        (when (and (natop-validation op) (eq (constant-kind info) :definition))
+          (let ((ext (%make-extension env)))
+            (%env-add ext info)
+            (with-checking-context (ext '() :fuel fuel)
+              (let ((*nat-extension* :off))
+                (with-rule (natop-valid)
+                  (when (and (nat-shape-p)
+                             (%info-with-type (natop-name op) :definition (%natop-type op))
+                             (or (eq (natop-result op) :nat) (bool-shape-p))
+                             (or (not (eq (natop-validation op) :sub))
+                                 (%info-with-type +nat-pred+ :definition (%arrow (%nat-type) (%nat-type)))))
+                    (let ((x (fresh-local (name-from-string "x") (%nat-type)))
+                          (y (fresh-local (name-from-string "y") (%nat-type))))
+                      (multiple-value-bind (equations needs) (natop-equations op x y)
+                        (and (every (lambda (n)
+                                      (let ((i (env-lookup ext n)))
+                                        (and i (natop-validated-p i))))
+                                    needs)
+                             ;; NIL: a term could not be built (NATOP-TERM).
+                             equations
+                             (every (lambda (eqn) (defeq-p (first eqn) (second eqn))) equations)
+                             t))))))))))))

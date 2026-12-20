@@ -88,15 +88,16 @@ Thus every `v` returned by `rd-json n v` satisfies **RD-13** and has pairwise di
 - If `lines = (Nil)`, `read-export` (`export.kc:54-57`) aborts `(Malformed)` with line 1 (`rd-bad 1`).
 - Otherwise `read-header` (`export.kc:66-68`) runs `rd-header (rd-json 1 first)`:
   - **RD-1:** `rd-header` (`export.kc:163-179`) checks that line 1 is `(JObj (Cons (JField "meta" meta) (Nil)))` (an object with the single key `"meta"`), else `rd-bad 1`. It then extracts `version = (rd-member (rd-member meta "format") "version")`. Because every object has distinct keys (RD-13), `rd-member` returns the unique value of the key if present on an object, else `(JNull)`. `rd-header` requires `version = (JStr cs)`, else `rd-bad 1`.
-  - **RD-2:** `rd-split-dot cs` (`export.kc:219-227`) returns, by induction on `cs`, `(Some (MkPair a rest))` iff `cs = a ++ "." ++ rest` with `46 ('.') ∉ a`, else `(None)`. Hence `rd-version-ok? cs` (`export.kc:199-211`) returns `(True)` iff `cs = a ++ "." ++ b ++ "." ++ c` with `a, b, c` non-empty ASCII digit strings (`digits?`, Lemma 2.2; note `46 ∉ [48, 57]` so `c` contains no `'.'`), `val(a) = 3`, and `val(b) ≥ 1`. If `(False)`, `rd-header` aborts `(Unsupported)`. No other field of `meta` is inspected.
+  - **RD-2:** `rd-split-dot cs` returns, by induction on `cs`, `(Some (MkPair a rest))` iff `cs = a ++ "." ++ rest` with `46 ('.') ∉ a`, else `(None)`. Hence `rd-parse-version cs` returns `(Some (Fmt31))` iff `cs = a ++ "." ++ b ++ "." ++ c` with `a, b, c` non-empty ASCII digit strings (`digits?`, Lemma 2.2), `val(a) = 3`, and `val(b) = 1`; `(Some (Fmt32))` when `val(a) = 3` and `val(b) = 2`; and `(None)` otherwise (causing `rd-header` to abort `(Unsupported)`). No other field of `meta` is inspected.
 
 ### 4.3 Reader state invariant and index tables (RD-8, RD-9, RD-10, M-1)
-Define the state invariant **ST-OK(`st`)** for `st = (RdState ns ls es items)`:
-1. `ns`, `ls`, `es` satisfy `AVL` (ENC-5, `O-ENV-1`), with keys of the form `(rd-key i) = (Num (Anon) i)` for natural numbers `i ≥ 0` (every such key is in **D** of `O-ENV-1`).
-2. Every value in `ns` is a `Name` satisfying ENC-1; every value in `ls` is a `Level`; every value in `es` is an `Expr`.
-3. `items` is the list of `InputItem`s of the declaration records seen so far, in *reverse* file order.
+Define the state invariant **ST-OK(`st`)** for `st = (RdState fmt ns ls es items)`:
+1. `fmt` is `(Fmt31)` or `(Fmt32)`.
+2. `ns`, `ls`, `es` satisfy `AVL` (ENC-5, `O-ENV-1`), with keys of the form `(rd-key i) = (Num (Anon) i)` for natural numbers `i ≥ 0` (every such key is in **D** of `O-ENV-1`).
+3. Every value in `ns` is a `Name` satisfying ENC-1; every value in `ls` is a `Level`; every value in `es` is an `Expr`.
+4. `items` is the list of `InputItem`s of the declaration records seen so far, in *reverse* file order.
 
-- **Initial state (`read-header`, `export.kc:68`):** `ns = (tree-insert (Leaf) (rd-key 0) (Anon))`, `ls = (tree-insert (Leaf) (rd-key 0) (Zero))`, `es = (Leaf)`, `items = (Nil)`. By `O-ENV-1` Theorem 2.4, **ST-OK** holds, with predefined name index `0 ↦ (Anon)` and level index `0 ↦ (Zero)` (**RD-9**).
+- **Initial state (`read-header`):** `fmt = rd-header (rd-json 1 first)`, `ns = (tree-insert (Leaf) (rd-key 0) (Anon))`, `ls = (tree-insert (Leaf) (rd-key 0) (Zero))`, `es = (Leaf)`, `items = (Nil)`. By `O-ENV-1` Theorem 2.4, **ST-OK** holds, with predefined name index `0 ↦ (Anon)` and level index `0 ↦ (Zero)` (**RD-9**).
 - **`rd-index n v` (`export.kc:400-403`):** returns `i ≥ 0` iff `v = (JInt i)` with `i ≥ 0`, else `rd-bad n` (**RD-8**).
 - **`rd-define n t index x` (`export.kc:411-415`):** validates `i = (rd-index n index)` (RD-8) and looks up `(rd-key i)` in `t` (`O-ENV-1` Theorem 2.5). If `(Some _)`, aborts `(Malformed)` (rejecting duplicate definitions, including index 0 in `ns` and `ls`, **RD-9**). If `(None)`, returns `(tree-insert t (rd-key i) x)`, which preserves `AVL` and extends the map by `i ↦ x` (`O-ENV-1` Theorem 2.4).
 - **`rd-ref n t v` (`export.kc:423-427`):** validates `i = (rd-index n v)` (RD-8) and looks up `(rd-key i)` in `t` (`O-ENV-1` Theorem 2.5). Returns `x` iff `i ↦ x` is already in `t`, else `rd-bad n` (**RD-10**). Because `rd-name-record`, `rd-level-record`, and `rd-expr-record` evaluate the payload against the *pre-insert* state `st` before calling `rd-define`, a reference can only resolve to an index defined on an *earlier* line (RD-10), never the current line.

@@ -33,7 +33,8 @@
 
 (data Json (JNull) (JTrue) (JFalse) (JInt n) (JStr codepoints) (JArr items) (JObj fields) (JBad))
 (data JsonField (JField key value))
-(data ReadState (RdState names levels exprs items))
+(data FormatVersion (Fmt31) (Fmt32))
+(data ReadState (RdState fmt names levels exprs items))
 (data ReadResult (Items items))
 (data InputItem (Check name names decl) (Pending names unsafe))
 
@@ -59,13 +60,13 @@
 ;; CONTRACT  read-header
 ;;   pre:  v the Json value of line 1
 ;;   post: on return: line 1 satisfies RD-1 and RD-2, and the result is the
-;;         initial state: name index 0 is (Anon), level index 0 is (Zero),
-;;         no expression and no item (RD-9)
+;;         initial state: fmt is (Fmt31) or (Fmt32), name index 0 is (Anon),
+;;         level index 0 is (Zero), no expression and no item (RD-9)
 ;;   rule: RD-1, RD-2, RD-9
 ;;   uses: rd-header, rd-json, tree-insert, rd-key
 (define (read-header v)
-  (let ok (rd-header (rd-json 1 v))
-    (RdState (tree-insert (Leaf) (rd-key 0) (Anon)) (tree-insert (Leaf) (rd-key 0) (Zero)) (Leaf) (Nil))))
+  (let fmt (rd-header (rd-json 1 v))
+    (RdState fmt (tree-insert (Leaf) (rd-key 0) (Anon)) (tree-insert (Leaf) (rd-key 0) (Zero)) (Leaf) (Nil))))
 
 ;; CONTRACT  read-lines
 ;;   pre:  lines a list of Json values; n ≥ 2 the number of the first line;
@@ -87,7 +88,7 @@
 ;;   rule: SPEC §8.5 (file order)
 ;;   uses: reverse
 (define (read-items st)
-  (match st ((RdState ns ls es items) (Items (reverse items)))))
+  (match st ((RdState fmt ns ls es items) (Items (reverse items)))))
 
 ;; CONTRACT  rd-bad
 ;;   pre:  n a line number; msg a string
@@ -156,10 +157,11 @@
 ;;   pre:  v a Json value whose objects have distinct keys
 ;;   post: on return: v is an object with the single key "meta", and
 ;;         meta.format.version is a string "M.m.p" of ASCII digits with
-;;         M = 3 and m ≥ 1; abort (Malformed) if v is not such an object
-;;         or has no version string, abort (Unsupported) for another version
+;;         M = 3 and m ∈ {1, 2}, returning (Fmt31) or (Fmt32); abort
+;;         (Malformed) if v is not such an object or has no version string,
+;;         abort (Unsupported) for another version
 ;;   rule: RD-1, RD-2
-;;   uses: append, rd-bad, rd-member, rd-version-ok?
+;;   uses: append, rd-bad, rd-member, rd-parse-version
 (define (rd-header v)
   (let version (match v
                  ((JObj fields)
@@ -173,9 +175,11 @@
                     (_ (rd-bad 1 "the first line must be a {\"meta\": ...} header"))))
                  (_ (rd-bad 1 "the first line must be a {\"meta\": ...} header")))
     (match version
-      ((JStr cs) (if (rd-version-ok? cs)
-                     (True)
-                     (abort (Unsupported) (append "export format version " (append cs " is not supported (need 3.x with x >= 1)")))))
+      ((JStr cs) (match (rd-parse-version cs)
+                   ((Some fmt) fmt)
+                   ((None) (abort (Unsupported)
+                                  (append "export format version "
+                                          (append cs " is not supported (need 3.1.x or 3.2.x)"))))))
       (_ (rd-bad 1 "the header has no format.version string")))))
 
 ;; CONTRACT  rd-member
@@ -189,26 +193,41 @@
     ((JObj fields) (match (rd-field fields key) ((Some x) x) ((None) (JNull))))
     (_ (JNull))))
 
-;; CONTRACT  rd-version-ok?
+;; CONTRACT  rd-parse-version
 ;;   pre:  cs a string
-;;   post: (True) iff cs = a "." b "." c, where a and b have no ".", a, b
-;;         and c are non-empty strings of ASCII digits, a denotes 3 and b
-;;         denotes a number ≥ 1
+;;   post: (Some (Fmt31)) if cs = a "." b "." c of ASCII digits with a = 3,
+;;         b = 1; (Some (Fmt32)) if a = 3, b = 2; else (None)
 ;;   rule: RD-2
-;;   uses: rd-split-dot, digits?, digits-value, length
-(define (rd-version-ok? cs)
+;;   uses: digits-value, digits?, length, rd-split-dot
+(define (rd-parse-version cs)
   (match (rd-split-dot cs)
-    ((None) (False))
+    ((None) (None))
     ((Some p1)
      (match p1
        ((MkPair a rest1)
         (match (rd-split-dot rest1)
-          ((None) (False))
+          ((None) (None))
           ((Some p2)
            (match p2
              ((MkPair b c)
-              (and (and (digits? a) (and (digits? b) (digits? c)))
-                   (and (= (digits-value a (length a)) 3) (< 0 (digits-value b (length b))))))))))))))
+              (if (and (and (digits? a) (and (digits? b) (digits? c)))
+                       (= (digits-value a (length a)) 3))
+                  (let minor (digits-value b (length b))
+                    (cond ((= minor 1) (Some (Fmt31)))
+                          ((= minor 2) (Some (Fmt32)))
+                          (else (None))))
+                  (None)))))))))))
+
+;; CONTRACT  rd-version-ok?
+;;   pre:  cs a string
+;;   post: (True) iff cs = a "." b "." c of ASCII digits with a = 3 and
+;;         b ∈ {1, 2}
+;;   rule: RD-2
+;;   uses: rd-parse-version
+(define (rd-version-ok? cs)
+  (match (rd-parse-version cs)
+    ((Some fmt) (True))
+    ((None) (False))))
 
 ;; CONTRACT  rd-split-dot
 ;;   pre:  cs a string
@@ -302,7 +321,15 @@
 ;;   rule: none (file order, SPEC §8.5)
 ;;   uses: none
 (define (rd-add-item st item)
-  (match st ((RdState ns ls es items) (RdState ns ls es (Cons item items)))))
+  (match st ((RdState fmt ns ls es items) (RdState fmt ns ls es (Cons item items)))))
+
+;; CONTRACT  rd-fmt32?
+;;   pre:  st a state
+;;   post: (True) iff the format of st is (Fmt32)
+;;   rule: RD-2, RD-5
+;;   uses: none
+(define (rd-fmt32? st)
+  (match st ((RdState fmt ns ls es items) (match fmt ((Fmt32) (True)) (_ (False))))))
 
 ;; CONTRACT  rd-has?
 ;;   pre:  key a string; fields a list of JField
@@ -433,21 +460,21 @@
 ;;   post: on return: the name that v refers to (RD-10)
 ;;   rule: RD-7, RD-10
 ;;   uses: rd-ref
-(define (rd-name-ref n st v) (match st ((RdState ns ls es items) (rd-ref n ns v))))
+(define (rd-name-ref n st v) (match st ((RdState fmt ns ls es items) (rd-ref n ns v))))
 
 ;; CONTRACT  rd-level-ref
 ;;   pre:  st a state; v a Json value
 ;;   post: on return: the level that v refers to (RD-10)
 ;;   rule: RD-7, RD-10
 ;;   uses: rd-ref
-(define (rd-level-ref n st v) (match st ((RdState ns ls es items) (rd-ref n ls v))))
+(define (rd-level-ref n st v) (match st ((RdState fmt ns ls es items) (rd-ref n ls v))))
 
 ;; CONTRACT  rd-expr-ref
 ;;   pre:  st a state; v a Json value
 ;;   post: on return: the expression that v refers to (RD-10)
 ;;   rule: RD-7, RD-10
 ;;   uses: rd-ref
-(define (rd-expr-ref n st v) (match st ((RdState ns ls es items) (rd-ref n es v))))
+(define (rd-expr-ref n st v) (match st ((RdState fmt ns ls es items) (rd-ref n es v))))
 
 ; ------------------------------------------------------------------
 ; Field types (RD-7, RD-11, RD-12)
@@ -568,7 +595,7 @@
                 (let f (rd-object n payload (list "pre" "i"))
                   (Num (rd-name-ref n st (rd-get f "pre")) (rd-nat n (rd-get f "i")))))
                (else (rd-bad n "unknown name record kind")))
-    (match st ((RdState ns ls es items) (RdState (rd-define n ns index x) ls es items)))))
+    (match st ((RdState fmt ns ls es items) (RdState fmt (rd-define n ns index x) ls es items)))))
 
 ;; CONTRACT  rd-level-record
 ;;   pre:  as rd-name-record
@@ -582,7 +609,7 @@
                ((equal kind "imax") (match (rd-level-pair n st payload) ((MkPair a b) (IMax a b))))
                ((equal kind "param") (Param (rd-name-ref n st payload)))
                (else (rd-bad n "unknown level record kind")))
-    (match st ((RdState ns ls es items) (RdState ns (rd-define n ls index x) es items)))))
+    (match st ((RdState fmt ns ls es items) (RdState fmt ns (rd-define n ls index x) es items)))))
 
 ;; CONTRACT  rd-level-pair
 ;;   pre:  st a state; v a Json value
@@ -611,16 +638,45 @@
 ;;   uses: rd-expr, rd-define
 (define (rd-expr-record n st index kind payload)
   (let x (rd-expr n st kind payload)
-    (match st ((RdState ns ls es items) (RdState ns ls (rd-define n es index x) items)))))
+    (match st ((RdState fmt ns ls es items) (RdState fmt ns ls (rd-define n es index x) items)))))
+
+;; CONTRACT  rd-hex-digit
+;;   pre:  n a line number; c an integer code point
+;;   post: on return: 0 … 15 if c is a lowercase ASCII hex digit ('0'…'9'
+;;         or 'a'…'f'), else abort (Malformed)
+;;   rule: RD-12 (byteArrayVal lowercase hexadecimal)
+;;   uses: rd-bad
+(define (rd-hex-digit n c)
+  (cond
+    ((and (< 47 c) (< c 58)) (- c 48))
+    ((and (< 96 c) (< c 103)) (- c 87))
+    (else (rd-bad n "byteArrayVal must contain only lowercase hexadecimal digits"))))
+
+;; CONTRACT  rd-hex-bytes
+;;   pre:  n a line number; cs a list of code points
+;;   post: on return: the list of byte values (0 … 255) decoded from pairs
+;;         of lowercase hexadecimal digits in cs; abort (Malformed) if cs
+;;         has odd length or any non-lowercase-hex character
+;;   rule: RD-12 (byteArrayVal lowercase hexadecimal)
+;;   uses: rd-bad, rd-hex-digit
+(define (rd-hex-bytes n cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons hi rest)
+     (match rest
+       ((Nil) (rd-bad n "byteArrayVal hexadecimal string must have even length"))
+       ((Cons lo more)
+        (Cons (+ (* 16 (rd-hex-digit n hi)) (rd-hex-digit n lo))
+              (rd-hex-bytes n more)))))))
 
 ;; CONTRACT  rd-expr
 ;;   pre:  st a state; kind a string; v a Json value
 ;;   post: on return: the expression of the record kind with payload v
 ;;         (kernel/encoding.md §3, §9)
 ;;   rule: RD-5, RD-6, RD-7, RD-11, RD-12
-;;   uses: rd-object, rd-get, rd-nat, rd-level-ref, rd-name-ref, rd-expr-ref,
-;;         rd-array, rd-level-refs, rd-binder, rd-bool, rd-nat-string,
-;;         rd-string, rd-bad
+;;   uses: rd-array, rd-bad, rd-binder, rd-bool, rd-expr-ref, rd-fmt32?,
+;;         rd-get, rd-hex-bytes, rd-level-ref, rd-level-refs, rd-name-ref,
+;;         rd-nat, rd-nat-string, rd-object, rd-string
 (define (rd-expr n st kind v)
   (cond
     ((equal kind "const")
@@ -645,6 +701,8 @@
              (rd-expr-ref n st (rd-get f "struct")))))
     ((equal kind "natVal") (NatLit (rd-nat-string n v)))
     ((equal kind "strVal") (StrLit (rd-string n v)))
+    ((and (equal kind "byteArrayVal") (rd-fmt32? st))
+     (ByteArrayLit (rd-hex-bytes n (rd-string n v))))
     ((equal kind "mdata")
      (let f (rd-object n v (list "expr" "data"))
        (match (rd-get f "data")
@@ -790,22 +848,41 @@
 ;; CONTRACT  rd-type-records
 ;;   pre:  st a state; vs a list of Json values
 ;;   post: on return: one (MkPair (TypeClaim …) unsafe) per element, an
-;;         object with exactly the fields of an inductive type record
+;;         object with exactly the fields of an inductive type record (11
+;;         fields with isReflexive in format 3.1.0; 15 fields with IndFlags
+;;         in format 3.2.0)
 ;;   rule: RD-5, RD-6, RD-7
-;;   uses: rd-object, rd-get, rd-name-ref, rd-names, rd-expr-ref, rd-nat, rd-bool
+;;   uses: rd-bool, rd-expr-ref, rd-fmt32?, rd-get, rd-name-ref, rd-names,
+;;         rd-nat, rd-object
 (define (rd-type-records n st vs)
   (match vs
     ((Nil) (Nil))
     ((Cons v rest)
-     (let f (rd-object n v (list "name" "levelParams" "type" "numParams" "numIndices" "all" "ctors"
-                                 "numNested" "isRec" "isReflexive" "isUnsafe"))
-       (Cons (MkPair (TypeClaim (rd-name-ref n st (rd-get f "name")) (rd-names n st (rd-get f "levelParams"))
-                                (rd-expr-ref n st (rd-get f "type")) (rd-nat n (rd-get f "numParams"))
-                                (rd-nat n (rd-get f "numIndices")) (rd-names n st (rd-get f "all"))
-                                (rd-names n st (rd-get f "ctors")) (rd-nat n (rd-get f "numNested"))
-                                (rd-bool n (rd-get f "isRec")) (rd-bool n (rd-get f "isReflexive")))
-                     (rd-bool n (rd-get f "isUnsafe")))
-             (rd-type-records n st rest))))))
+     (if (rd-fmt32? st)
+         (let f (rd-object n v (list "name" "levelParams" "type" "numParams" "numIndices" "all" "ctors"
+                                     "numNested" "isRec" "isImpredicative" "isK" "hasProjections"
+                                     "hasEta" "hasLargeElim" "isUnsafe"))
+           (Cons (MkPair (TypeClaim (rd-name-ref n st (rd-get f "name")) (rd-names n st (rd-get f "levelParams"))
+                                    (rd-expr-ref n st (rd-get f "type")) (rd-nat n (rd-get f "numParams"))
+                                    (rd-nat n (rd-get f "numIndices")) (rd-names n st (rd-get f "all"))
+                                    (rd-names n st (rd-get f "ctors")) (rd-nat n (rd-get f "numNested"))
+                                    (rd-bool n (rd-get f "isRec"))
+                                    (IndFlags (rd-bool n (rd-get f "isImpredicative"))
+                                              (rd-bool n (rd-get f "isK"))
+                                              (rd-bool n (rd-get f "hasProjections"))
+                                              (rd-bool n (rd-get f "hasEta"))
+                                              (rd-bool n (rd-get f "hasLargeElim"))))
+                         (rd-bool n (rd-get f "isUnsafe")))
+                 (rd-type-records n st rest)))
+         (let f (rd-object n v (list "name" "levelParams" "type" "numParams" "numIndices" "all" "ctors"
+                                     "numNested" "isRec" "isReflexive" "isUnsafe"))
+           (Cons (MkPair (TypeClaim (rd-name-ref n st (rd-get f "name")) (rd-names n st (rd-get f "levelParams"))
+                                    (rd-expr-ref n st (rd-get f "type")) (rd-nat n (rd-get f "numParams"))
+                                    (rd-nat n (rd-get f "numIndices")) (rd-names n st (rd-get f "all"))
+                                    (rd-names n st (rd-get f "ctors")) (rd-nat n (rd-get f "numNested"))
+                                    (rd-bool n (rd-get f "isRec")) (rd-bool n (rd-get f "isReflexive")))
+                         (rd-bool n (rd-get f "isUnsafe")))
+                 (rd-type-records n st rest)))))))
 
 ;; CONTRACT  rd-ctor-records
 ;;   pre:  st a state; vs a list of Json values

@@ -279,22 +279,22 @@ The checker does not check that the result Π is well formed. It follows from th
 
 The value v is visible to conversion inside b (R-ZETA-FVAR). Test: `typing-let`.
 
-### §4.8 Literals — T-NATLIT, T-STRLIT
+### §4.8 Literals — T-NATLIT, T-STRLIT, T-BYTEARRAYLIT
 
-[MATH] **A literal is an abbreviation.** `natLit n` abbreviates the unary numeral `Nat.succ (… (Nat.succ Nat.zero))` (n times). `strLit s` abbreviates
+[MATH] **A literal is an abbreviation.** `natLit n` abbreviates the unary numeral `Nat.succ (… (Nat.succ Nat.zero))` (n times). In format `3.1.p`, `strLit s` abbreviates
 
 ```
 String.ofList (List.cons.{0} Char (Char.ofNat (natLit c₁)) (… (List.cons.{0} Char (Char.ofNat (natLit cₖ)) (List.nil.{0} Char))))
 ```
 
-where c₁ … cₖ are the Unicode code points (scalar values) of s, not its UTF-8 bytes. This is the expansion of the Lean v4.36.0 kernel (evidence: doc/research/literals-v4.36.md; arena `bugs/str-lit-utf8`, `bugs/str-lit-utf8-bad`). In v4.36.0 `String` is a structure with the one constructor `String.ofByteArray (b : ByteArray) (h : b.IsValidUTF8)`, and `String.ofList : List Char → String` is a definition; there is no `String.mk`.
+where c₁ … cₖ are the Unicode code points (scalar values) of s, not its UTF-8 bytes. This is the expansion of the Lean v4.36.0 kernel (evidence: doc/research/literals-v4.36.md; arena `bugs/str-lit-utf8`, `bugs/str-lit-utf8-bad`). In format `3.2.p` (Lean v4.38.0-rc1, PR #16917), `byteArrayLit bs` abbreviates `ByteArray.mk (Array.mk.{0} UInt8 [UInt8.ofNat (natLit b₁), …])` (with `ByteArray.0 (byteArrayLit bs) ⇝ Array.mk.{0} UInt8 […]`), and `strLit s` projects field 0 (`String.0 (strLit s) ⇝ byteArrayLit (utf8 s)`) while comparing against `String.ofByteArray` via structure eta.
 
-The typing rules give a literal the type of its expansion. The shape checks below make sure that the expansion has that type. Then each derivation that uses literals becomes a derivation without literals when each literal is replaced by its expansion (C-NATLIT, C-STRLIT, §6.1). So T-NATLIT, T-STRLIT, C-NATLIT and C-STRLIT add no assumption, and the bodies of `String.ofList` and `Char.ofNat` need no validation. The constants of the expansion count as constants of the declaration for axiom and extension tracking (§9.5) and for dependencies (V-4) (`expr-dependencies`, `literal.lisp`).
+The typing rules give a literal the type of its expansion. The shape checks below make sure that the expansion has that type. Then each derivation that uses literals becomes a derivation without literals when each literal is replaced by its expansion (C-NATLIT, C-STRLIT, §6.1). So T-NATLIT, T-STRLIT, T-BYTEARRAYLIT, C-NATLIT and C-STRLIT add no assumption, and the bodies of `String.ofList` and `Char.ofNat` need no validation. The constants of the expansion count as constants of the declaration for axiom and extension tracking (§9.5) and for dependencies (V-4) (`expr-dependencies-in`, `literal.lisp`).
 
 ```
-NAT-SHAPE(E)                         STR-SHAPE(E)
-──────────────────── T-NATLIT        ────────────────────── T-STRLIT
-Γ ⊢ natLit n : Nat                   Γ ⊢ strLit s : String
+NAT-SHAPE(E)                    STR-SHAPE(E) ∨ STR-SHAPE-32(E)     BYTEARRAY-SHAPE(E)
+──────────────────── T-NATLIT   ────────────────────────────── T-STRLIT  ─────────────────────────────── T-BYTEARRAYLIT
+Γ ⊢ natLit n : Nat              Γ ⊢ strLit s : String                    Γ ⊢ byteArrayLit bs : ByteArray
 ```
 
 **NAT-SHAPE.** `Nat` is a checked inductive type, alone in its block, with no universe parameters, type `Sort 1`, zero parameters and zero indices, and exactly the constructors `Nat.zero : Nat` and `Nat.succ : Nat → Nat`, in this order. The types are compared syntactically (`expr-equal`).
@@ -302,6 +302,10 @@ NAT-SHAPE(E)                         STR-SHAPE(E)
 **BOOL-SHAPE.** The same for `Bool` with the constructors `Bool.false : Bool` and `Bool.true : Bool`, in this order. R-NATOP needs it for `Nat.beq` and `Nat.ble`.
 
 **STR-SHAPE.** NAT-SHAPE, and syntactically: `Char : Sort 1`; `Char.ofNat : Nat → Char`; `String.ofList : List.{0} Char → String`; `List.nil.{u} : Π (α : Sort (u+1)), List.{u} α`; `List.cons.{u} : Π (α : Sort (u+1)), α → List.{u} α → List.{u} α` (u is the constant's own parameter). By T-CONST and T-APP the expansion then has type `String`.
+
+**BYTEARRAY-SHAPE.** NAT-SHAPE, `UInt8 : Sort 1`, `UInt8.ofNat : Nat → UInt8`, `List.nil` and `List.cons` as in STR-SHAPE, `Array.mk.{u} : Π (α : Sort (u+1)), List.{u} α → Array.{u} α` (a constructor), and `ByteArray : Sort 1` a structure-like inductive alone in its block with constructor `ByteArray.mk : Array.{0} UInt8 → ByteArray`.
+
+**STR-SHAPE-32.** BYTEARRAY-SHAPE, and `String : Sort 1` a format `3.2.p` structure-like inductive alone in its block with constructor `String.ofByteArray : Π (b : ByteArray) (_ : p), String`. Used in format `3.2.p` when `String` carries `IndFlags`.
 
 [MATH] Why the shape checks are necessary: without NAT-SHAPE, a user `inductive Nat : Type` with no constructors would get the inhabitant `natLit 0`, and then `False`. The same holds for String.
 
@@ -566,6 +570,8 @@ The definition adds the equation `c.{us} ≡ v` (R-DELTA).
 - In mode `off` the kernel does not validate.
 - The soundness argument is in §5.3.
 
+**BYTEARRAYOP-VALID** (`byte-array-op-valid?` in `kernel/literal.kc`; `%byte-array-op-validate` in `literal.lisp`, format `3.2.p` / Lean PR #16917). Under the same `NatOff` validation discipline as NATOP-VALID, the kernel validates `ByteArray.size` (`size ⟨⟨[]⟩⟩ ≡ 0`, `size ⟨⟨b :: bs⟩⟩ ≡ succ (size ⟨⟨bs⟩⟩)`), `ByteArray.getAsNat!` (`getAsNat! ⟨⟨[]⟩⟩ i ≡ 0`, `getAsNat! ⟨⟨b :: bs⟩⟩ 0 ≡ b.0.0.0`, `getAsNat! ⟨⟨b :: bs⟩⟩ (succ i) ≡ getAsNat! ⟨⟨bs⟩⟩ i`), and `UInt8.ofNat` (`(UInt8.ofNat n).0.0.0 ≡ Nat.mod n 256` with `Nat.mod` validated). `ByteArray.size` accelerates only when validated; `ByteArray.getAsNat!` accelerates only when both `ByteArray.getAsNat!` and `UInt8.ofNat` are validated.
+
 Tests: `literal-natop-validated-acceleration`, `r-lit-1-fake-nat-add-is-not-trusted`.
 
 **NATOP-DIV, NATOP-MOD, NATOP-SHR** [MATH; ARCHITECTURE.md ADR-025] (`natop-fuel-equations`, `fuel-equation-holds?` and the builder `t-*` in `kernel/literal.kc`; `natop-fuel-equations` and `%t-*` in `literal.lisp`). The equations of the operations that recurse on a fuel. Notation:
@@ -655,7 +661,8 @@ The kernel does not trust a quotient declaration from the input [EXT]. Implement
 Fixed types (binder names and binder info have no meaning):
 
 ```
-Quot.{u}        : {α : Sort u} → (r : α → α → Prop) → Sort u
+Quot.{u}        : {α : Sort u} → (r : α → α → Prop) → Sort u            (format 3.1.p)
+                | {α : Sort u} → (r : α → α → Prop) → Sort (max 1 u)    (format 3.2.p, Lean PR #15370)
 Quot.mk.{u}     : {α : Sort u} → (r : α → α → Prop) → α → Quot r
 Quot.lift.{u,v} : {α : Sort u} → {r : α → α → Prop} → {β : Sort v} → (f : α → β)
                   → (∀ a b, r a b → Eq (f a) (f b)) → Quot r → β
@@ -779,7 +786,7 @@ Each rule has fixtures in `test/data/export/`; each fixture has a sidecar `NAME.
 - Key comparison is case-sensitive. A number with a fraction or an exponent is malformed, because the format has only integers. Digits are ASCII only.
 - An empty line, or a line that is not a JSON object, is malformed.
 - The header must be an object with the single key `meta`, and `meta.format.version` must be a string. The reader does not examine the other header fields, because they have no logical meaning.
-- The version must be `3.x.y` with x ≥ 1. Any other version gives UNKNOWN [unsupported] for the whole file and the reader checks nothing. Version 3.0.0 used other key names; see the research notes.
+- The version must be `3.1.y` (major 3, minor 1). Any other version (including `3.0.x` and `3.2.x`) gives UNKNOWN [unsupported] for the whole file and the reader checks nothing. Version 3.0.0 used other key names and version 3.2.0 (`Lean v4.38.0-rc1`) introduces per-inductive feature flags and `byteArrayVal`; see the research notes.
 - Key order inside objects is not significant.
 
 ### §8.2 Index tables
@@ -871,10 +878,10 @@ These rules are the complete list of what a reader checks (RD) and builds (M). B
 | Rule | Check |
 |---|---|
 | RD-1 | Line 1 is a JSON object with the single key `meta`, and `meta.format.version` is a string. |
-| RD-2 | The version is `M.m.p`: three non-empty strings of ASCII digits (the third part is the text after the second dot), with M = 3 and m ≥ 1. Otherwise UNSUPPORTED. The other header fields are not examined. |
+| RD-2 | The version is `M.m.p`: three non-empty strings of ASCII digits (the third part is the text after the second dot), with M = 3 and m ∈ {1, 2}. Otherwise UNSUPPORTED. The other header fields are not examined. |
 | RD-3 | Every later line is one JSON value (§8.1), and that value is an object. An empty line is malformed. |
 | RD-4 | A record with key `in`, `il` or `ie` has exactly one other key, its kind. Any other record has exactly one key, its kind. |
-| RD-5 | The kind is one of: names `str {pre, str}`, `num {pre, i}`; levels `succ` (a level), `max` and `imax` (an array of two levels), `param` (a name); expressions `bvar` (a natural number), `sort` (a level), `const {name, us}`, `app {fn, arg}`, `lam` and `forallE {name, type, body, binderInfo}`, `letE {name, type, value, body, nondep}`, `proj {typeName, idx, struct}`, `natVal`, `strVal`, `mdata {expr, data}`; declarations `axiom`, `def`, `thm`, `opaque`, `quot`, `inductive` with the fields of `doc/research/export-and-arena.md`. Any other kind (including `fvar`, `mvar` and the 3.0.0 keys) is malformed. |
+| RD-5 | The kind is one of: names `str {pre, str}`, `num {pre, i}`; levels `succ` (a level), `max` and `imax` (an array of two levels), `param` (a name); expressions `bvar` (a natural number), `sort` (a level), `const {name, us}`, `app {fn, arg}`, `lam` and `forallE {name, type, body, binderInfo}`, `letE {name, type, value, body, nondep}`, `proj {typeName, idx, struct}`, `natVal`, `strVal`, `byteArrayVal` (format `3.2.p` only, even-length lowercase hex string), `mdata {expr, data}`; declarations `axiom`, `def`, `thm`, `opaque`, `quot`, `inductive` (with 11-field `isReflexive` type records in `3.1.p` and 15-field feature-flag type records `isImpredicative`, `isK`, `hasProjections`, `hasEta`, `hasLargeElim` in `3.2.p`) with the fields of `doc/research/export-and-arena.md`. Any other kind (including `fvar`, `mvar` and the 3.0.0 keys) is malformed. |
 | RD-6 | A payload object has exactly the fields of its kind: no missing field and no extra field. |
 | RD-7 | Field types: a natural number is a JSON integer ≥ 0; a boolean is `true` or `false`; a string; an object; a name, level or expression is an index that is defined; an array of these. |
 | RD-8 | An index (the value of `in`, `il`, `ie`, or a reference) is a natural number. |
@@ -997,6 +1004,6 @@ Tests: `decl-axiom-tracking`, `decl-axiom-policy`, `literal-natop-assume-reports
 
 **Q-11. Literal without Nat.** RESOLVED 2026-12-01: REJECTED by T-NATLIT or T-STRLIT, with the shape checks of §4.8.
 
-**Q-12. Export format minor versions.** The reader accepts every version 3.x with x ≥ 1. A later minor version can add a record kind or a field. The reader then gives REJECTED [malformed], which is a false REJECT, not a soundness defect. Strict 3.1.0 would give UNKNOWN instead. Decide when a 3.2 exporter exists.
+**Q-12. Export format minor versions.** RESOLVED 2026-12-20: Lean v4.38.0-rc1 introduced export format 3.2.0 (Kernel Renovation) with per-inductive feature flags (`isImpredicative`, `isK`, `hasProjections`, `hasEta`, `hasLargeElim`), `Quot` in `Sort (max 1 u)`, extended `eta` / `unit-like` rules, and `byteArrayVal` + `ByteArray` / `String` literal reductions. RD-2 accepts both `3.1.p` (`M = 3, m = 1`) and `3.2.p` (`M = 3, m = 2`), while `3.3.p` and later minor versions yield UNKNOWN [unsupported] (exit code 2) rather than a false REJECTED [malformed].
 
 **Q-13. Validation of fields that have no logical meaning.** The kernel ignores binder info, `nondep`, `hints` and the `mdata` content, but the reader validates their shape (§8.3). An exporter that emits a new binder info value gives REJECTED [malformed]. This is the fail-closed choice.

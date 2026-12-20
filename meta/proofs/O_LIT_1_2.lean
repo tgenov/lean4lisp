@@ -3357,7 +3357,7 @@ private theorem eval_natop_of_some_inv {p : Prog} (hp : LitProg p) {c vop : Val}
     7. `natop-equations-hold? s op name` returns `(True)` in `s = push-locals (Scope env0 [] empty-context) [Nat, Nat]`. -/
 theorem O_LIT_2_natop_valid_sound {p : Prog} (hp : LitProg p) (env c : Val)
     (h : Eval p [("env", env), ("c", c)] fn_natop_valid_p.body (Result.val (Val.con "True" []))) :
-    ∃ (op : MNatOp) (name envOff env0 s needs : Val),
+    (∃ (op : MNatOp) (name envOff env0 s needs : Val),
       Eval p [("c", c)] fn_constant_name.body (Result.val name) ∧
       Eval p [("c", name)] fn_natop_of.body (Result.val (Val.con "Some" [encodeNatOp op])) ∧
       Eval p [("env", env), ("mode", Val.con "NatOff" [])] fn_env_with_mode.body (Result.val envOff) ∧
@@ -3368,7 +3368,10 @@ theorem O_LIT_2_natop_valid_sound {p : Prog} (hp : LitProg p) (env c : Val)
       Eval p [("op", encodeNatOp op)] fn_natop_needs.body (Result.val needs) ∧
       Eval p [("env", env0), ("names", needs)] fn_validated_ops_p.body (Result.val (Val.con "True" [])) ∧
       Eval p [("s", s), ("op", encodeNatOp op), ("name", name)]
-        fn_natop_equations_hold_p.body (Result.val (Val.con "True" [])) := by
+        fn_natop_equations_hold_p.body (Result.val (Val.con "True" []))) ∨
+    Eval p [("env", env), ("c", c)]
+      (Expr.global "byte-array-op-valid?" [Expr.var "env", Expr.var "c"])
+      (Result.val (Val.con "True" [])) := by
   unfold fn_natop_valid_p at h; dsimp only at h
   rcases eval_matchE_inv h with ⟨vopt, hvopt, hmopt⟩
   rcases eval_global_inv hvopt with ⟨ovs, od, hovs, holook, _, hobody⟩
@@ -3379,7 +3382,7 @@ theorem O_LIT_2_natop_valid_sound {p : Prog} (hp : LitProg p) (env c : Val)
   rcases evalList_1_inv hcnvs with ⟨vc1, rfl, hvc1⟩; cases eval_var_eq hvc1 rfl
   cases hmopt with
   | conHit _ _ _ _ _ _ _ _ _ _ hb =>
-    rcases eval_con_inv hb with ⟨vs, hvs, hr⟩; rw [evalList_nil_inv hvs] at hr; simp at hr
+    exact Or.inr hb
   | conMiss _ _ _ _ _ _ _ _ hm2 =>
     cases hm2 with
     | conHit _ _ _ _ _ _ vargs _ heq hlen hb =>
@@ -3454,7 +3457,7 @@ theorem O_LIT_2_natop_valid_sound {p : Prog} (hp : LitProg p) (env c : Val)
       rw [hp.l_natop_eqs_hold] at helook; injection helook with hed; subst hed
       rcases evalList_3_inv hevs with ⟨vs1, vop4, vn4, rfl, hvs1, hvop4, hvn4⟩
       cases eval_var_eq hvs1 rfl; cases eval_var_eq hvop4 rfl; cases eval_var_eq hvn4 rfl
-      exact ⟨op, name, envOff, env0, s, needs,
+      exact Or.inl ⟨op, name, envOff, env0, s, needs,
         hcnbody, hobody, hmbody, hibody, hNatOk, hTypedOk, hBoolOk, hndbody, hvbody, hebody⟩
     | conMiss _ _ _ _ _ _ _ _ hm3 => exact absurd hm3 matchClause_nil_false
 

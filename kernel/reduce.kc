@@ -112,28 +112,59 @@
 ;; CONTRACT  proj-step
 ;;   pre:  (Proj sn i x) satisfies ENC-2 and ENC-3 in s
 ;;   post: (Some b_i) if whnf x = c ps b_0 … b_{n-1}, c a constructor of
-;;         the type sn with n fields, fully applied, and i < n; then
-;;         proj sn i x ~> b_i.  Else (None).  A string literal major
-;;         premise is first replaced by the whnf of its expansion (C-STRLIT).
-;;   rule: R-PROJ, C-STRLIT (O-RED-1)
-;;   uses: whnf-expanded, scope-env, app-head, app-args, lookup-kind, nth,
-;;         length
+;;         the type sn with n fields, fully applied, and i < n; or in format
+;;         3.2.0: String.0 on StrLit cs ~> ByteArrayLit (utf8 cs),
+;;         ByteArray.0 on ByteArrayLit bs ~> Array.mk UInt8 [UInt8.ofNat …].
+;;         Else (None).  In format 3.1.0 a string literal major premise is
+;;         first replaced by the whnf of its expansion (C-STRLIT).
+;;   rule: R-PROJ, C-STRLIT (O-RED-1, Lean PR #16917)
+;;   uses: app-args, app-head, byte-array-data-expand, byte-array-shape?,
+;;         length, lookup-kind, nth, scope-env, str-lit-expand,
+;;         str-shape-32?, str-v32?, utf8-encode, whnf
 (define (proj-step s sn i x)
-  (let w (whnf-expanded s x)
-        (match (app-head w)
-          ((Const c ls)
-           (match (lookup-kind (scope-env s) c)
-             ((Some k)
-              (match k
-                ((CtorK induct cidx np nf)
-                 (let args (app-args w)
-                   (if (and (equal induct sn)
-                            (and (= (length args) (+ np nf)) (< i nf)))
-                       (Some (nth args (+ np i)))
-                       (None))))
-                (_ (None))))
-             ((None) (None))))
-          (_ (None)))))
+  (let* ((env (scope-env s))
+         (w0 (whnf s x)))
+    (match w0
+      ((ByteArrayLit bs)
+       (if (and (equal sn (Str (Anon) "ByteArray"))
+                (and (= i 0) (byte-array-shape? env)))
+           (Some (byte-array-data-expand bs))
+           (None)))
+      ((StrLit cs)
+       (if (str-v32? env)
+           (if (and (equal sn (Str (Anon) "String"))
+                    (and (= i 0) (str-shape-32? env)))
+               (Some (ByteArrayLit (utf8-encode cs)))
+               (None))
+           (let w (match (str-lit-expand env cs) ((Some ex) (whnf s ex)) ((None) w0))
+             (match (app-head w)
+               ((Const c ls)
+                (match (lookup-kind env c)
+                  ((Some k)
+                   (match k
+                     ((CtorK induct cidx np nf)
+                      (let args (app-args w)
+                        (if (and (equal induct sn)
+                                 (and (= (length args) (+ np nf)) (< i nf)))
+                            (Some (nth args (+ np i)))
+                            (None))))
+                     (_ (None))))
+                  ((None) (None))))
+               (_ (None))))))
+      (_ (match (app-head w0)
+           ((Const c ls)
+            (match (lookup-kind env c)
+              ((Some k)
+               (match k
+                 ((CtorK induct cidx np nf)
+                  (let args (app-args w0)
+                    (if (and (equal induct sn)
+                             (and (= (length args) (+ np nf)) (< i nf)))
+                        (Some (nth args (+ np i)))
+                        (None))))
+                 (_ (None))))
+              ((None) (None))))
+           (_ (None)))))))
 
 ; ------------------------------------------------------------------
 ; R-IOTA, R-IOTA-K, R-IOTA-ETA, R-QUOT
@@ -179,20 +210,23 @@
 ;;         if no rule applies.
 ;;   rule: R-IOTA, R-IOTA-K, R-IOTA-ETA, C-NATLIT, C-STRLIT (O-RED-1)
 ;;   uses: app-args, app-head, apply-args, ctor-num-params, drop,
-;;         eta-major, find-rule, instantiate-levels, k-major, length,
-;;         nat-lit-expand, nth, rec-level-subst, scope-env, take,
-;;         whnf-expanded
+;;         eta-major, eta-prop-major, find-rule, instantiate-levels,
+;;         k-major, length, nat-lit-expand, nth, rec-level-subst,
+;;         scope-env, take, whnf-expanded
 (define (iota-step s c ls args induct np mi pre rules kflag)
   (if (< mi (length args))
       (let* ((m (nth args mi))
              (mk (if kflag (k-major s induct np m) m))
-             (w (whnf-expanded s mk))
-             (m0 (match w
-                   ((NatLit n) (match (nat-lit-expand (scope-env s) n)
-                                 ((Some e) e)
-                                 ((None) w)))
-                   (_ w)))
-             (major (eta-major s induct m0)))
+             (major (match (if kflag (None) (eta-prop-major s induct mk))
+                      ((Some em) em)
+                      ((None)
+                       (let* ((w (whnf-expanded s mk))
+                              (m0 (match w
+                                    ((NatLit n) (match (nat-lit-expand (scope-env s) n)
+                                                  ((Some e) e)
+                                                  ((None) w)))
+                                    (_ w))))
+                         (eta-major s induct m0))))))
         (match (app-head major)
           ((Const cn cls)
            (match (find-rule cn rules)
@@ -288,16 +322,51 @@
            major))
       (_ major))))
 
+;; CONTRACT  eta-prop-major
+;;   pre:  major is well typed in s (not necessarily in whnf)
+;;   post: (Some e') with e' the structure eta expansion of major when
+;;         induct is a format 3.2.0 hasEta structure, major is not a
+;;         constructor application, and whnf(infer major) = induct.{ls} ps
+;;         is a proposition; else (None).  Expanding before whnf avoids
+;;         diverging on non-normalizing proofs (Lean PR #15371, Coquand's
+;;         paradox).
+;;   rule: R-IOTA-ETA [MATH; R-META] (Lean PR #15371)
+;;   uses: app-args, app-head, constructor-app?, eta-expand,
+;;         inductive-v32?, infer, length, scope-env, struct-prop?,
+;;         structure-like?, whnf
+(define (eta-prop-major s induct major)
+  (if (constructor-app? s major)
+      (None)
+      (match (structure-like? (scope-env s) induct)
+        ((Some pair)
+         (match pair
+           ((MkPair ind cinfo)
+            (if (inductive-v32? ind)
+                (match ind
+                  ((InductiveK p nidx all ctors is-rec is-refl lvl)
+                   (let mtype (whnf s (infer s major))
+                     (match (app-head mtype)
+                       ((Const n ls)
+                        (if (and (equal n induct)
+                                 (and (= (length (app-args mtype)) p)
+                                      (struct-prop? s mtype)))
+                            (Some (eta-expand mtype cinfo induct major))
+                            (None)))
+                       (_ (None))))))
+                (None)))))
+        ((None) (None)))))
+
 ;; CONTRACT  eta-major
 ;;   pre:  major is well typed in s and in whnf
 ;;   post: major if it is a constructor application, or if induct is not
 ;;         structure-like, or if whnf(infer major) is not induct.{ls} ps
-;;         with exactly the parameters, or if that type is a proposition;
-;;         else its structure eta expansion c.{ls} ps (proj induct 0 major)
-;;         … (proj induct (n-1) major)
-;;   rule: R-IOTA-ETA [MATH; R-META] (not for propositions: R-PROP-1)
-;;   uses: app-args, app-head, constructor-app?, eta-expand, infer, length,
-;;         not, scope-env, struct-prop?, structure-like?, whnf
+;;         with exactly the parameters, or (in format 3.1.0) if that type
+;;         is a proposition; else its structure eta expansion c.{ls} ps
+;;         (proj induct 0 major) … (proj induct (n-1) major)
+;;   rule: R-IOTA-ETA [MATH; R-META] (not for propositions in 3.1.0: R-PROP-1)
+;;   uses: app-args, app-head, constructor-app?, eta-expand,
+;;         inductive-v32?, infer, length, not, scope-env, struct-prop?,
+;;         structure-like?, whnf
 (define (eta-major s induct major)
   (if (constructor-app? s major)
       major
@@ -312,7 +381,7 @@
                    ((Const n ls)
                     (if (and (equal n induct)
                              (and (= (length (app-args mtype)) p)
-                                  (not (struct-prop? s mtype))))
+                                  (or (inductive-v32? ind) (not (struct-prop? s mtype)))))
                         (eta-expand mtype cinfo induct major)
                         major))
                    (_ major))))))))
@@ -447,14 +516,17 @@
 
 ;; CONTRACT  whnf-expanded
 ;;   pre:  as head-step
-;;   post: whnf e; if that is a string literal and STR-SHAPE holds, the
-;;         whnf of its expansion instead (C-STRLIT)
-;;   rule: C-STRLIT (a string literal major premise is its expansion)
-;;   uses: whnf, str-lit-expand, scope-env
+;;   post: whnf e; if that is a format 3.1.0 string literal and STR-SHAPE
+;;         holds, the whnf of its expansion instead (C-STRLIT)
+;;   rule: C-STRLIT (a string literal major premise is its expansion in 3.1.0)
+;;   uses: not, scope-env, str-lit-expand, str-v32?, whnf
 (define (whnf-expanded s e)
-  (let w (whnf s e)
+  (let* ((env (scope-env s))
+         (w (whnf s e)))
     (match w
-      ((StrLit cs) (match (str-lit-expand (scope-env s) cs)
-                     ((Some x) (whnf s x))
-                     ((None) w)))
+      ((StrLit cs) (if (not (str-v32? env))
+                       (match (str-lit-expand env cs)
+                         ((Some x) (whnf s x))
+                         ((None) w))
+                       w))
       (_ w))))

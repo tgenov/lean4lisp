@@ -66,13 +66,14 @@ inductive NonNegIntList : Val → Prop where
 
 /-- `ENC-1` literal well-formedness on `Val`:
     every `NatLit` holds a natural number `Val.int ↑n` (`n : Nat`), and
-    every `StrLit` holds a `Cons`/`Nil` list of non-negative codepoints. -/
+    every `StrLit` / `ByteArrayLit` holds a `Cons`/`Nil` list of non-negative integers. -/
 inductive NonNegVal : Val → Prop where
   | int (n : Int) : NonNegVal (Val.int n)
   | natLit (n : Nat) : NonNegVal (Val.con "NatLit" [Val.int ↑n])
   | strLit (cs : Val) : NonNegIntList cs → NonNegVal (Val.con "StrLit" [cs])
+  | byteArrayLit (bs : Val) : NonNegIntList bs → NonNegVal (Val.con "ByteArrayLit" [bs])
   | con (tag : String) (args : List Val) :
-      tag ≠ "NatLit" → tag ≠ "StrLit" →
+      tag ≠ "NatLit" → tag ≠ "StrLit" → tag ≠ "ByteArrayLit" →
       (∀ v ∈ args, NonNegVal v) →
       NonNegVal (Val.con tag args)
 
@@ -82,9 +83,9 @@ def NonNegCtx (Γ : CtxData) : Prop :=
 
 theorem nonNegIntList_nonNegVal {cs : Val} (h : NonNegIntList cs) : NonNegVal cs := by
   induction h with
-  | nil => exact NonNegVal.con "Nil" [] (by decide) (by decide) (fun _ hm => by cases hm)
+  | nil => exact NonNegVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ hm => by cases hm)
   | cons c rest _ ih =>
-    refine NonNegVal.con "Cons" [Val.int ↑c, rest] (by decide) (by decide) ?_
+    refine NonNegVal.con "Cons" [Val.int ↑c, rest] (by decide) (by decide) (by decide) ?_
     intro v hv
     cases hv with
     | head => exact NonNegVal.int _
@@ -101,7 +102,11 @@ theorem nonNegVal_con_mem {tag : String} {args : List Val}
     cases hv with
     | head => exact nonNegIntList_nonNegVal hcs
     | tail _ h0 => cases h0
-  | con _ _ _ _ hall => exact hall v hv
+  | byteArrayLit bs hbs =>
+    cases hv with
+    | head => exact nonNegIntList_nonNegVal hbs
+    | tail _ h0 => cases h0
+  | con _ _ _ _ _ hall => exact hall v hv
 
 theorem nonNegVal_natLit_inv {n : Val} (h : NonNegVal (Val.con "NatLit" [n])) :
     ∃ k : Nat, n = Val.int ↑k := by
@@ -110,6 +115,7 @@ theorem nonNegVal_natLit_inv {n : Val} (h : NonNegVal (Val.con "NatLit" [n])) :
   | int => simp at heq
   | natLit k => injection heq with _ hargs; injection hargs with hn _; exact ⟨k, hn⟩
   | strLit => simp at heq
+  | byteArrayLit => simp at heq
   | con tag _ hne => injection heq with ht _; exact absurd ht.symm hne
 
 theorem nonNegVal_strLit_inv {cs : Val} (h : NonNegVal (Val.con "StrLit" [cs])) :
@@ -119,7 +125,18 @@ theorem nonNegVal_strLit_inv {cs : Val} (h : NonNegVal (Val.con "StrLit" [cs])) 
   | int => simp at heq
   | natLit => simp at heq
   | strLit cs' hcs => injection heq with _ hargs; injection hargs with hcs' _; exact hcs' ▸ hcs
+  | byteArrayLit => simp at heq
   | con tag _ _ hne => injection heq with ht _; exact absurd ht.symm hne
+
+theorem nonNegVal_byteArrayLit_inv {bs : Val} (h : NonNegVal (Val.con "ByteArrayLit" [bs])) :
+    NonNegIntList bs := by
+  generalize heq : Val.con "ByteArrayLit" [bs] = v at h
+  cases h with
+  | int => simp at heq
+  | natLit => simp at heq
+  | strLit => simp at heq
+  | byteArrayLit bs' hbs => injection heq with _ hargs; injection hargs with hbs' _; exact hbs' ▸ hbs
+  | con tag _ _ _ hne => injection heq with ht _; exact absurd ht.symm hne
 
 theorem nonNegIntList_to_list {cs : Val} (h : NonNegIntList cs) :
     ∃ ks : List Nat, cs = encodeValList (ks.map (fun k : Nat => Val.int ↑k)) := by
@@ -132,9 +149,9 @@ theorem nonNegIntList_to_list {cs : Val} (h : NonNegIntList cs) :
 theorem nonNegVal_encodeValList_of_all {xs : List Val} (h : ∀ v ∈ xs, NonNegVal v) :
     NonNegVal (encodeValList xs) := by
   induction xs with
-  | nil => exact NonNegVal.con "Nil" [] (by decide) (by decide) (fun _ hm => by cases hm)
+  | nil => exact NonNegVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ hm => by cases hm)
   | cons x rest ih =>
-    refine NonNegVal.con "Cons" [x, encodeValList rest] (by decide) (by decide) ?_
+    refine NonNegVal.con "Cons" [x, encodeValList rest] (by decide) (by decide) (by decide) ?_
     intro v hv
     cases hv with
     | head => exact h x (List.Mem.head _)
@@ -150,7 +167,7 @@ theorem nonNegVal_applyArgs {f : Val} {args : List Val}
   | nil => exact hf
   | cons a rest ih =>
     apply ih
-    · refine NonNegVal.con "App" [f, a] (by decide) (by decide) ?_
+    · refine NonNegVal.con "App" [f, a] (by decide) (by decide) (by decide) ?_
       intro v hv
       cases hv with
       | head => exact hf
@@ -177,7 +194,7 @@ theorem nonNegVal_applyArgs_inv {f : Val} {args : List Val}
 theorem nonNegVal_mkScope {E Δ : Val} {Γ : CtxData}
     (hE : NonNegVal E) (hΔ : NonNegVal Δ) (hΓ : NonNegCtx Γ) :
     NonNegVal (Val.con "Scope" [E, Δ, Val.con "Ctx" [Val.int Γ.depth, encodeValList Γ.entries]]) := by
-  refine NonNegVal.con "Scope" _ (by decide) (by decide) ?_
+  refine NonNegVal.con "Scope" _ (by decide) (by decide) (by decide) ?_
   intro v hv
   cases hv with
   | head => exact hE
@@ -187,7 +204,7 @@ theorem nonNegVal_mkScope {E Δ : Val} {Γ : CtxData}
     | tail _ hv2 =>
       cases hv2 with
       | head =>
-        refine NonNegVal.con "Ctx" _ (by decide) (by decide) ?_
+        refine NonNegVal.con "Ctx" _ (by decide) (by decide) (by decide) ?_
         intro u hu
         cases hu with
         | head => exact NonNegVal.int _
@@ -726,11 +743,24 @@ def declNameStringOfList : Val := declMkNm2 [83, 116, 114, 105, 110, 103] [111, 
 def declNameList         : Val := declMkStrName [76, 105, 115, 116]
 def declNameListNil      : Val := declMkNm2 [76, 105, 115, 116] [110, 105, 108]
 def declNameListCons     : Val := declMkNm2 [76, 105, 115, 116] [99, 111, 110, 115]
+def declNameArray        : Val := declMkStrName [65, 114, 114, 97, 121]
+def declNameArrayMk      : Val := declMkNm2 [65, 114, 114, 97, 121] [109, 107]
+def declNameUInt8        : Val := declMkStrName [85, 73, 110, 116, 56]
+def declNameUInt8OfNat   : Val := declMkNm2 [85, 73, 110, 116, 56] [111, 102, 78, 97, 116]
+def declNameByteArray    : Val := declMkStrName [66, 121, 116, 101, 65, 114, 114, 97, 121]
+def declNameByteArrayMk  : Val := declMkNm2 [66, 121, 116, 101, 65, 114, 114, 97, 121] [109, 107]
+def declNameByteArraySize : Val := declMkNm2 [66, 121, 116, 101, 65, 114, 114, 97, 121] [115, 105, 122, 101]
+def declNameByteArrayGetAsNat : Val :=
+  declMkNm2 [66, 121, 116, 101, 65, 114, 114, 97, 121] [103, 101, 116, 65, 115, 78, 97, 116, 33]
+def declNameStringOfByteArray : Val :=
+  declMkNm2 [83, 116, 114, 105, 110, 103] [111, 102, 66, 121, 116, 101, 65, 114, 114, 97, 121]
 
-def declNatTypeVal   : Val := Val.con "Const" [declNameNat, Val.con "Nil" []]
-def declBoolTypeVal  : Val := Val.con "Const" [declNameBool, Val.con "Nil" []]
-def declCharTypeVal  : Val := Val.con "Const" [declNameChar, Val.con "Nil" []]
-def declStrTypeVal   : Val := Val.con "Const" [declNameString, Val.con "Nil" []]
+def declNatTypeVal       : Val := Val.con "Const" [declNameNat, Val.con "Nil" []]
+def declBoolTypeVal      : Val := Val.con "Const" [declNameBool, Val.con "Nil" []]
+def declCharTypeVal      : Val := Val.con "Const" [declNameChar, Val.con "Nil" []]
+def declStrTypeVal       : Val := Val.con "Const" [declNameString, Val.con "Nil" []]
+def declUInt8TypeVal     : Val := Val.con "Const" [declNameUInt8, Val.con "Nil" []]
+def declByteArrayTypeVal : Val := Val.con "Const" [declNameByteArray, Val.con "Nil" []]
 def declType1Val     : Val := Val.con "Sort" [Val.con "Succ" [Val.con "Zero" []]]
 def declNatZeroVal   : Val := Val.con "Const" [declNameNatZero, Val.con "Nil" []]
 def declNatSuccVal (e : Val) : Val :=
@@ -740,6 +770,9 @@ def declBoolFalseVal : Val := Val.con "Const" [declNameBoolFalse, Val.con "Nil" 
 
 def declListOfVal (u a : Val) : Val :=
   Val.con "App" [Val.con "Const" [declNameList, Val.con "Cons" [u, Val.con "Nil" []]], a]
+
+def declArrayOfVal (u a : Val) : Val :=
+  Val.con "App" [Val.con "Const" [declNameArray, Val.con "Cons" [u, Val.con "Nil" []]], a]
 
 def declCharListVal : List Val → Val
   | [] =>
@@ -756,6 +789,42 @@ def declCharListVal : List Val → Val
 
 def declStrExpandVal (cs : List Val) : Val :=
   Val.con "App" [Val.con "Const" [declNameStringOfList, Val.con "Nil" []], declCharListVal cs]
+
+def declUInt8ListVal : List Val → Val
+  | [] =>
+      Val.con "App" [Val.con "Const" [declNameListNil, Val.con "Cons" [Val.con "Zero" [], Val.con "Nil" []]],
+        declUInt8TypeVal]
+  | b :: rest =>
+      Val.con "App" [
+        Val.con "App" [
+          Val.con "App" [
+            Val.con "Const" [declNameListCons, Val.con "Cons" [Val.con "Zero" [], Val.con "Nil" []]],
+            declUInt8TypeVal],
+          Val.con "App" [Val.con "Const" [declNameUInt8OfNat, Val.con "Nil" []], Val.con "NatLit" [b]]],
+        declUInt8ListVal rest]
+
+def declByteArrayDataExpandVal (bs : List Val) : Val :=
+  Val.con "App" [
+    Val.con "App" [Val.con "Const" [declNameArrayMk, Val.con "Cons" [Val.con "Zero" [], Val.con "Nil" []]],
+      declUInt8TypeVal],
+    declUInt8ListVal bs]
+
+/-- UTF-8 encoding of a single Unicode code point, prepended to `tail` (format 3.2.0). -/
+def declUtf8EncodeCp (c : Int) (tail : List Int) : List Int :=
+  if c < 128 then
+    c :: tail
+  else if c < 2048 then
+    (192 + Int.ediv c 64) :: (128 + Int.emod c 64) :: tail
+  else if c < 65536 then
+    (224 + Int.ediv c 4096) :: (128 + Int.emod (Int.ediv c 64) 64) :: (128 + Int.emod c 64) :: tail
+  else
+    (240 + Int.ediv c 262144) :: (128 + Int.emod (Int.ediv c 4096) 64) ::
+      (128 + Int.emod (Int.ediv c 64) 64) :: (128 + Int.emod c 64) :: tail
+
+/-- UTF-8 encoding of a list of Unicode code points (format 3.2.0). -/
+def declUtf8Encode : List Int → List Int
+  | []        => []
+  | c :: rest => declUtf8EncodeCp c (declUtf8Encode rest)
 
 /-- Declarative typed-constant check (SPEC §4.8, §5.3). -/
 def DeclTypedConstIn (E name ty : Val) (defOnly : Bool) : Prop :=
@@ -811,6 +880,55 @@ def DeclStrShapeOk (E : Val) : Prop :=
         Val.con "Pi" [Val.con "BVar" [Val.int 0],
           Val.con "Pi" [declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 1]),
                         declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 2])]]]))
+
+/-- Declarative `BYTEARRAY-SHAPE` predicate (format 3.2.0, Lean PR #16917). -/
+def DeclByteArrayShapeOk (E : Val) : Prop :=
+  DeclNatShapeOk E ∧
+  DeclTypedConstIn E declNameUInt8 declType1Val false ∧
+  DeclTypedConstIn E declNameUInt8OfNat (Val.con "Pi" [declNatTypeVal, declUInt8TypeVal]) false ∧
+  (∃ cNil u, DeclEnvLookup E declNameListNil (some cNil) ∧
+    DeclConstUParams cNil (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+    DeclConstType cNil
+      (Val.con "Pi" [Val.con "Sort" [Val.con "Succ" [Val.con "Param" [u]]],
+                     declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 0])])) ∧
+  (∃ cCons u, DeclEnvLookup E declNameListCons (some cCons) ∧
+    DeclConstUParams cCons (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+    DeclConstType cCons
+      (Val.con "Pi" [Val.con "Sort" [Val.con "Succ" [Val.con "Param" [u]]],
+        Val.con "Pi" [Val.con "BVar" [Val.int 0],
+          Val.con "Pi" [declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 1]),
+                        declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 2])]]])) ∧
+  (∃ cArrMk u i ci np nf, DeclEnvLookup E declNameArrayMk (some cArrMk) ∧
+    DeclConstKind cArrMk (Val.con "CtorK" [i, ci, np, nf]) ∧
+    DeclConstUParams cArrMk (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+    DeclConstType cArrMk
+      (Val.con "Pi" [Val.con "Sort" [Val.con "Succ" [Val.con "Param" [u]]],
+        Val.con "Pi" [declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 0]),
+                      declArrayOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 1])]])) ∧
+  (∃ cInd isRec flags lvl cMk i0 ci0 np0 nf0 k cinfo,
+    DeclEnvLookup E declNameByteArray (some cInd) ∧
+    DeclConstKind cInd (Val.con "InductiveK" [Val.int 0, Val.int 0,
+      encodeValList [declNameByteArray], encodeValList [declNameByteArrayMk], isRec, flags, lvl]) ∧
+    DeclTypedConstIn E declNameByteArray declType1Val false ∧
+    DeclEnvLookup E declNameByteArrayMk (some cMk) ∧
+    DeclConstKind cMk (Val.con "CtorK" [i0, ci0, np0, nf0]) ∧
+    DeclTypedConstIn E declNameByteArrayMk
+      (Val.con "Pi" [declArrayOfVal (Val.con "Zero" []) declUInt8TypeVal, declByteArrayTypeVal]) false ∧
+    DeclStructureLike E declNameByteArray k cinfo)
+
+/-- Declarative `STR-SHAPE-32` predicate (format 3.2.0, Lean PR #16917). -/
+def DeclStrShape32Ok (E : Val) : Prop :=
+  DeclByteArrayShapeOk E ∧
+  DeclTypedConstIn E declNameString declType1Val false ∧
+  (∃ isRec flags lvl cinfo ci ccidx cnp d2,
+    DeclStructureLike E declNameString
+      (Val.con "InductiveK" [Val.int 0, Val.int 0,
+        encodeValList [declNameString], encodeValList [declNameStringOfByteArray], isRec, flags, lvl])
+      cinfo ∧
+    DeclConstUParams cinfo (Val.con "Nil" []) ∧
+    DeclConstKind cinfo (Val.con "CtorK" [ci, ccidx, cnp, Val.int 2]) ∧
+    DeclConstType cinfo
+      (Val.con "Pi" [declByteArrayTypeVal, Val.con "Pi" [d2, declStrTypeVal]]))
 
 /-- The 14 accelerated `Nat` operations of Lean 4 (`SPECIFICATION.md §5.3`). -/
 inductive DeclNatOp where
@@ -908,6 +1026,99 @@ mutual
         DeclLevelEquiv u (Val.con "Zero" []) →
         DeclProjFieldsRel E Δ Γ sn x true j i r d
 
+  /-- Declarative iterated Π-eta spine relation (format 3.2.0, Lean PR #15374):
+      peels matching Π-binders from `rty` and `oty`, applying `f` and `g` to fresh
+      `FVar`s until they become definitionally equal. -/
+  inductive DeclPiEtaRel : Val → Val → CtxData → Val → Val → Val → Val → Prop where
+    | base {E Δ : Val} {Γ : CtxData} {rty oty f g : Val} :
+        DeclDefEq E Δ Γ f g →
+        DeclPiEtaRel E Δ Γ rty oty f g
+    | step {E Δ : Val} {Γ : CtxData} {rty oty f g df bf dg bg obf obg : Val} :
+        DeclDefEq E Δ Γ rty (Val.con "Pi" [df, bf]) →
+        DeclDefEq E Δ Γ oty (Val.con "Pi" [dg, bg]) →
+        DeclDefEq E Δ Γ df dg →
+        DeclOpenBody bf Γ.depth obf →
+        DeclOpenBody bg Γ.depth obg →
+        DeclPiEtaRel E Δ (Γ.push (Val.con "LocalDecl" [df])) obf obg
+          (Val.con "App" [f, Val.con "FVar" [Val.int Γ.depth]])
+          (Val.con "App" [g, Val.con "FVar" [Val.int Γ.depth]]) →
+        DeclPiEtaRel E Δ Γ rty oty f g
+
+  /-- Declarative partial structure-constructor eta relation (format 3.2.0, Lean PR #15373):
+      peels Π-binders of a partially applied constructor `c.{ls} targs` until fully applied
+      (`targs.length = np + nf`), then equates each projection of `x` with the corresponding
+      field argument. -/
+  inductive DeclEtaStructPartialRel : Val → Val → Val → Val → Val → Int → Int →
+      CtxData → Val → Val → List Val → Prop where
+    | zero {E Δ sname c ls : Val} {np nf : Int} {Γ : CtxData} {ty x : Val} {targs : List Val} :
+        (targs.length : Int) = np + nf →
+        (∀ (j : Nat) (b : Val), (dropList np targs)[j]? = some b →
+          DeclDefEq E Δ Γ (Val.con "Proj" [sname, Val.int (j : Int), x]) b) →
+        DeclEtaStructPartialRel E Δ sname c ls np nf Γ ty x targs
+    | step {E Δ sname c ls : Val} {np nf : Int} {Γ : CtxData} {ty d b ob x : Val} {targs : List Val} :
+        (targs.length : Int) < np + nf →
+        DeclDefEq E Δ Γ ty (Val.con "Pi" [d, b]) →
+        DeclOpenBody b Γ.depth ob →
+        DeclEtaStructPartialRel E Δ sname c ls np nf (Γ.push (Val.con "LocalDecl" [d])) ob
+          (Val.con "App" [x, Val.con "FVar" [Val.int Γ.depth]])
+          (targs ++ [Val.con "FVar" [Val.int Γ.depth]]) →
+        DeclEtaStructPartialRel E Δ sname c ls np nf Γ ty x targs
+
+  /-- Declarative generalized unit-like type predicate (format 3.2.0, Lean PR #15372/#16896):
+      Π into a unit-like type, a 0-field structure-like type, or a structure-like type whose
+      fields are all propositions or unit-like types. -/
+  inductive DeclUnitLikeTypeRel : Val → Val → CtxData → Val → Prop where
+    | pi {E Δ : Val} {Γ : CtxData} {ty d b ob : Val} :
+        DeclDefEq E Δ Γ ty (Val.con "Pi" [d, b]) →
+        DeclOpenBody b Γ.depth ob →
+        DeclUnitLikeTypeRel E Δ (Γ.push (Val.con "LocalDecl" [d])) ob →
+        DeclUnitLikeTypeRel E Δ Γ ty
+    | structZero {E Δ : Val} {Γ : CtxData} {ty w n ls ind cinfo : Val} {targs : List Val} :
+        DeclDefEq E Δ Γ ty w →
+        w = applyArgs (Val.con "Const" [n, ls]) targs →
+        DeclStructureLike E n ind cinfo →
+        DeclCtorNumFields cinfo 0 →
+        DeclUnitLikeTypeRel E Δ Γ ty
+    | structFields {E Δ : Val} {Γ : CtxData} {ty w n ls cinfo cus ctype subst ctyInst r0 : Val}
+        {p0 nf : Int} {nidx all ctors isRec flags lvl : Val} {args lsL cusL : List Val} :
+        DeclDefEq E Δ Γ ty w →
+        w = applyArgs (Val.con "Const" [n, ls]) args →
+        DeclStructureLike E n
+          (Val.con "InductiveK" [Val.int p0, nidx, all, ctors, isRec, flags, lvl]) cinfo →
+        DeclCtorNumFields cinfo nf →
+        (args.length : Int) = p0 →
+        DeclConstUParams cinfo cus →
+        ls = encodeValList lsL → cus = encodeValList cusL → lsL.length = cusL.length →
+        DeclConstType cinfo ctype →
+        DeclZipPairs cus ls subst →
+        DeclInstantiateLevels ctype subst ctyInst →
+        DeclProjArgsRel E Δ Γ ctyInst args r0 →
+        DeclUnitLikeFieldsRel E Δ Γ 0 nf r0 →
+        DeclUnitLikeTypeRel E Δ Γ ty
+
+  /-- Declarative field telescope check for generalized unit-like structures (format 3.2.0):
+      every remaining field `j .. nf - 1` is either a proposition or a unit-like type. -/
+  inductive DeclUnitLikeFieldsRel : Val → Val → CtxData → Int → Int → Val → Prop where
+    | done {E Δ : Val} {Γ : CtxData} {j nf : Int} {r : Val} :
+        ¬ (j < nf) →
+        DeclUnitLikeFieldsRel E Δ Γ j nf r
+    | stepProp {E Δ : Val} {Γ : CtxData} {j nf : Int} {r d b td u ob : Val} :
+        j < nf →
+        DeclDefEq E Δ Γ r (Val.con "Pi" [d, b]) →
+        DeclHasType E Δ Γ d td →
+        DeclDefEq E Δ Γ td (Val.con "Sort" [u]) →
+        DeclLevelEquiv u (Val.con "Zero" []) →
+        DeclOpenBody b Γ.depth ob →
+        DeclUnitLikeFieldsRel E Δ (Γ.push (Val.con "LocalDecl" [d])) (j + 1) nf ob →
+        DeclUnitLikeFieldsRel E Δ Γ j nf r
+    | stepUnit {E Δ : Val} {Γ : CtxData} {j nf : Int} {r d b ob : Val} :
+        j < nf →
+        DeclDefEq E Δ Γ r (Val.con "Pi" [d, b]) →
+        DeclUnitLikeTypeRel E Δ Γ d →
+        DeclOpenBody b Γ.depth ob →
+        DeclUnitLikeFieldsRel E Δ (Γ.push (Val.con "LocalDecl" [d])) (j + 1) nf ob →
+        DeclUnitLikeFieldsRel E Δ Γ j nf r
+
   /-- **Declarative Typing Judgment** `E; Δ; Γ ⊢ e : T` (`SPECIFICATION.md §4`). -/
   inductive DeclHasType : Val → Val → CtxData → Val → Val → Prop where
     | weaken {E Δ : Val} {Γ' Γ : CtxData} {e T : Val} :
@@ -977,6 +1188,12 @@ mutual
     | t_strlit {E Δ : Val} {Γ : CtxData} {cs : Val} :
         DeclStrShapeOk E →
         DeclHasType E Δ Γ (Val.con "StrLit" [cs]) declStrTypeVal
+    | t_strlit32 {E Δ : Val} {Γ : CtxData} {cs : Val} :
+        DeclStrShape32Ok E →
+        DeclHasType E Δ Γ (Val.con "StrLit" [cs]) declStrTypeVal
+    | t_bytearraylit {E Δ : Val} {Γ : CtxData} {bs : Val} :
+        DeclByteArrayShapeOk E →
+        DeclHasType E Δ Γ (Val.con "ByteArrayLit" [bs]) declByteArrayTypeVal
     | t_conv {E Δ : Val} {Γ : CtxData} {e T' T : Val} :
         DeclHasType E Δ Γ e T' → DeclDefEq E Δ Γ T' T → DeclHasType E Δ Γ e T
 
@@ -1058,6 +1275,16 @@ mutual
     | r_strlit {E Δ : Val} {Γ : CtxData} {cs : List Val} :
         DeclStrShapeOk E →
         DeclReduces E Δ Γ (Val.con "StrLit" [encodeValList cs]) (declStrExpandVal cs)
+    | r_proj_bytearray {E Δ : Val} {Γ : CtxData} {bs : List Val} :
+        DeclByteArrayShapeOk E →
+        DeclReduces E Δ Γ
+          (Val.con "Proj" [declNameByteArray, Val.int 0, Val.con "ByteArrayLit" [encodeValList bs]])
+          (declByteArrayDataExpandVal bs)
+    | r_proj_str32 {E Δ : Val} {Γ : CtxData} {cs : List Int} :
+        DeclStrShape32Ok E →
+        DeclReduces E Δ Γ
+          (Val.con "Proj" [declNameString, Val.int 0, Val.con "StrLit" [declEncodeIntList cs]])
+          (Val.con "ByteArrayLit" [declEncodeIntList (declUtf8Encode cs)])
     | r_natop {E Δ : Val} {Γ : CtxData} {op : DeclNatOp} {info : Val} {a b : Nat} :
         DeclEnvLookup E (declNatopName op) (some info) →
         DeclNatShapeOk E →
@@ -1073,6 +1300,32 @@ mutual
                Val.con "NatLit" [Val.int ↑a]],
              Val.con "NatLit" [Val.int ↑b]])
           (declNatopExpected op a b)
+    | r_bytearray_size {E Δ : Val} {Γ : CtxData} {info : Val} {bs : List Val} :
+        DeclEnvLookup E declNameByteArraySize (some info) →
+        DeclByteArrayShapeOk E →
+        DeclTypedConstIn E declNameByteArraySize
+          (Val.con "Pi" [declByteArrayTypeVal, declNatTypeVal]) true →
+        DeclConstValidated info →
+        DeclReduces E Δ Γ
+          (Val.con "App"
+            [Val.con "Const" [declNameByteArraySize, Val.con "Nil" []],
+             Val.con "ByteArrayLit" [encodeValList bs]])
+          (Val.con "NatLit" [Val.int ↑bs.length])
+    | r_bytearray_get {E Δ : Val} {Γ : CtxData} {info uinfo : Val} {bs : List Nat} {idx : Nat} :
+        DeclEnvLookup E declNameByteArrayGetAsNat (some info) →
+        DeclEnvLookup E declNameUInt8OfNat (some uinfo) →
+        DeclByteArrayShapeOk E →
+        DeclTypedConstIn E declNameByteArrayGetAsNat
+          (Val.con "Pi" [declByteArrayTypeVal, Val.con "Pi" [declNatTypeVal, declNatTypeVal]]) true →
+        DeclConstValidated info →
+        DeclConstValidated uinfo →
+        DeclReduces E Δ Γ
+          (Val.con "App"
+            [Val.con "App"
+              [Val.con "Const" [declNameByteArrayGetAsNat, Val.con "Nil" []],
+               Val.con "ByteArrayLit" [encodeValList (bs.map (fun b : Nat => Val.int ↑b))]],
+             Val.con "NatLit" [Val.int ↑idx]])
+          (Val.con "NatLit" [Val.int ↑(bs.getD idx 0)])
 
   /-- **Declarative Definitional Equality Judgment** `E; Δ; Γ ⊢ a ≡ b` (`SPECIFICATION.md §6`). -/
   inductive DeclDefEq : Val → Val → CtxData → Val → Val → Prop where
@@ -1167,6 +1420,27 @@ mutual
         DeclStructureLike E n ind cinfo →
         DeclCtorNumFields cinfo 0 →
         DeclHasType E Δ Γ b tb → DeclDefEq E Δ Γ ta tb →
+        DeclDefEq E Δ Γ a b
+    | c_eta_pi {E Δ : Val} {Γ : CtxData} {f g ft gt : Val} :
+        DeclHasType E Δ Γ f ft →
+        DeclHasType E Δ Γ g gt →
+        DeclPiEtaRel E Δ Γ ft gt f g →
+        DeclDefEq E Δ Γ f g
+    | c_eta_struct_partial {E Δ : Val} {Γ : CtxData} {x t c ls sname cidx k cinfo ty tx : Val}
+        {np nf : Int} {args : List Val} :
+        t = applyArgs (Val.con "Const" [c, ls]) args →
+        DeclLookupKind E c (Val.con "CtorK" [sname, cidx, Val.int np, Val.int nf]) →
+        DeclStructureLike E sname k cinfo →
+        (args.length : Int) < np + nf →
+        DeclHasType E Δ Γ t ty →
+        DeclHasType E Δ Γ x tx → DeclDefEq E Δ Γ tx ty →
+        DeclEtaStructPartialRel E Δ sname c ls np nf Γ ty x args →
+        DeclDefEq E Δ Γ x t
+    | c_unit_like {E Δ : Val} {Γ : CtxData} {a b ta tb : Val} :
+        DeclHasType E Δ Γ a ta →
+        DeclUnitLikeTypeRel E Δ Γ ta →
+        DeclHasType E Δ Γ b tb →
+        DeclDefEq E Δ Γ ta tb →
         DeclDefEq E Δ Γ a b
 end
 

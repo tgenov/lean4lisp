@@ -29,9 +29,9 @@
 ;;         env' = env plus the constant name : type of kind (QuotK q)
 ;;   rule: D-FRESH, Q-INIT (O-QUOT-1)
 ;;   uses: allowed-assumptions, axioms-of-names, check-fresh,
-;;         empty-context, ensure-sort, env-insert, eq-shape-ok?,
-;;         expr-dependencies, infer, not, quot-name, quot-prereqs-ok?,
-;;         quot-type, quot-uparams-ok?
+;;         empty-context, ensure-sort, env-insert, eq-shape-ok?, eq-v32?,
+;;         expr-dependencies-in, infer, not, quot-name, quot-prereqs-ok?,
+;;         quot-type-for, quot-uparams-ok?
 (define (check-quot env name us type q)
   (let* ((fresh (check-fresh env name))                                  ; D-FRESH
          (s (Scope env us (empty-context))))
@@ -44,13 +44,13 @@
        (abort (Reject) "quotients need Eq and Eq.refl with their fixed shape"))
       ((not (quot-prereqs-ok? env q))
        (abort (Reject) "quotient constant requires genuine prerequisite Quot primitives"))
-      ((not (equal type (quot-type q us)))
+      ((not (equal type (quot-type-for (eq-v32? env) q us)))
        (abort (Reject) "the type of a quotient constant is not the fixed quotient type"))
       (else
        (let u (ensure-sort s (infer s type))
          (Ok (env-insert env name
                          (Constant name (QuotK q) us type (None) 0 (NoHint)
-                                   (allowed-assumptions env (axioms-of-names env (expr-dependencies type (Nil)) (Nil)))
+                                   (allowed-assumptions env (axioms-of-names env (expr-dependencies-in env type (Nil)) (Nil)))
                                    (False)))))))))
 
 ;; CONTRACT  quot-name
@@ -187,11 +187,29 @@
 (define (quot-app u a r)
   (App (App (Const (Str (Anon) "Quot") (list u)) a) r))
 
+;; CONTRACT  eq-v32?
+;;   pre:  env an environment
+;;   post: (True) iff Eq is in env with format 3.2.0 IndFlags
+;;   rule: Q-INIT (format 3.2.0 Quot sort max 1 u)
+;;   uses: inductive-v32?, lookup-kind
+(define (eq-v32? env)
+  (match (lookup-kind env (Str (Anon) "Eq"))
+    ((Some k) (inductive-v32? k))
+    ((None) (False))))
+
 ;; CONTRACT  quot-type
 ;;   pre:  q a QuotKind; us a list of 1 name (2 for QLift)
+;;   post: the format 3.1.0 fixed type of the quotient constant q
+;;   rule: Q-INIT
+;;   uses: quot-type-for
+(define (quot-type q us) (quot-type-for (False) q us))
+
+;; CONTRACT  quot-type-for
+;;   pre:  v32 a Bool; q a QuotKind; us a list of 1 name (2 for QLift)
 ;;   post: the fixed type of the quotient constant q, with the universe
 ;;         parameters us (SPEC §7.6):
 ;;           Quot.{u}      : Π (α : Sort u) (r : α → α → Prop), Sort u
+;;                           (or Sort (max 1 u) when v32 is (True))
 ;;           Quot.mk.{u}   : Π (α : Sort u) (r : α → α → Prop) (a : α), Quot α r
 ;;           Quot.lift.{u,v} : Π (α : Sort u) (r : α → α → Prop) (β : Sort v)
 ;;                             (f : α → β)
@@ -203,12 +221,12 @@
 ;;                           (q : Quot α r), β q
 ;;   rule: Q-INIT
 ;;   uses: rel-type, quot-app, nm2
-(define (quot-type q us)
+(define (quot-type-for v32 q us)
   (match us
     ((Cons un more)
      (let u (Param un)
        (match q
-         ((QType) (Pi (Sort u) (Pi (rel-type 0) (Sort u))))
+         ((QType) (Pi (Sort u) (Pi (rel-type 0) (if v32 (Sort (Max (Succ (Zero)) u)) (Sort u)))))
          ((QCtor) (Pi (Sort u) (Pi (rel-type 0)
                     (Pi (BVar 1)                                       ; a : α
                         (quot-app u (BVar 2) (BVar 1))))))

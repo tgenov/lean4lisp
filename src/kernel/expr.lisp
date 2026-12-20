@@ -107,6 +107,25 @@
 (defstruct (str-lit (:include expr) (:copier nil) (:constructor mk-str-lit (value &aux (hash (%mix 10 (sxhash value))))))
   (value "" :type string :read-only t))
 
+(defun %hash-octets (octets)
+  (declare (type (simple-array (unsigned-byte 8) (*)) octets))
+  (let ((h (length octets)))
+    (loop for b across octets
+          do (setf h (%mix 12 h b)))
+    h))
+
+(defstruct (byte-array-lit (:include expr) (:copier nil)
+                           (:constructor %mk-byte-array-lit
+                               (value &aux (hash (%mix 12 (%hash-octets value))))))
+  (value #.(make-array 0 :element-type '(unsigned-byte 8))
+   :type (simple-array (unsigned-byte 8) (*)) :read-only t))
+
+(defun mk-byte-array-lit (octets)
+  (let* ((n (length octets))
+         (v (make-array n :element-type '(unsigned-byte 8))))
+    (dotimes (i n (%mk-byte-array-lit v))
+      (setf (aref v i) (elt octets i)))))
+
 (defstruct (proj (:include expr) (:copier nil)
                  (:constructor mk-proj (struct-name index struct
                                         &aux (lbr (expr-lbr struct))
@@ -280,7 +299,7 @@ binders, so the operation is capture-avoiding for open values too."
       (let ((memo nil))
         (labels ((walk (e)
                    (typecase e
-                     ((or bvar nat-lit str-lit) e)
+                     ((or bvar nat-lit str-lit byte-array-lit) e)
                      (t (%memo (memo e 0) (walk-node e)))))
                  (walk-node (e)
                    (etypecase e
@@ -353,6 +372,12 @@ ends the whole comparison."
                                 (eqv (let-body a) (let-body b))))
                  (nat-lit (and (nat-lit-p b) (= (nat-lit-value a) (nat-lit-value b))))
                  (str-lit (and (str-lit-p b) (string= (str-lit-value a) (str-lit-value b))))
+                 (byte-array-lit
+                  (and (byte-array-lit-p b)
+                       (let ((va (byte-array-lit-value a)) (vb (byte-array-lit-value b)))
+                         (and (= (length va) (length vb))
+                              (loop for i below (length va)
+                                    always (= (aref va i) (aref vb i)))))))
                  (proj (and (proj-p b) (eq (proj-struct-name a) (proj-struct-name b))
                             (= (proj-index a) (proj-index b))
                             (eqv (proj-struct a) (proj-struct b)))))))
@@ -410,22 +435,23 @@ of the node E, and nodes are immutable, so a stored result is the result.")
 (defvar *constant-scan-next* 0)
 
 (defun %constant-scan (e)
-  "One walk of E.  Return a list (CONSTANTS HAS-NAT-LIT HAS-STR-LIT):
-the names of the constants that occur in E (no duplicates), and whether a Nat
-or a string literal occurs in E."
+  "One walk of E.  Return a list (CONSTANTS HAS-NAT-LIT HAS-STR-LIT HAS-BYTE-ARRAY-LIT):
+the names of the constants that occur in E (no duplicates), and whether a Nat,
+string, or ByteArray literal occurs in E."
   (let ((hit (find e *constant-scan-recent* :key #'car :test #'eq)))
     (if hit
         (cdr hit)
-        (let* ((names (make-hash-table :test 'eq)) (nat nil) (str nil)
+        (let* ((names (make-hash-table :test 'eq)) (nat nil) (str nil) (ba nil)
                (result (progn
                          (%fold-expr (lambda (s acc)
                                        (typecase s
                                          (const (setf (gethash (const-name s) names) t))
                                          (nat-lit (setf nat t))
-                                         (str-lit (setf str t)))
+                                         (str-lit (setf str t))
+                                         (byte-array-lit (setf ba t)))
                                        acc)
                                      e nil)
-                         (list (loop for n being the hash-keys of names collect n) nat str))))
+                         (list (loop for n being the hash-keys of names collect n) nat str ba))))
           (setf (aref *constant-scan-recent* *constant-scan-next*) (cons e result)
                 *constant-scan-next* (mod (1+ *constant-scan-next*)
                                           (length *constant-scan-recent*)))
@@ -473,6 +499,8 @@ or a string literal occurs in E."
                            (out (let-body e)) (format s ")"))
                  (nat-lit (format s "~D" (nat-lit-value e)))
                  (str-lit (format s "~S" (str-lit-value e)))
+                 (byte-array-lit
+                  (format s "b\"~{~(~2,'0X~)~}\"" (coerce (byte-array-lit-value e) 'list)))
                  (proj (format s "(~A.~D " (nm (proj-struct-name e)) (proj-index e))
                        (out (proj-struct e)) (format s ")")))))
       (out e))))

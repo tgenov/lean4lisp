@@ -4916,14 +4916,14 @@ theorem O_NEST_1_finish_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p
                  ("gens", encodeList gensL),
                  ("is-rec", isRec), ("is-refl", isRefl), ("k", k), ("claims", claims)]
       fn_finish_nested.body (Result.val (Val.con "Ok" [E5]))) :
-    ∃ (onames oblk env4t axioms env4t' env4 : Val) (otypesL octorsL ocsL ogensL : List Val),
+    ∃ (onames oblk env4t axioms env4t' env4 orefl : Val) (otypesL octorsL ocsL ogensL : List Val),
       -- 1. Original-view projection (no auxiliary types or constructors)
       S.TypeNames (encodeList origsL) onames ∧
       otypesL.length = origsL.length ∧
       octorsL.length = ocsL.length ∧
       oblk = Val.con "Block" [us, pv, onames, pctx, lvl, encodeList otypesL, encodeList octorsL] ∧
       -- 2. Staging original types for I-CTOR
-      S.StageTypes E oblk isRec isRefl (Val.con "Nil" []) env4t ∧
+      S.StageTypes E oblk isRec orefl (Val.con "Nil" []) env4t ∧
       S.EnvOk env4t ∧
       -- 3. R-NEST-1: every original constructor type well-typed in env4t with p manifest Pi params
       (∀ c ∈ ocsL, ∃ n ty u pctx',
@@ -4933,7 +4933,7 @@ theorem O_NEST_1_finish_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p
         S.CtorParamsOk env4t us ty pv pctx') ∧
       -- 4. Block axioms and staging ONLY original types & constructors into env4
       (∃ bnames, S.TypeNames (encodeList origsL) bnames ∧ S.BlockAxioms E (encodeList origsL) bnames axioms) ∧
-      S.StageTypes E oblk isRec isRefl axioms env4t' ∧
+      S.StageTypes E oblk isRec orefl axioms env4t' ∧
       S.StageCtors env4t' oblk axioms env4 ∧
       S.EnvOk env4 ∧
       -- 5. R-NEST-2: restore-open is exact inverse on every original constructor body
@@ -4948,7 +4948,7 @@ theorem O_NEST_1_finish_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p
       S.EnvOk E5 ∧
       -- 8. Self-check (O-IND-4) and export claim comparison with numNested = |auxesL| (O-IND-5)
       S.SelfCheckOk E5 (encodeList ogensL) ∧
-      S.ClaimsOk E5 oblk claims (encodeList ogensL) isRec isRefl k (auxesL.length : Int) := by
+      S.ClaimsOk E5 oblk claims (encodeList ogensL) isRec orefl k (auxesL.length : Int) := by
   let tr := Val.con "Translation" [sp, encodeList origsL, encodeList auxesL, ttypes, encodeList bodiesL]
   rcases eval_matchE_inv h with ⟨vtr, hvtr, hmtr⟩; obtain rfl := eval_var_eq hvtr rfl
   rcases match_con_inv hmtr with ⟨atr, heq, hltr, hbtr⟩ | ⟨hne, _⟩
@@ -4986,8 +4986,9 @@ theorem O_NEST_1_finish_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p
       rcases hoc_rel i hoi hi with ⟨on, oty, _, _, _, _, _, _, _, hoc_i, hct_i⟩
       rw [hceq] at hct_i; injection hct_i with _ ha; injection ha with hcn _; subst hcn
       exact hocs_names ocsL[i] (List.getElem_mem hoi) cn oty hoc_i
-    -- 3. env4t = stage-types env oblk is-rec is-refl Nil
-    rcases eval_letE_inv hb2 with ⟨venv4t, hvenv4t, hb3⟩
+    -- 3. orefl = ..., env4t = stage-types env oblk is-rec orefl Nil
+    rcases eval_letE_inv hb2 with ⟨vorefl, _, hb2'⟩
+    rcases eval_letE_inv hb2' with ⟨venv4t, hvenv4t, hb3⟩
     rcases eval_global_inv hvenv4t with ⟨vsst, dst, hvsst, hlst, hlenst, hbst⟩
     rcases evalList_5 hvsst with ⟨ve0, vob0, vir0, virf0, vnil0, rfl, hve0, hvob0, hvir0, hvirf0, hvnil0⟩
     obtain rfl := eval_var_eq hve0 rfl; obtain rfl := eval_var_eq hvob0 rfl
@@ -5162,7 +5163,7 @@ theorem O_NEST_1_finish_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p
     rcases evalList_1 hvsok with ⟨ve5'', rfl, hve5''⟩; obtain rfl := eval_var_eq hve5'' rfl
     injection hokeq with _ hoka; injection hoka with he5eq _; subst he5eq
     -- Note: `onames` from `original-view` and `vnames` from `finish-nested` both satisfy `S.TypeNames (encodeList origsL)`
-    exact ⟨onames, _, venv4t, vaxioms, venv4t', venv4, otypesL, octorsL, ocsL, ogensL,
+    exact ⟨onames, _, venv4t, vaxioms, venv4t', venv4, vorefl, otypesL, octorsL, ocsL, ogensL,
       honames, hlen_ot, hlen_oc, rfl, hst4t, hok4t, hctors_ok,
       ⟨vnames, htn_ok, hax_ok⟩,
       hst4t', hst4, hok4, hbodies_ok, hlen_og, hst5, hok5, hself_ok, hclaims_ok⟩
@@ -5207,9 +5208,9 @@ theorem O_NEST_1_check_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p 
             fn_append.body (Result.val ap) ∧
           n = Val.con "Str" [n0, ap] ∧ S.EnvLookup E n none ∧ n ∉ allNames) ∧
     S.EnvOk E5 ∧
-    (∃ oblk ogensL,
+    (∃ oblk orefl ogensL,
       S.SelfCheckOk E5 (encodeList ogensL) ∧
-      S.ClaimsOk E5 oblk claims (encodeList ogensL) isRec isRefl k (auxesL.length : Int)) := by
+      S.ClaimsOk E5 oblk claims (encodeList ogensL) isRec orefl k (auxesL.length : Int)) := by
   rcases O_NEST_1_translate_sound hp htr with
     ⟨n0, ty0, cs0, rest, sp', origs, tnames, cnames, st1, torigs, auxes, taux, _, _, ttypes', bodies',
      hts, _, _, _, _, _, _, hne_nil, _, _, _, _, htr_eq⟩
@@ -5220,7 +5221,7 @@ theorem O_NEST_1_check_nested_sound {p : Prog} {S : NestSem p} (hp : NestProg p 
   rw [hts] at hfresh
   have hfr := (O_NEST_1_check_nested_fresh_sound hp hfresh).2
   rcases O_NEST_1_finish_nested_sound hp hok hts_names hgens_names hfin with
-    ⟨_, oblk, _, _, _, _, _, _, _, ogensL, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hok5, hsc, hcl⟩
-  exact ⟨haux_ne, ⟨n0, ty0, cs0, rest, hts, hfr⟩, hok5, ⟨oblk, ogensL, hsc, hcl⟩⟩
+    ⟨_, oblk, _, _, _, _, orefl, _, _, _, ogensL, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hok5, hsc, hcl⟩
+  exact ⟨haux_ne, ⟨n0, ty0, cs0, rest, hts, hfr⟩, hok5, ⟨oblk, orefl, ogensL, hsc, hcl⟩⟩
 
 end Lean4Lisp.Proofs.O_NEST_1

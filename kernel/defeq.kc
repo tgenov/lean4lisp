@@ -412,7 +412,7 @@
 ;;   pre:  as structural; the same-shape cases did not answer (True)
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b
 ;;   rule: C-ETA, C-NATLIT, C-STRLIT, C-ETA-STRUCT, C-UNIT
-;;   uses: eta?, literal?, literal-defeq, eta-struct?, unit-like?
+;;   uses: eta-rec?, eta-struct?, eta?, literal-defeq, literal?, unit-like?
 (define (structural-rest s a b)
   (match a
     ((Lam da ba) (match b
@@ -420,11 +420,12 @@
                    (_ (eta? s ba da b))))                       ; C-ETA
     (_ (match b
          ((Lam db bb) (eta? s bb db a))                         ; C-ETA
-         (_ (cond
-              ((or (literal? a) (literal? b)) (literal-defeq s a b))  ; C-NATLIT, C-STRLIT
-              (else (or (eta-struct? s a b)                     ; C-ETA-STRUCT
-                        (or (eta-struct? s b a)                 ; C-ETA-STRUCT
-                            (unit-like? s a b))))))))))         ; C-UNIT
+         (_ (or (and (or (literal? a) (literal? b)) (literal-defeq s a b)) ; C-NATLIT, C-STRLIT
+                (or (eta-rec? s a b)                            ; C-ETA + R-IOTA (Lean PR #15374)
+                    (or (eta-rec? s b a)
+                        (or (eta-struct? s a b)                 ; C-ETA-STRUCT (+ Lean PR #15373)
+                            (or (eta-struct? s b a)
+                                (unit-like? s a b)))))))))))    ; C-UNIT (+ Lean PR #15372/#16896)
 
 ;; CONTRACT  eta?
 ;;   pre:  (Lam dom body) and f well typed in s; f is not a lambda
@@ -440,17 +441,82 @@
     ((Pi fdom fcod) (binder-defeq s dom body fdom (App f (BVar 0))))
     (_ (False))))
 
+;; CONTRACT  eta-rec?
+;;   pre:  r, other well typed in s and in whnf
+;;   post: (True) only if r is a partially applied recursor (missing at
+;;         least its major premise) of a format 3.2.0 inductive with non-empty
+;;         rules and either K-like or hasEta, and eta-expanding up to the
+;;         major premise reduces r by R-IOTA to a term equal to other
+;;         applied to the same fresh variables (Lean PR #15374).
+;;   rule: C-ETA, R-IOTA, R-IOTA-K, R-IOTA-ETA (Lean PR #15374)
+;;   uses: app-args, app-head, eta-rec-expand?, inductive-v32?, infer,
+;;         int<=, length, lookup-kind, not, scope-env, structure-like?
+(define (eta-rec? s r other)
+  (match (app-head r)
+    ((Const c ls)
+     (match (lookup-kind (scope-env s) c)
+       ((Some k)
+        (match k
+          ((RecK induct np nidx nmot nmin rules kflag)
+           (if (not (equal rules (Nil)))
+               (match (lookup-kind (scope-env s) induct)
+                 ((Some ik)
+                  (if (and (inductive-v32? ik)
+                           (or kflag
+                               (match (structure-like? (scope-env s) induct)
+                                 ((Some pr) (True))
+                                 ((None) (False)))))
+                      (let* ((mi (+ np (+ nmot (+ nmin nidx))))
+                             (cur (length (app-args r))))
+                        (if (int<= cur mi)
+                            (eta-rec-expand? s c ls (+ (- mi cur) 1)
+                                             (infer s r) (infer s other) r other)
+                            (False)))
+                      (False)))
+                 ((None) (False)))
+               (False)))
+          (_ (False))))
+       ((None) (False))))
+    (_ (False))))
+
+;; CONTRACT  eta-rec-expand?
+;;   pre:  r, other well typed in s with types rty, oty; rem ≥ 0 arguments
+;;         remaining up to and including the major premise of c.{ls}
+;;   post: (True) only if peeling rem matching Π-domains and applying r
+;;         reduces r by const-step to a term equal to other applied to the
+;;         same variables; then r ≡ other by C-ETA and C-LAM.
+;;   rule: C-ETA, C-LAM, R-IOTA (Lean PR #15374)
+;;   uses: app-args, const-step, defeq, open-body, scope-depth,
+;;         scope-push, whnf
+(define (eta-rec-expand? s c ls rem rty oty r other)
+  (if (= rem 0)
+      (match (const-step s r c ls (app-args r))
+        ((Some rred) (defeq s rred other))
+        ((None) (False)))
+      (match (whnf s rty)
+        ((Pi dr br)
+         (match (whnf s oty)
+           ((Pi do bo)
+            (and (defeq s dr do)
+                 (let* ((k (scope-depth s))
+                        (inner (scope-push s (LocalDecl dr)))
+                        (fv (FVar k)))
+                   (eta-rec-expand? inner c ls (- rem 1)
+                                    (open-body br k) (open-body bo k)
+                                    (App r fv) (App other fv)))))
+           (_ (False))))
+        (_ (False)))))
+
 ;; CONTRACT  eta-struct?
 ;;   pre:  x, t well typed in s and in whnf
 ;;   post: (True) only if t = c.{ls} ps b_0 … b_{n-1} is a fully applied
-;;         constructor of a structure-like S, the type of t is not a
-;;         proposition (conservative test), infer x ≡ infer t, and
-;;         proj S i x ≡ b_i for every i.  Then x ≡ t.  A partial
-;;         constructor application is not expanded (arena
-;;         bugs/eta-ctor-alias).
-;;   rule: C-ETA-STRUCT [MATH; R-META] (not for propositions: R-PROP-1)
-;;   uses: app-args, app-head, defeq, drop, infer, length, lookup-kind,
-;;         not, projs-defeq?, scope-env, struct-prop?, structure-like?, whnf
+;;         constructor of a structure-like S (in 3.1.0: not a proposition;
+;;         in 3.2.0: also partial applications, Lean PR #15373), infer x ≡
+;;         infer t, and proj S i x ≡ b_i for every i.  Then x ≡ t.
+;;   rule: C-ETA-STRUCT [MATH; R-META] (not for propositions in 3.1.0: R-PROP-1)
+;;   uses: app-args, app-head, defeq, drop, eta-struct-partial?,
+;;         inductive-v32?, infer, length, lookup-kind, not, projs-defeq?,
+;;         scope-env, struct-prop?, structure-like?, whnf
 (define (eta-struct? s x t)
   (match (app-head t)
     ((Const c ls)
@@ -458,18 +524,55 @@
        ((Some k)
         (match k
           ((CtorK sname cidx np nf)
-           (let args (app-args t)
+           (let* ((args (app-args t))
+                  (cur (length args))
+                  (total (+ np nf)))
              (match (structure-like? (scope-env s) sname)
                ((Some pair)
-                (and (= (length args) (+ np nf))
-                     (let ty (whnf s (infer s t))
-                       (and (not (struct-prop? s ty))
+                (match pair
+                  ((MkPair ind cinfo)
+                   (if (inductive-v32? ind)
+                       (cond
+                         ((= cur total)
+                          (let ty (whnf s (infer s t))
                             (and (defeq s (infer s x) ty)
-                                 (projs-defeq? s sname 0 x (drop np args)))))))
+                                 (projs-defeq? s sname 0 x (drop np args)))))
+                         ((< cur total)
+                          (let ty (infer s t)
+                            (and (defeq s (infer s x) ty)
+                                 (eta-struct-partial? s sname np (- total cur) ty x t))))
+                         (else (False)))
+                       (and (= cur total)
+                            (let ty (whnf s (infer s t))
+                              (and (not (struct-prop? s ty))
+                                   (and (defeq s (infer s x) ty)
+                                        (projs-defeq? s sname 0 x (drop np args))))))))))
                ((None) (False)))))
           (_ (False))))
        ((None) (False))))
     (_ (False))))
+
+;; CONTRACT  eta-struct-partial?
+;;   pre:  t is a partially applied constructor of format 3.2.0 hasEta
+;;         structure sname (missing rem ≥ 0 arguments); x and t have
+;;         definitionally equal type ty in s
+;;   post: (True) only if opening rem Π-binders of ty yields proj sname i
+;;         (x ys) ≡ field_i(t ys) for all i; then x ≡ t by C-ETA and
+;;         C-ETA-STRUCT (Lean PR #15373).
+;;   rule: C-ETA, C-ETA-STRUCT (Lean PR #15373)
+;;   uses: app-args, drop, open-body, projs-defeq?, scope-depth,
+;;         scope-push, whnf
+(define (eta-struct-partial? s sname np rem ty x t)
+  (if (= rem 0)
+      (projs-defeq? s sname 0 x (drop np (app-args t)))
+      (match (whnf s ty)
+        ((Pi d b)
+         (let* ((k (scope-depth s))
+                (inner (scope-push s (LocalDecl d)))
+                (fv (FVar k)))
+           (eta-struct-partial? inner sname np (- rem 1) (open-body b k)
+                                (App x fv) (App t fv))))
+        (_ (False)))))
 
 ;; CONTRACT  projs-defeq?
 ;;   pre:  x well typed in s, of a structure-like type sname; bs well typed
@@ -484,20 +587,73 @@
 
 ;; CONTRACT  unit-like?
 ;;   pre:  a, b well typed in s
-;;   post: (True) only if whnf(infer a) = S.{ls} ps with S structure-like,
-;;         its constructor has zero fields, and infer a ≡ infer b.  Then
-;;         a ≡ b.
+;;   post: (True) only if infer a is a unit-like type (in 3.1.0: a zero-field
+;;         structure-like type; in 3.2.0: a Π into a unit-like type or a
+;;         hasEta structure whose fields are propositions or unit-like, Lean
+;;         PR #15372/#16896), and infer a ≡ infer b.  Then a ≡ b.
 ;;   rule: C-UNIT [MATH]
-;;   uses: app-head, ctor-num-fields, defeq, infer, scope-env,
-;;         structure-like?, whnf
+;;   uses: defeq, infer, unit-like-type?
 (define (unit-like? s a b)
-  (let ta (whnf s (infer s a))
-    (match (app-head ta)
-      ((Const n ls)
-       (match (structure-like? (scope-env s) n)
-         ((Some pair)
-          (match pair
-            ((MkPair ind cinfo)
-             (and (= (ctor-num-fields cinfo) 0) (defeq s ta (infer s b))))))
-         ((None) (False))))
-      (_ (False)))))
+  (let ta (infer s a)
+    (and (unit-like-type? s ta (False))
+         (defeq s ta (infer s b)))))
+
+;; CONTRACT  unit-like-type?
+;;   pre:  ty a well-typed type in s; peeled (True) iff a Π-binder was
+;;         already peeled above ty
+;;   post: (True) only if ty is unit-like in s (format 3.1.0 requires not
+;;         peeled and zero fields; format 3.2.0 allows Π and structures with
+;;         hasEta whose fields are propositions or unit-like)
+;;   rule: C-UNIT [MATH] (Lean PR #15372/#16896)
+;;   uses: app-args, app-head, constant-type, constant-uparams,
+;;         ctor-num-fields, inductive-v32?, instantiate-levels, length, not,
+;;         open-body, proj-args, scope-depth, scope-env, scope-push,
+;;         structure-like?, unit-like-fields?, whnf, zip-pairs
+(define (unit-like-type? s ty peeled)
+  (let w (whnf s ty)
+    (match w
+      ((Pi d b)
+       (let* ((k (scope-depth s))
+              (inner (scope-push s (LocalDecl d))))
+         (unit-like-type? inner (open-body b k) (True))))
+      (_ (match (app-head w)
+           ((Const n ls)
+            (match (structure-like? (scope-env s) n)
+              ((Some pair)
+               (match pair
+                 ((MkPair ind cinfo)
+                  (let nf (ctor-num-fields cinfo)
+                    (if (inductive-v32? ind)
+                        (if (= nf 0)
+                            (True)
+                            (match ind
+                              ((InductiveK p nidx all ctors is-rec is-refl lvl)
+                               (let args (app-args w)
+                                 (and (= (length args) p)
+                                      (and (= (length ls) (length (constant-uparams cinfo)))
+                                           (let ctype (instantiate-levels
+                                                       (constant-type cinfo)
+                                                       (zip-pairs (constant-uparams cinfo) ls))
+                                             (unit-like-fields? s 0 nf (proj-args s ctype args)))))))))
+                        (and (not peeled) (= nf 0)))))))
+              ((None) (False))))
+           (_ (False)))))))
+
+;; CONTRACT  unit-like-fields?
+;;   pre:  r the remaining field telescope of a format 3.2.0 hasEta
+;;         structure from field j to nf-1
+;;   post: (True) only if every field j … nf-1 is a proposition or a
+;;         unit-like type in s
+;;   rule: C-UNIT [MATH] (Lean PR #15372/#16896)
+;;   uses: open-body, proposition?, scope-depth, scope-push,
+;;         unit-like-type?, whnf
+(define (unit-like-fields? s j nf r)
+  (if (< j nf)
+      (match (whnf s r)
+        ((Pi d b)
+         (and (or (proposition? s d) (unit-like-type? s d (False)))
+              (let* ((k (scope-depth s))
+                     (inner (scope-push s (LocalDecl d))))
+                (unit-like-fields? inner (+ j 1) nf (open-body b k)))))
+        (_ (False)))
+      (True)))

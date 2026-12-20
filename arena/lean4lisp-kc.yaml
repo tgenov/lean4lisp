@@ -1,13 +1,12 @@
 # Lean Kernel Arena checker registration: checkers/lean4lisp-kc.yaml
 # Note for PR #2:
-#   1. Pin `rev:` to the pushed 40-char commit hash once format 3.2.0 / Lean 4.38
-#      kernel-renovation support lands.
+#   1. Pin `rev:` to the pushed 40-char commit hash on tgenov/lean4lisp.
 #   2. Include `"c"` in `schemas/checker.json`, `"c": ("C", "c.svg")` in `lka.py`,
 #      and `templates/static/lang/c.svg` (following #424).
-version: "0.1.0"
+version: "0.2.0"
 language: c
 url: https://github.com/tgenov/lean4lisp
-ref: main
+ref: dev
 threads: 4
 build: |
   make kc-c
@@ -16,20 +15,25 @@ run: |
 description: |
   [**lean4lisp-kc**](https://github.com/tgenov/lean4lisp) is Lean4Lisp's
   standalone C11 kernel checker, executing the 15 first-order functional
-  kernel calculus files (`kernel/*.kc`, ~3,160 LOC, zero macros, explicit
+  kernel calculus files (`kernel/*.kc`, ~4,277 LOC, zero macros, explicit
   `;; CONTRACT` headers on every function) directly on a zero-dependency C11
   CEK + S-1 hash-consing + S-2 memoization interpreter (`kc/ref/interp.c`,
   standard C11 + POSIX threads, zero SBCL or Lean runtime dependency).
 
+  Supports both export format `3.1.0` and `3.2.0` (Lean 4.38 Kernel
+  Renovation: per-inductive feature flags, `Quot` in `Sort (max 1 u)`,
+  extended eta / unit-like conversion, and `byteArrayVal` literals).
+
   Every function in `kernel/*.kc` (including the NDJSON reader
-  `kernel/export.kc`, full `Nat`/`Bool`/`String` literal & 14-op `NATOP-VALID`
-  validation `kernel/literal.kc`, quotient provenance `kernel/quot.kc`,
-  conversion/WHNF/typing, and mutual/nested inductive types) is mechanically
-  translated into Lean 4 (`build/KCModel.lean`) and proved sound end-to-end
-  against declarative `DeclTT` (`meta/proofs/DeclTTBridge.lean`) together with
-  CEK + S-2 memo interpreter soundness (`meta/proofs/O_INT_1_Bridge.lean`).
+  `kernel/export.kc`, full `Nat`/`Bool`/`String`/`ByteArray` literal &
+  14-op `NATOP-VALID` + `BYTEARRAYOP-VALID` validation `kernel/literal.kc`,
+  quotient provenance `kernel/quot.kc`, conversion/WHNF/typing, and
+  mutual/nested inductive types) is mechanically translated into Lean 4
+  (`build/KCModel.lean`) and proved sound end-to-end against declarative
+  `DeclTT` (`meta/proofs/DeclTTBridge.lean`) together with CEK + S-2 memo
+  interpreter soundness (`meta/proofs/O_INT_1_Bridge.lean`).
 
   Enforces a strict **no-trusted-prelude** policy: `Nat`, `Bool`, `String`,
-  `Quot`, and all 14 accelerated `Nat.*` operations are structural-shape and
-  equation-validated inside the export stream itself before any acceleration
-  or quotient reduction fires.
+  `ByteArray`, `UInt8`, `Quot`, and all accelerated `Nat.*`/`ByteArray.*`
+  operations are structural-shape and equation-validated inside the export
+  stream itself before any acceleration or quotient reduction fires.

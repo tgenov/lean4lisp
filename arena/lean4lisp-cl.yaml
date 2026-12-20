@@ -1,12 +1,12 @@
 # Lean Kernel Arena checker registration: checkers/lean4lisp-cl.yaml
 # Note for PR #2:
-#   Pin `rev:` to the pushed 40-char commit hash once format 3.2.0 / Lean 4.38
-#   kernel-renovation support lands. Uses `nix develop -c` because SBCL is
-#   provided by Lean4Lisp's flake.nix rather than the Arena host devShell.
-version: "0.1.0"
+#   Pin `rev:` to the pushed 40-char commit hash on tgenov/lean4lisp. Uses
+#   `nix develop -c` because SBCL is provided by Lean4Lisp's flake.nix rather
+#   than the Arena host devShell.
+version: "0.2.0"
 language: common-lisp
 url: https://github.com/tgenov/lean4lisp
-ref: main
+ref: dev
 threads: 1
 build: |
   nix develop -c make exe
@@ -15,13 +15,18 @@ run: |
 description: |
   [**lean4lisp-cl**](https://github.com/tgenov/lean4lisp) is Lean4Lisp's
   Common Lisp (SBCL) Lean 4 kernel checker, built around a minimal, auditable
-  soundness TCB (~2,670 LOC in `src/kernel/`, zero external Common Lisp
+  soundness TCB (~4,451 LOC in `src/kernel/`, zero external Common Lisp
   libraries) cross-checked against the Lean-proved KC kernel (`kernel/*.kc`)
-  across five independent execution paths (CL compiled, CL reference
+  across multiple independent execution paths (CL compiled, CL reference
   interpreter, Python reference interpreter, standalone C11 reference
   interpreter, and zero-`unsafe` Rust interpreter).
+
+  Supports both export format `3.1.0` and `3.2.0` (Lean 4.38 Kernel
+  Renovation: per-inductive feature flags, `Quot` in `Sort (max 1 u)`,
+  extended eta / unit-like conversion, and `byteArrayVal` literals).
 
   Operates with a strict three-valued verdict discipline (`ACCEPTED`,
   `REJECTED`, `UNKNOWN` mapped to Arena exit codes `0`, `1`, `2`) and
   no-trusted-prelude validation (`NAT-SHAPE`, `BOOL-SHAPE`, `STR-SHAPE`,
-  `NATOP-VALID`, and `Q-INIT` quotient provenance).
+  `BYTEARRAY-SHAPE`, `NATOP-VALID`, `BYTEARRAYOP-VALID`, and `Q-INIT`
+  quotient provenance).

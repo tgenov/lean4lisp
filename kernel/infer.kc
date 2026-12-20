@@ -24,10 +24,11 @@
 ;;         share one entry)
 ;;   post: as infer
 ;;   rule: T-VAR, T-SORT, T-CONST, T-APP, T-LAM, T-PI, T-LET, T-PROJ,
-;;         T-NATLIT, T-STRLIT (O-INF-1)
-;;   uses: infer-sort, infer-const, infer-app, infer-lam, infer-pi,
-;;         infer-let, infer-proj, scope-local, local-type, nat-shape?,
-;;         str-shape?, nat-type, scope-env
+;;         T-NATLIT, T-STRLIT, T-BYTEARRAYLIT (O-INF-1)
+;;   uses: byte-array-shape?, byte-array-type, infer-app, infer-const,
+;;         infer-lam, infer-let, infer-pi, infer-proj, infer-sort,
+;;         local-type, nat-shape?, nat-type, scope-env, scope-local,
+;;         str-any-shape?
 (define-memo (infer-in s e)
   (match e
     ((BVar i) (abort (Malformed) "loose bound variable"))
@@ -41,9 +42,12 @@
     ((NatLit n) (if (nat-shape? (scope-env s))                   ; T-NATLIT
                     (nat-type)
                     (abort (Reject) "a Nat literal needs the inductive type Nat with the shape NAT-SHAPE")))
-    ((StrLit cs) (if (str-shape? (scope-env s))                  ; T-STRLIT
+    ((StrLit cs) (if (str-any-shape? (scope-env s))              ; T-STRLIT
                      (Const (Str (Anon) "String") (Nil))
                      (abort (Reject) "a string literal needs the constants of STR-SHAPE")))
+    ((ByteArrayLit bs) (if (byte-array-shape? (scope-env s))     ; T-BYTEARRAYLIT
+                           (byte-array-type)
+                           (abort (Reject) "a ByteArray literal needs the constants of BYTEARRAY-SHAPE")))
     ((Proj sn i x) (infer-proj s sn i x))))
 
 ; ------------------------------------------------------------------
@@ -205,9 +209,9 @@
 ;;                     ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]
 ;;         with the prop restriction (SPEC §4.9 step 5, SOUNDNESS.md R-PROP-1)
 ;;   uses: app-args, app-head, constant-type, constant-uparams,
-;;         ctor-num-fields, inductive-prop?, infer, instantiate-levels,
-;;         length, not, proj-args, proj-fields, projectable?, proposition?,
-;;         scope-env, whnf, zip-pairs
+;;         ctor-num-fields, inductive-prop?, inductive-v32?, infer,
+;;         instantiate-levels, length, not, proj-args, proj-fields,
+;;         projectable?, proposition?, scope-env, whnf, zip-pairs
 (define (infer-proj s sn i x)
   (let* ((st (whnf s (infer s x)))
          (args (app-args st)))
@@ -228,7 +232,8 @@
                       ((not (= (length ls) (length (constant-uparams cinfo))))
                        (abort (MatchFailure) sn))
                       (else
-                       (let* ((is-prop (or (inductive-prop? (scope-env s) sn ls) (proposition? s st)))
+                       (let* ((is-prop (and (not (inductive-v32? ind))
+                                            (or (inductive-prop? (scope-env s) sn ls) (proposition? s st))))
                               (ctype (instantiate-levels (constant-type cinfo)
                                                          (zip-pairs (constant-uparams cinfo) ls))))
                          (proj-fields s sn x is-prop 0 i (proj-args s ctype args))))))))))

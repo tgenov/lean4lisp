@@ -3130,90 +3130,99 @@ theorem eval_projectable_to_decl {E name k cinfo : Val}
     cases hmk' with
     | conHit _ _ _ _ _ _ _ ivargs iheq ihlen hmc =>
       rcases vargs_7 ihlen with ⟨p, nidx, all, ctors, isRec, isRefl, lvl, rfl⟩; subst iheq
-      rcases eval_matchE_inv hmc with ⟨vct, hvct, hmct⟩; cases eval_var_eq hvct rfl
+      rcases eval_letE_inv hmc with ⟨vallow, _, hmc'⟩
+      rcases eval_matchE_inv hmc' with ⟨vct, hvct, hmct⟩; cases eval_var_eq hvct rfl
       cases hmct with
       | conHit _ _ _ _ _ _ _ cvargs cheq chlen hif =>
         rcases vargs_2 chlen with ⟨cname, rest, rfl⟩; subst cheq
         rcases eval_matchE_inv hif with ⟨vand, hvand, hmand⟩
         cases hmand with
         | conHit _ _ _ _ _ _ _ _ heqt _ hlook =>
-          rcases eval_matchE_inv hvand with ⟨veq0, hveq0, hmeq0⟩
-          rcases eval_prim_inv hveq0 with ⟨pvs, hpvs, hp⟩
-          rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
-          cases eval_var_eq hp1 rfl; cases eval_int_eq hp2
-          cases nidx with
-          | con _ _ => simp [evalPrim, typeError] at hp
-          | closure _ _ _ => simp [evalPrim, typeError] at hp
-          | int ni =>
-            simp [evalPrim] at hp; subst hp
-            cases hmeq0 with
-            | conHit _ _ _ _ _ _ _ _ heq0 _ heqr =>
-              have hni : ni = 0 := by
-                unfold boolVal at heq0
-                split at heq0
-                · exact eq_of_beq (by assumption)
-                · simp at heq0
-              subst hni
-              rcases eval_prim_inv heqr with ⟨rvs, hrvs, hrp⟩
-              rcases evalList_2_inv hrvs with ⟨r1, r2, rfl, hr1, hr2⟩
-              cases eval_var_eq hr1 rfl
-              rcases eval_con_inv hr2 with ⟨nvs, hnvs, hrnil⟩
-              rw [evalList_0_inv hnvs] at hrnil; subst hrnil
-              simp [evalPrim] at hrp
-              have hrest : rest = Val.con "Nil" [] := by
-                cases hval : valEq rest (Val.con "Nil" []) with
-                | none => simp [hval, typeError] at hrp
-                | some eq =>
-                  simp [hval] at hrp; subst hrp
-                  cases eq with
-                  | true => exact O_LVL_1.valEq_eq_some_true _ _ hval
-                  | false => simp [boolVal] at heqt
-              subst hrest
-              rcases eval_matchE_inv hlook with ⟨vel, hvel, hmel⟩
-              rcases eval_global_inv hvel with ⟨evs, ed, hevs, hel, _, heb⟩
-              have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
-              rw [h0el] at hel; injection hel with hed; subst hed
-              rcases evalList_2_inv hevs with ⟨e1, e2, rfl, he1, he2⟩
-              cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
-              cases hmel with
-              | conHit _ _ _ _ _ _ _ evargs eheq ehlen hck =>
-                rcases vargs_1 ehlen with ⟨ci0, rfl⟩; subst eheq
-                rcases eval_matchE_inv hck with ⟨vck, hvck, hmck⟩
-                rcases eval_global_inv hvck with ⟨ckvs, ckd, hckvs, hckl, _, hckb⟩
-                have h0ck : lookupProg prog "constant-kind" = some fn_constant_kind := rfl
-                rw [h0ck] at hckl; injection hckl with hckd; subst hckd
-                rcases evalList_1_inv hckvs with ⟨ck1, rfl, hck1⟩; cases eval_var_eq hck1 rfl
-                cases hmck with
-                | conHit _ _ _ _ _ _ _ ckvargs ckheq ckhlen hret =>
-                  rcases vargs_4 ckhlen with ⟨i, ci, np, nf, rfl⟩; subst ckheq
-                  rcases eval_con_inv hret with ⟨svs, hsvs, hsr⟩
-                  rcases evalList_1_inv hsvs with ⟨sp, rfl, hsp⟩
-                  rcases eval_con_inv hsp with ⟨pvs', hpvs', hpr⟩
-                  rcases evalList_2_inv hpvs' with ⟨pa, pb, rfl, hpa, hpb⟩
-                  cases eval_var_eq hpa rfl; cases eval_var_eq hpb rfl
-                  subst hpr
-                  injection hsr with _ hsargs; injection hsargs with hpair
-                  injection hpair with _ hpargs; injection hpargs with hk' hci'
-                  injection hci' with hci''
-                  subst hk'; subst hci''
-                  exact ⟨p, all, cname, isRec, isRefl, lvl, i, ci, np, nf, rfl,
-                    eval_lookup_kind_to_decl hlb,
-                    eval_env_lookup_some_to_decl heb,
-                    eval_const_kind_to_decl hckb⟩
-                | conMiss _ _ _ _ _ _ _ _ hmck2 =>
-                  cases hmck2 with
-                  | default _ _ _ _ _ hnone =>
+          rcases eval_matchE_inv hvand with ⟨va', hva', hma'⟩; cases eval_var_eq hva' rfl
+          cases hma' with
+          | conHit _ _ _ _ _ _ _ _ _ _ hvand2 =>
+            rcases eval_matchE_inv hvand2 with ⟨veq0, hveq0, hmeq0⟩
+            rcases eval_prim_inv hveq0 with ⟨pvs, hpvs, hp⟩
+            rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+            cases eval_var_eq hp1 rfl; cases eval_int_eq hp2
+            cases nidx with
+            | con _ _ => simp [evalPrim, typeError] at hp
+            | closure _ _ _ => simp [evalPrim, typeError] at hp
+            | int ni =>
+              simp [evalPrim] at hp; subst hp
+              cases hmeq0 with
+              | conHit _ _ _ _ _ _ _ _ heq0 _ heqr =>
+                have hni : ni = 0 := by
+                  unfold boolVal at heq0
+                  split at heq0
+                  · exact eq_of_beq (by assumption)
+                  · simp at heq0
+                subst hni
+                rcases eval_prim_inv heqr with ⟨rvs, hrvs, hrp⟩
+                rcases evalList_2_inv hrvs with ⟨r1, r2, rfl, hr1, hr2⟩
+                cases eval_var_eq hr1 rfl
+                rcases eval_con_inv hr2 with ⟨nvs, hnvs, hrnil⟩
+                rw [evalList_0_inv hnvs] at hrnil; subst hrnil
+                simp [evalPrim] at hrp
+                have hrest : rest = Val.con "Nil" [] := by
+                  cases hval : valEq rest (Val.con "Nil" []) with
+                  | none => simp [hval, typeError] at hrp
+                  | some eq =>
+                    simp [hval] at hrp; subst hrp
+                    cases eq with
+                    | true => exact O_LVL_1.valEq_eq_some_true _ _ hval
+                    | false => simp [boolVal] at heqt
+                subst hrest
+                rcases eval_matchE_inv hlook with ⟨vel, hvel, hmel⟩
+                rcases eval_global_inv hvel with ⟨evs, ed, hevs, hel, _, heb⟩
+                have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
+                rw [h0el] at hel; injection hel with hed; subst hed
+                rcases evalList_2_inv hevs with ⟨e1, e2, rfl, he1, he2⟩
+                cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+                cases hmel with
+                | conHit _ _ _ _ _ _ _ evargs eheq ehlen hck =>
+                  rcases vargs_1 ehlen with ⟨ci0, rfl⟩; subst eheq
+                  rcases eval_matchE_inv hck with ⟨vck, hvck, hmck⟩
+                  rcases eval_global_inv hvck with ⟨ckvs, ckd, hckvs, hckl, _, hckb⟩
+                  have h0ck : lookupProg prog "constant-kind" = some fn_constant_kind := rfl
+                  rw [h0ck] at hckl; injection hckl with hckd; subst hckd
+                  rcases evalList_1_inv hckvs with ⟨ck1, rfl, hck1⟩; cases eval_var_eq hck1 rfl
+                  cases hmck with
+                  | conHit _ _ _ _ _ _ _ ckvargs ckheq ckhlen hret =>
+                    rcases vargs_4 ckhlen with ⟨i, ci, np, nf, rfl⟩; subst ckheq
+                    rcases eval_con_inv hret with ⟨svs, hsvs, hsr⟩
+                    rcases evalList_1_inv hsvs with ⟨sp, rfl, hsp⟩
+                    rcases eval_con_inv hsp with ⟨pvs', hpvs', hpr⟩
+                    rcases evalList_2_inv hpvs' with ⟨pa, pb, rfl, hpa, hpb⟩
+                    cases eval_var_eq hpa rfl; cases eval_var_eq hpb rfl
+                    subst hpr
+                    injection hsr with _ hsargs; injection hsargs with hpair
+                    injection hpair with _ hpargs; injection hpargs with hk' hci'
+                    injection hci' with hci''
+                    subst hk'; subst hci''
+                    exact ⟨p, all, cname, isRec, isRefl, lvl, i, ci, np, nf, rfl,
+                      eval_lookup_kind_to_decl hlb,
+                      eval_env_lookup_some_to_decl heb,
+                      eval_const_kind_to_decl hckb⟩
+                  | conMiss _ _ _ _ _ _ _ _ hmck2 =>
+                    cases hmck2 with
+                    | default _ _ _ _ _ hnone =>
+                      rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
+                | conMiss _ _ _ _ _ _ _ _ hmel2 =>
+                  cases hmel2 with
+                  | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
                     rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
-              | conMiss _ _ _ _ _ _ _ _ hmel2 =>
-                cases hmel2 with
-                | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
-                  rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
-                | conMiss _ _ _ _ _ _ _ _ hmel3 => cases hmel3
-            | conMiss _ _ _ _ _ _ _ _ hmeq0' =>
-              cases hmeq0' with
-              | conHit _ _ _ _ _ _ _ _ _ _ hf =>
-                rcases eval_con_inv hf with ⟨_, _, hcon⟩; rw [hcon] at heqt; simp at heqt
-              | conMiss _ _ _ _ _ _ _ _ hmeq0'' => cases hmeq0''
+                  | conMiss _ _ _ _ _ _ _ _ hmel3 => cases hmel3
+              | conMiss _ _ _ _ _ _ _ _ hmeq0' =>
+                cases hmeq0' with
+                | conHit _ _ _ _ _ _ _ _ _ _ hf =>
+                  rcases eval_con_inv hf with ⟨_, _, hcon⟩; rw [hcon] at heqt; simp at heqt
+                | conMiss _ _ _ _ _ _ _ _ hmeq0'' => cases hmeq0''
+          | conMiss _ _ _ _ _ _ _ _ hma2 =>
+            cases hma2 with
+            | conHit _ _ _ _ _ _ _ _ _ _ hf =>
+              rcases eval_con_inv hf with ⟨_, _, hcon⟩; rw [hcon] at heqt; simp at heqt
+            | conMiss _ _ _ _ _ _ _ _ hma3 => cases hma3
         | conMiss _ _ _ _ _ _ _ _ hmand2 =>
           cases hmand2 with
           | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
@@ -3255,35 +3264,45 @@ theorem eval_structure_like_to_decl {E name k cinfo : Val}
       cases hmk' with
       | conHit _ _ _ _ _ _ _ ivargs iheq ihlen hif =>
         rcases vargs_7 ihlen with ⟨p, nidx, all, ctors, isRec, isRefl, lvl, rfl⟩; subst iheq
-        rcases eval_matchE_inv hif with ⟨vir, hvir, hmir⟩; cases eval_var_eq hvir rfl
-        cases hmir with
+        rcases eval_letE_inv hif with ⟨vallow, _, hif'⟩
+        rcases eval_matchE_inv hif' with ⟨vor, hvor, hmor⟩
+        cases hmor with
         | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
           rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
-        | conMiss _ _ _ _ _ _ _ _ hmir2 =>
-          cases hmir2 with
+        | conMiss _ _ _ _ _ _ _ _ hmor2 =>
+          cases hmor2 with
           | conHit _ _ _ _ _ _ _ fvargs fheq fhlen hsome =>
             rw [vargs_0 fhlen] at fheq; subst fheq
-            rcases eval_con_inv hsome with ⟨svs, hsvs, hsr⟩
-            rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
-            cases eval_var_eq hs1 rfl
-            injection hsr with _ hsargs; injection hsargs with hpair
-            injection hpair with _ hpargs; injection hpargs with hk' hci'
-            injection hci' with hci''
-            subst hk'; subst hci''
-            have hproj := eval_projectable_to_decl hpb
-            rcases hproj with ⟨p', all', cname', isRec', isRefl', lvl', i, ci, np, nf, hkeq, hlk, hel, hck⟩
-            injection hkeq with _ hkargs
-            injection hkargs with hp' hkargs1
-            injection hkargs1 with hnidx hkargs2
-            injection hkargs2 with hall' hkargs3
-            injection hkargs3 with hctors hkargs4
-            injection hkargs4 with hisRec hkargs5
-            injection hkargs5 with hisRefl hkargs6
-            injection hkargs6 with hlvl'
-            subst hp'; subst hnidx; subst hall'; subst hctors; subst hisRec; subst hisRefl; subst hlvl'
-            exact ⟨p, all, cname', isRefl, lvl, rfl,
-              ⟨p, all, cname', Val.con "False" [], isRefl, lvl, i, ci, np, nf, rfl, hlk, hel, hck⟩⟩
-          | conMiss _ _ _ _ _ _ _ _ hmir3 => cases hmir3
+            rcases eval_matchE_inv hvor with ⟨vir, hvir, hmir⟩; cases eval_var_eq hvir rfl
+            cases hmir with
+            | conHit _ _ _ _ _ _ _ _ _ _ ht =>
+              rcases eval_con_inv ht with ⟨_, _, hcon⟩; simp at hcon
+            | conMiss _ _ _ _ _ _ _ _ hmir2 =>
+              cases hmir2 with
+              | conHit _ _ _ _ _ _ _ irargs irheq irhlen _ =>
+                rw [vargs_0 irhlen] at irheq; subst irheq
+                rcases eval_con_inv hsome with ⟨svs, hsvs, hsr⟩
+                rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
+                cases eval_var_eq hs1 rfl
+                injection hsr with _ hsargs; injection hsargs with hpair
+                injection hpair with _ hpargs; injection hpargs with hk' hci'
+                injection hci' with hci''
+                subst hk'; subst hci''
+                have hproj := eval_projectable_to_decl hpb
+                rcases hproj with ⟨p', all', cname', isRec', isRefl', lvl', i, ci, np, nf, hkeq, hlk, hel, hck⟩
+                injection hkeq with _ hkargs
+                injection hkargs with hp' hkargs1
+                injection hkargs1 with hnidx hkargs2
+                injection hkargs2 with hall' hkargs3
+                injection hkargs3 with hctors hkargs4
+                injection hkargs4 with hisRec hkargs5
+                injection hkargs5 with hisRefl hkargs6
+                injection hkargs6 with hlvl'
+                subst hp'; subst hnidx; subst hall'; subst hctors; subst hisRec; subst hisRefl; subst hlvl'
+                exact ⟨p, all, cname', isRefl, lvl, rfl,
+                  ⟨p, all, cname', Val.con "False" [], isRefl, lvl, i, ci, np, nf, rfl, hlk, hel, hck⟩⟩
+              | conMiss _ _ _ _ _ _ _ _ hmir3 => cases hmir3
+          | conMiss _ _ _ _ _ _ _ _ hmor3 => cases hmor3
       | conMiss _ _ _ _ _ _ _ _ hmk2 => cases hmk2
     | conMiss _ _ _ _ _ _ _ _ hmpr2 => cases hmpr2
   | conMiss _ _ _ _ _ _ _ _ hmp2 =>
@@ -3422,6 +3441,87 @@ theorem projFieldsRel_to_decl {E Δ : Val} {Γ : CtxData} {sn x : Val} {isProp :
       rcases hprop rfl with ⟨td, u, hd, htd, hlu⟩
       exact DeclProjFieldsRel.stopProp hnlt hpi hd htd (eval_level_equiv_to_decl hlu)
 
+private theorem eval_structure_like_some_pair {E name pair : Val}
+    (h : Eval prog [("env", E), ("name", name)] fn_structure_like_p.body
+      (Result.val (Val.con "Some" [pair]))) :
+    ∃ k cinfo, pair = Val.con "MkPair" [k, cinfo] := by
+  unfold fn_structure_like_p at h; dsimp only at h
+  rcases eval_matchE_inv h with ⟨vp, hvp, hmp⟩
+  cases hmp with
+  | conHit _ _ _ _ _ _ _ vargs heq hlen' hmpair =>
+    rcases vargs_1 hlen' with ⟨pr, rfl⟩; subst heq
+    rcases eval_matchE_inv hmpair with ⟨vpr, hvpr, hmpr⟩; cases eval_var_eq hvpr rfl
+    cases hmpr with
+    | conHit _ _ _ _ _ _ _ pvargs pheq phlen hmk =>
+      rcases vargs_2 phlen with ⟨k0, ci0, rfl⟩; subst pheq
+      rcases eval_matchE_inv hmk with ⟨vk, hvk, hmk'⟩; cases eval_var_eq hvk rfl
+      cases hmk' with
+      | conHit _ _ _ _ _ _ _ ivargs iheq ihlen hif =>
+        rcases vargs_7 ihlen with ⟨p, nidx, all, ctors, isRec, isRefl, lvl, rfl⟩; subst iheq
+        rcases eval_letE_inv hif with ⟨vallow, _, hif'⟩
+        rcases eval_matchE_inv hif' with ⟨vor, hvor, hmor⟩
+        cases hmor with
+        | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
+          rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
+        | conMiss _ _ _ _ _ _ _ _ hmor2 =>
+          cases hmor2 with
+          | conHit _ _ _ _ _ _ _ _ _ _ hsome =>
+            rcases eval_con_inv hsome with ⟨svs, hsvs, hsr⟩
+            rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
+            cases eval_var_eq hs1 rfl
+            injection hsr with _ hsargs; injection hsargs with hpeq
+            exact ⟨_, _, hpeq⟩
+          | conMiss _ _ _ _ _ _ _ _ hmor3 => cases hmor3
+      | conMiss _ _ _ _ _ _ _ _ hmk2 => cases hmk2
+    | conMiss _ _ _ _ _ _ _ _ hmpr2 => cases hmpr2
+  | conMiss _ _ _ _ _ _ _ _ hmp2 =>
+    cases hmp2 with
+    | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
+      rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
+    | conMiss _ _ _ _ _ _ _ _ hmp3 => cases hmp3
+
+theorem piEtaRel_to_decl {E Δ : Val} {Γ : CtxData} {rty oty f g : Val}
+    (h : O_CORE.PiEtaRel prog DeclDefEq E Δ Γ rty oty f g) :
+    DeclPiEtaRel E Δ Γ rty oty f g := by
+  induction h with
+  | base hde => exact DeclPiEtaRel.base hde
+  | step hrty hoty hdom hobf hobg _ ih =>
+    exact DeclPiEtaRel.step hrty hoty hdom (eval_open_body_to_decl hobf) (eval_open_body_to_decl hobg) ih
+
+theorem etaStructPartialRel_to_decl {E Δ sname c ls : Val} {np nf : Int} {Γ : CtxData}
+    {ty x : Val} {targs : List Val}
+    (h : O_CORE.EtaStructPartialRel prog DeclDefEq E Δ sname c ls np nf Γ ty x targs) :
+    DeclEtaStructPartialRel E Δ sname c ls np nf Γ ty x targs := by
+  induction h with
+  | zero hlen hprojs => exact DeclEtaStructPartialRel.zero hlen hprojs
+  | step hlt hpi hob _ ih =>
+    exact DeclEtaStructPartialRel.step hlt hpi (eval_open_body_to_decl hob) ih
+
+theorem unitLikeTypeRel_to_decl {E Δ : Val} {Γ : CtxData} {ty : Val}
+    (h : O_CORE.UnitLikeTypeRel prog DeclHasType DeclDefEq E Δ Γ ty) :
+    DeclUnitLikeTypeRel E Δ Γ ty :=
+  @O_CORE.UnitLikeTypeRel.rec prog DeclHasType DeclDefEq E Δ
+    (fun Γ ty _ => DeclUnitLikeTypeRel E Δ Γ ty)
+    (fun Γ j nf r _ => DeclUnitLikeFieldsRel E Δ Γ j nf r)
+    (fun hpi hob _ ih => DeclUnitLikeTypeRel.pi hpi (eval_open_body_to_decl hob) ih)
+    (fun hty hw hsl hnf =>
+      DeclUnitLikeTypeRel.structZero hty hw
+        (eval_structure_like_to_decl hsl) (eval_ctor_num_fields_to_decl hnf))
+    (fun hty hw hsl hnf hlen hcus hls hcus' hll hcty hzip hinst hpa _ ih => by
+      subst hls; subst hcus'
+      exact DeclUnitLikeTypeRel.structFields hty hw
+        (eval_structure_like_to_decl hsl) (eval_ctor_num_fields_to_decl hnf) hlen
+        (eval_const_uparams_to_decl hcus) rfl rfl hll
+        (eval_const_type_to_decl hcty) (eval_zip_pairs_to_decl hll.symm hzip)
+        (eval_instantiate_levels_to_decl hinst) (projArgsRel_to_decl hpa) ih)
+    (fun hnlt => DeclUnitLikeFieldsRel.done hnlt)
+    (fun hlt hpi hd htd hlu hob _ ih =>
+      DeclUnitLikeFieldsRel.stepProp hlt hpi hd htd (eval_level_equiv_to_decl hlu)
+        (eval_open_body_to_decl hob) ih)
+    (fun hlt hpi _ hob _ ihd ihf =>
+      DeclUnitLikeFieldsRel.stepUnit hlt hpi ihd (eval_open_body_to_decl hob) ihf)
+    Γ ty h
+
 /-- **Concrete `O_CORE.TypeTheory Lean4Lisp.Kernel.prog`** instantiated directly against
     the `KC.Eval`-free declarative Lean 4 type theory (`DeclTT.lean`). -/
 def declTypeTheory : O_CORE.TypeTheory prog where
@@ -3480,47 +3580,22 @@ def declTypeTheory : O_CORE.TypeTheory prog where
   c_eta := fun hf hft hda hoa hob hb =>
     DeclDefEq.c_eta hf hft hda (eval_open_body_to_decl hoa) (eval_open_body_to_decl hob) hb
   c_eta_struct := fun {E Δ Γ x t c ls sname cidx pair tt ty tx np nf args} ht hlk hsl hlen htt hty _ htx htxy hprojs => by
-    have hpair : ∃ k cinfo, pair = Val.con "MkPair" [k, cinfo] := by
-      unfold fn_structure_like_p at hsl; dsimp only at hsl
-      rcases eval_matchE_inv hsl with ⟨vp, hvp, hmp⟩
-      cases hmp with
-      | conHit _ _ _ _ _ _ _ vargs heq hlen' hmpair =>
-        rcases vargs_1 hlen' with ⟨pr, rfl⟩; subst heq
-        rcases eval_matchE_inv hmpair with ⟨vpr, hvpr, hmpr⟩; cases eval_var_eq hvpr rfl
-        cases hmpr with
-        | conHit _ _ _ _ _ _ _ pvargs pheq phlen hmk =>
-          rcases vargs_2 phlen with ⟨k0, ci0, rfl⟩; subst pheq
-          rcases eval_matchE_inv hmk with ⟨vk, hvk, hmk'⟩; cases eval_var_eq hvk rfl
-          cases hmk' with
-          | conHit _ _ _ _ _ _ _ ivargs iheq ihlen hif =>
-            rcases vargs_7 ihlen with ⟨p, nidx, all, ctors, isRec, isRefl, lvl, rfl⟩; subst iheq
-            rcases eval_matchE_inv hif with ⟨vir, hvir, hmir⟩; cases eval_var_eq hvir rfl
-            cases hmir with
-            | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
-              rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
-            | conMiss _ _ _ _ _ _ _ _ hmir2 =>
-              cases hmir2 with
-              | conHit _ _ _ _ _ _ _ _ _ _ hsome =>
-                rcases eval_con_inv hsome with ⟨svs, hsvs, hsr⟩
-                rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
-                cases eval_var_eq hs1 rfl
-                injection hsr with _ hsargs; injection hsargs with hpeq
-                exact ⟨_, _, hpeq⟩
-              | conMiss _ _ _ _ _ _ _ _ hmir3 => cases hmir3
-          | conMiss _ _ _ _ _ _ _ _ hmk2 => cases hmk2
-        | conMiss _ _ _ _ _ _ _ _ hmpr2 => cases hmpr2
-      | conMiss _ _ _ _ _ _ _ _ hmp2 =>
-        cases hmp2 with
-        | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
-          rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
-        | conMiss _ _ _ _ _ _ _ _ hmp3 => cases hmp3
-    rcases hpair with ⟨k0, ci0, hp⟩
+    rcases eval_structure_like_some_pair hsl with ⟨k0, ci0, hp⟩
     rw [hp] at hsl
     exact DeclDefEq.c_eta_struct ht (eval_lookup_kind_to_decl hlk)
       (eval_structure_like_to_decl hsl) hlen htt hty htx htxy hprojs
   c_unit := fun ha hta htaeq hsl hnf hb htab =>
     DeclDefEq.c_unit ha hta htaeq (eval_structure_like_to_decl hsl)
       (eval_ctor_num_fields_to_decl hnf) hb htab
+  c_eta_pi := fun hf hg hrel =>
+    DeclDefEq.c_eta_pi hf hg (piEtaRel_to_decl hrel)
+  c_eta_struct_partial := fun {E Δ Γ x t c ls sname cidx pair ty tx np nf args} ht hlk hsl hlt htt htx htxy hrel => by
+    rcases eval_structure_like_some_pair hsl with ⟨k0, ci0, hp⟩
+    rw [hp] at hsl
+    exact DeclDefEq.c_eta_struct_partial ht (eval_lookup_kind_to_decl hlk)
+      (eval_structure_like_to_decl hsl) hlt htt htx htxy (etaStructPartialRel_to_decl hrel)
+  c_unit_like := fun ha hty hb htab =>
+    DeclDefEq.c_unit_like ha (unitLikeTypeRel_to_decl hty) hb htab
   t_var := fun hlk h => DeclHasType.t_var hlk h
   t_sort := fun h => DeclHasType.t_sort (eval_well_scoped_to_decl h)
   t_const := fun hel hus hty hls hus' hlen hws hzip hinst => by
@@ -3550,6 +3625,7 @@ def declTypeTheory : O_CORE.TypeTheory prog where
 /-! ### 4. `ENC-1` Literal Well-Formedness (`SafeVal`) Preservation on `KCModel.prog` -/
 
 def isForbiddenFn (g : String) : Bool :=
+  g == "byte-array-op-valid?" ||
   g == "check-declaration" || g == "fix-equation-holds?" || g == "fuel-equation-holds?" ||
   g == "g-bw" || g == "g-gcd" || g == "make-constant" || g == "natop-equations-hold?" ||
   g == "natop-valid?" || g == "rd-expr" || g == "rd-expr-record" || g == "rd-index-record" ||
@@ -3558,7 +3634,8 @@ def isForbiddenFn (g : String) : Bool :=
 
 def isSpecialLitFn (g : String) : Bool :=
   g == "nat-lit-expand" || g == "str-lit-expand" || g == "char-list" || g == "str-vs" ||
-  g == "nat-lit-vs" || g == "succ-step" || g == "natop-step" || g == "natop-compute"
+  g == "nat-lit-vs" || g == "succ-step" || g == "natop-step" || g == "natop-compute" ||
+  g == "byte-array-data-expand" || g == "uint8-list" || g == "byte-array-op-step"
 
 mutual
   def exprSafe (natVars strVars : List String) : Expr → Bool
@@ -3567,6 +3644,8 @@ mutual
     | Expr.con "NatLit" [Expr.int k] => decide (0 ≤ k)
     | Expr.con "NatLit" _ => false
     | Expr.con "StrLit" _ => false
+    | Expr.con "ByteArrayLit" [Expr.global "utf8-encode" [Expr.var x]] => strVars.contains x
+    | Expr.con "ByteArrayLit" _ => false
     | Expr.con _ args => exprListSafe natVars strVars args
     | Expr.global g args =>
       if isForbiddenFn g then false
@@ -3587,7 +3666,11 @@ mutual
         | [e1, Expr.var x, e3, e4] =>
           strVars.contains x && exprSafe natVars strVars e1 && exprSafe natVars strVars e3 && exprSafe natVars strVars e4
         | _ => false
-      else if g == "char-list" || g == "natop-compute" then false
+      else if g == "byte-array-data-expand" then
+        match args with
+        | [Expr.var x] => strVars.contains x
+        | _ => false
+      else if g == "char-list" || g == "natop-compute" || g == "uint8-list" then false
       else exprListSafe natVars strVars args
     | Expr.prim _ args => exprListSafe natVars strVars args
     | Expr.lam _ body => exprSafe [] [] body
@@ -3609,6 +3692,9 @@ mutual
       exprSafe (x :: natVars.filter (· != x)) (strVars.filter (· != x)) body &&
       clauseListSafe natVars strVars rest
     | Clause.con "StrLit" [x] body :: rest =>
+      exprSafe (natVars.filter (· != x)) (x :: strVars.filter (· != x)) body &&
+      clauseListSafe natVars strVars rest
+    | Clause.con "ByteArrayLit" [x] body :: rest =>
       exprSafe (natVars.filter (· != x)) (x :: strVars.filter (· != x)) body &&
       clauseListSafe natVars strVars rest
     | Clause.con _ vars body :: rest =>
@@ -3649,8 +3735,9 @@ inductive SafeVal : Val → Prop where
   | int (n : Int) : SafeVal (Val.int n)
   | natLit (n : Nat) : SafeVal (Val.con "NatLit" [Val.int ↑n])
   | strLit (cs : Val) : NonNegIntList cs → SafeVal (Val.con "StrLit" [cs])
+  | byteArrayLit (bs : Val) : NonNegIntList bs → SafeVal (Val.con "ByteArrayLit" [bs])
   | con (tag : String) (args : List Val) :
-      tag ≠ "NatLit" → tag ≠ "StrLit" →
+      tag ≠ "NatLit" → tag ≠ "StrLit" → tag ≠ "ByteArrayLit" →
       (∀ v ∈ args, SafeVal v) →
       SafeVal (Val.con tag args)
   | closure (ps : List String) (body : Expr) (cenv : Env) :
@@ -3660,9 +3747,9 @@ inductive SafeVal : Val → Prop where
 
 theorem nonNegIntList_safeVal {cs : Val} (h : NonNegIntList cs) : SafeVal cs := by
   induction h with
-  | nil => exact SafeVal.con "Nil" [] (by decide) (by decide) (fun _ hm => by cases hm)
+  | nil => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ hm => by cases hm)
   | cons c rest _ ih =>
-    refine SafeVal.con "Cons" [Val.int ↑c, rest] (by decide) (by decide) ?_
+    refine SafeVal.con "Cons" [Val.int ↑c, rest] (by decide) (by decide) (by decide) ?_
     intro v hv
     cases hv with
     | head => exact SafeVal.int _
@@ -3673,14 +3760,16 @@ theorem nonNegVal_to_safeVal {v : Val} (h : NonNegVal v) : SafeVal v := by
   | int n => exact SafeVal.int n
   | natLit n => exact SafeVal.natLit n
   | strLit cs hcs => exact SafeVal.strLit cs hcs
-  | con tag args h1 h2 _ ih => exact SafeVal.con tag args h1 h2 ih
+  | byteArrayLit bs hbs => exact SafeVal.byteArrayLit bs hbs
+  | con tag args h1 h2 h3 _ ih => exact SafeVal.con tag args h1 h2 h3 ih
 
 theorem safeVal_con_mem {tag : String} {args : List Val}
     (h : SafeVal (Val.con tag args)) {v : Val} (hv : v ∈ args) : SafeVal v := by
   cases h with
   | natLit n => cases hv with | head => exact SafeVal.int _ | tail _ h0 => cases h0
   | strLit cs hcs => cases hv with | head => exact nonNegIntList_safeVal hcs | tail _ h0 => cases h0
-  | con _ _ _ _ hall => exact hall v hv
+  | byteArrayLit bs hbs => cases hv with | head => exact nonNegIntList_safeVal hbs | tail _ h0 => cases h0
+  | con _ _ _ _ _ hall => exact hall v hv
 
 theorem safeVal_natLit_inv {n : Val} (h : SafeVal (Val.con "NatLit" [n])) :
     ∃ k : Nat, n = Val.int ↑k := by
@@ -3689,6 +3778,7 @@ theorem safeVal_natLit_inv {n : Val} (h : SafeVal (Val.con "NatLit" [n])) :
   | int => simp at heq
   | natLit k => injection heq with _ hargs; injection hargs with hn _; exact ⟨k, hn⟩
   | strLit => simp at heq
+  | byteArrayLit => simp at heq
   | con tag _ hne => injection heq with ht _; exact absurd ht.symm hne
   | closure => simp at heq
 
@@ -3699,7 +3789,19 @@ theorem safeVal_strLit_inv {cs : Val} (h : SafeVal (Val.con "StrLit" [cs])) :
   | int => simp at heq
   | natLit => simp at heq
   | strLit cs' hcs => injection heq with _ hargs; injection hargs with hcs' _; exact hcs' ▸ hcs
+  | byteArrayLit => simp at heq
   | con tag _ _ hne => injection heq with ht _; exact absurd ht.symm hne
+  | closure => simp at heq
+
+theorem safeVal_byteArrayLit_inv {bs : Val} (h : SafeVal (Val.con "ByteArrayLit" [bs])) :
+    NonNegIntList bs := by
+  generalize heq : Val.con "ByteArrayLit" [bs] = v at h
+  cases h with
+  | int => simp at heq
+  | natLit => simp at heq
+  | strLit => simp at heq
+  | byteArrayLit bs' hbs => injection heq with _ hargs; injection hargs with hbs' _; exact hbs' ▸ hbs
+  | con tag _ _ _ hne => injection heq with ht _; exact absurd ht.symm hne
   | closure => simp at heq
 
 def SafeEnv (natVars strVars : List String) (env : Env) : Prop :=
@@ -3773,7 +3875,7 @@ private theorem safeEnv_zip_append {natVars strVars : List String} {env : Env}
         exact ⟨⟨hy1, hy2.2⟩, hy2.1⟩
 
 private theorem safeVal_boolVal (b : Bool) : SafeVal (boolVal b) := by
-  cases b <;> exact SafeVal.con _ [] (by decide) (by decide) (fun _ h => by cases h)
+  cases b <;> exact SafeVal.con _ [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
 
 private theorem evalPrim_safe {op : String} {vs : List Val} {r : Val}
     (hp : evalPrim op vs = Result.val r) : SafeVal r := by
@@ -3789,9 +3891,9 @@ private theorem evalPrim_safe {op : String} {vs : List Val} {r : Val}
     · simp [typeError] at hp
     · injection hp with hr; subst hr; exact SafeVal.int _
   · injection hp with hr; subst hr
-    unfold boolVal; split <;> exact SafeVal.con _ [] (by decide) (by decide) (fun _ h => by cases h)
+    unfold boolVal; split <;> exact SafeVal.con _ [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
   · injection hp with hr; subst hr
-    unfold boolVal; split <;> exact SafeVal.con _ [] (by decide) (by decide) (fun _ h => by cases h)
+    unfold boolVal; split <;> exact SafeVal.con _ [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
   · injection hp with hr; subst hr; exact safeVal_boolVal true
   · injection hp with hr; subst hr; exact safeVal_boolVal false
   · split at hp
@@ -3811,26 +3913,26 @@ private theorem lookupEnv_safe {env : Env} {x : String} {v : Val}
 
 private theorem safeVal_encodeIntList (cs : List Int) : SafeVal (O_LIT_1_2.encodeIntList cs) := by
   induction cs with
-  | nil => exact SafeVal.con "Nil" [] (by decide) (by decide) (fun _ h => by cases h)
+  | nil => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
   | cons c rest ih =>
-    refine SafeVal.con "Cons" [Val.int c, O_LIT_1_2.encodeIntList rest] (by decide) (by decide) ?_
+    refine SafeVal.con "Cons" [Val.int c, O_LIT_1_2.encodeIntList rest] (by decide) (by decide) (by decide) ?_
     intro v hv; cases hv with | head => exact SafeVal.int _ | tail _ hv' => cases hv' with | head => exact ih | tail _ h0 => cases h0
 
 private theorem safeVal_mkNm2 (a b : List Int) : SafeVal (O_LIT_1_2.mkNm2 a b) := by
-  refine SafeVal.con "Str" _ (by decide) (by decide) ?_
+  refine SafeVal.con "Str" _ (by decide) (by decide) (by decide) ?_
   intro v hv; cases hv with
   | head =>
-    refine SafeVal.con "Str" _ (by decide) (by decide) ?_
+    refine SafeVal.con "Str" _ (by decide) (by decide) (by decide) ?_
     intro u hu; cases hu with
-    | head => exact SafeVal.con "Anon" [] (by decide) (by decide) (fun _ h => by cases h)
+    | head => exact SafeVal.con "Anon" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
     | tail _ hu' => cases hu' with | head => exact safeVal_encodeIntList a | tail _ h0 => cases h0
   | tail _ hv' => cases hv' with | head => exact safeVal_encodeIntList b | tail _ h0 => cases h0
 
 private theorem safeVal_constNil (nm : Val) (hnm : SafeVal nm) : SafeVal (Val.con "Const" [nm, Val.con "Nil" []]) := by
-  refine SafeVal.con "Const" _ (by decide) (by decide) ?_
+  refine SafeVal.con "Const" _ (by decide) (by decide) (by decide) ?_
   intro v hv; cases hv with
   | head => exact hnm
-  | tail _ hv' => cases hv' with | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (fun _ h => by cases h) | tail _ h0 => cases h0
+  | tail _ hv' => cases hv' with | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ h => by cases h) | tail _ h0 => cases h0
 
 private theorem safeVal_natopExpected (op : O_LIT_1_2.MNatOp) (a b : Nat) :
     SafeVal (O_LIT_1_2.natopExpected op a b) := by
@@ -3884,9 +3986,9 @@ private theorem eval_natop_compute_safe {opv : Val} {a b : Nat} {r : Val}
   exact safeVal_natopExpected op a b
 
 private theorem safeVal_mkStrName (a : List Int) : SafeVal (O_LIT_1_2.mkStrName a) := by
-  refine SafeVal.con "Str" _ (by decide) (by decide) ?_
+  refine SafeVal.con "Str" _ (by decide) (by decide) (by decide) ?_
   intro u hu; cases hu with
-  | head => exact SafeVal.con "Anon" [] (by decide) (by decide) (fun _ h => by cases h)
+  | head => exact SafeVal.con "Anon" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
   | tail _ hu' => cases hu' with | head => exact safeVal_encodeIntList a | tail _ h0 => cases h0
 
 private theorem safeVal_nat_lit_expand {env r : Val} {k : Nat}
@@ -3897,7 +3999,7 @@ private theorem safeVal_nat_lit_expand {env r : Val} {k : Nat}
   cases hm with
   | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
     rcases eval_con_inv hnone with ⟨nvs, hnvs, hr⟩; rw [evalList_0_inv hnvs] at hr; subst hr
-    exact SafeVal.con "None" [] (by decide) (by decide) (fun _ hm => by cases hm)
+    exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ hm => by cases hm)
   | conMiss _ _ _ _ _ _ _ _ hm2 =>
     cases hm2 with
     | conHit _ _ _ _ _ _ _ _ _ _ hif =>
@@ -3916,7 +4018,7 @@ private theorem safeVal_nat_lit_expand {env r : Val} {k : Nat}
           have h_expand := O_LIT_1_2.O_LIT_1_nat_lit_expand_sound O_END_TO_END.litProg_KCModel env 0 vz h
           rcases h_expand with ⟨_, _, hvz_eq, _⟩
           subst hvz_eq
-          refine SafeVal.con "Some" _ (by decide) (by decide) ?_
+          refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
           intro u hu; cases hu with
           | head => exact safeVal_constNil _ (safeVal_mkNm2 _ _)
           | tail _ h0 => cases h0
@@ -3936,10 +4038,10 @@ private theorem safeVal_nat_lit_expand {env r : Val} {k : Nat}
             have h_expand := O_LIT_1_2.O_LIT_1_nat_lit_expand_sound O_END_TO_END.litProg_KCModel env (k' + 1) vs h
             rcases h_expand with ⟨_, _, hvs_eq, _⟩
             subst hvs_eq
-            refine SafeVal.con "Some" _ (by decide) (by decide) ?_
+            refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
             intro u hu; cases hu with
             | head =>
-              refine SafeVal.con "App" _ (by decide) (by decide) ?_
+              refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
               intro w hw; cases hw with
               | head => exact safeVal_constNil _ (safeVal_mkNm2 _ _)
               | tail _ hw' => cases hw' with
@@ -3955,44 +4057,44 @@ private theorem safeVal_strExpandVal {ks : List Nat} :
     intro ls
     induction ls with
     | nil =>
-      refine SafeVal.con "App" _ (by decide) (by decide) ?_
+      refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
       intro v hv; cases hv with
       | head =>
-        refine SafeVal.con "Const" _ (by decide) (by decide) ?_
+        refine SafeVal.con "Const" _ (by decide) (by decide) (by decide) ?_
         intro u hu; cases hu with
         | head => exact safeVal_mkNm2 _ _
         | tail _ hu' => cases hu' with
           | head =>
-            refine SafeVal.con "Cons" _ (by decide) (by decide) ?_
+            refine SafeVal.con "Cons" _ (by decide) (by decide) (by decide) ?_
             intro w hw; cases hw with
-            | head => exact SafeVal.con "Zero" [] (by decide) (by decide) (fun _ h => by cases h)
+            | head => exact SafeVal.con "Zero" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
             | tail _ hw' => cases hw' with
-              | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (fun _ h => by cases h)
+              | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
               | tail _ h0 => cases h0
           | tail _ h0 => cases h0
       | tail _ hv' => cases hv' with
         | head => exact safeVal_constNil _ (safeVal_mkStrName _)
         | tail _ h0 => cases h0
     | cons c rest ih =>
-      refine SafeVal.con "App" _ (by decide) (by decide) ?_
+      refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
       intro v hv; cases hv with
       | head =>
-        refine SafeVal.con "App" _ (by decide) (by decide) ?_
+        refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
         intro w hw; cases hw with
         | head =>
-          refine SafeVal.con "App" _ (by decide) (by decide) ?_
+          refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
           intro x hx; cases hx with
           | head =>
-            refine SafeVal.con "Const" _ (by decide) (by decide) ?_
+            refine SafeVal.con "Const" _ (by decide) (by decide) (by decide) ?_
             intro u hu; cases hu with
             | head => exact safeVal_mkNm2 _ _
             | tail _ hu' => cases hu' with
               | head =>
-                refine SafeVal.con "Cons" _ (by decide) (by decide) ?_
+                refine SafeVal.con "Cons" _ (by decide) (by decide) (by decide) ?_
                 intro z hz; cases hz with
-                | head => exact SafeVal.con "Zero" [] (by decide) (by decide) (fun _ h => by cases h)
+                | head => exact SafeVal.con "Zero" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                 | tail _ hz' => cases hz' with
-                  | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (fun _ h => by cases h)
+                  | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                   | tail _ h0 => cases h0
               | tail _ h0 => cases h0
           | tail _ hx' => cases hx' with
@@ -4000,7 +4102,7 @@ private theorem safeVal_strExpandVal {ks : List Nat} :
             | tail _ h0 => cases h0
         | tail _ hw' => cases hw' with
           | head =>
-            refine SafeVal.con "App" _ (by decide) (by decide) ?_
+            refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
             intro x hx; cases hx with
             | head => exact safeVal_constNil _ (safeVal_mkNm2 _ _)
             | tail _ hx' => cases hx' with
@@ -4010,7 +4112,7 @@ private theorem safeVal_strExpandVal {ks : List Nat} :
       | tail _ hv' => cases hv' with
         | head => exact ih
         | tail _ h0 => cases h0
-  refine SafeVal.con "App" _ (by decide) (by decide) ?_
+  refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
   intro v hv; cases hv with
   | head => exact safeVal_constNil _ (safeVal_mkNm2 _ _)
   | tail _ hv' => cases hv' with
@@ -4038,14 +4140,596 @@ private theorem safeVal_str_lit_expand {env cs r : Val} (hcs : NonNegIntList cs)
     have h_exp := O_LIT_1_2.O_LIT_1_str_lit_expand_sound O_END_TO_END.litProg_KCModel env
       (ks.map (fun k : Nat => Val.int ↑k)) ve h_orig
     rcases h_exp with ⟨_, _, rfl⟩
-    refine SafeVal.con "Some" _ (by decide) (by decide) ?_
+    refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
     intro u hu; cases hu with | head => exact safeVal_strExpandVal | tail _ h0 => cases h0
   | conMiss _ _ _ _ _ _ _ _ hm2 =>
     cases hm2 with
     | conHit _ _ _ _ _ _ _ _ _ _ hnone =>
       rcases eval_con_inv hnone with ⟨nvs, hnvs, hr⟩; rw [evalList_0_inv hnvs] at hr; subst hr
-      exact SafeVal.con "None" [] (by decide) (by decide) (fun _ hm => by cases hm)
+      exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ hm => by cases hm)
     | conMiss _ _ _ _ _ _ _ _ hm3 => cases hm3
+
+def encodeIntListExpr : List Int → Expr
+  | [] => Expr.con "Nil" []
+  | c :: rest => Expr.con "Cons" [Expr.int c, encodeIntListExpr rest]
+
+private theorem eval_intList_expr_inv {env : Env} {cs : List Int} {v : Val}
+    (h : Eval prog env (encodeIntListExpr cs) (Result.val v)) :
+    v = declEncodeIntList cs := by
+  induction cs generalizing v with
+  | nil =>
+    simp only [encodeIntListExpr] at h
+    rcases eval_con_inv h with ⟨nvs, hnvs, hr⟩
+    rw [evalList_0_inv hnvs] at hr; exact hr
+  | cons c rest ih =>
+    simp only [encodeIntListExpr] at h
+    rcases eval_con_inv h with ⟨cvs, hcvs, hr⟩
+    rcases evalList_2_inv hcvs with ⟨v1, v2, rfl, h1, h2⟩
+    cases eval_int_eq h1
+    rw [ih h2] at hr; exact hr
+
+private theorem eval_nm2_val {env : Env} {a b : List Int} {v : Val}
+    (h : Eval prog env (Expr.global "nm2" [encodeIntListExpr a, encodeIntListExpr b])
+      (Result.val v)) :
+    v = declMkNm2 a b := by
+  rcases eval_global_inv h with ⟨vs, d, hvs, hl, _, hb⟩
+  have h0 : lookupProg prog "nm2" = some fn_nm2 := rfl
+  rw [h0] at hl; injection hl with hd; subst hd
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  rw [eval_intList_expr_inv h1, eval_intList_expr_inv h2] at hb
+  unfold fn_nm2 at hb; dsimp only at hb
+  rcases eval_con_inv hb with ⟨cvs, hcvs, hr⟩
+  rcases evalList_2_inv hcvs with ⟨p1, p2, rfl, hp1, hp2⟩
+  cases eval_var_eq hp2 rfl
+  rcases eval_con_inv hp1 with ⟨svs, hsvs, hsr⟩
+  rcases evalList_2_inv hsvs with ⟨s1, s2, rfl, hs1, hs2⟩
+  rcases eval_con_inv hs1 with ⟨avs, havs, har⟩
+  rw [evalList_0_inv havs] at har; subst har
+  cases eval_var_eq hs2 rfl; subst hsr; exact hr
+
+private theorem eval_str_name_expr_val {env : Env} {a : List Int} {v : Val}
+    (h : Eval prog env (Expr.con "Str" [Expr.con "Anon" [], encodeIntListExpr a]) (Result.val v)) :
+    v = declMkStrName a := by
+  rcases eval_con_inv h with ⟨svs, hsvs, hr⟩
+  rcases evalList_2_inv hsvs with ⟨s1, s2, rfl, hs1, hs2⟩
+  rcases eval_con_inv hs1 with ⟨avs, havs, har⟩; rw [evalList_0_inv havs] at har; subst har
+  rw [eval_intList_expr_inv hs2] at hr; exact hr
+
+private theorem eval_uint8_type_val {v : Val}
+    (h : Eval prog [] fn_uint8_type.body (Result.val v)) :
+    v = declUInt8TypeVal := by
+  unfold fn_uint8_type at h; dsimp only at h
+  rcases eval_con_inv h with ⟨vs, hvs, rfl⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, hv1, hv2⟩
+  rcases eval_con_inv hv2 with ⟨nvs, hnvs, rfl⟩; rw [evalList_0_inv hnvs]
+  have h1 : v1 = declNameUInt8 := eval_str_name_expr_val (a := [85, 73, 110, 116, 56]) hv1
+  subst h1; rfl
+
+private theorem eval_byte_array_type_val {v : Val}
+    (h : Eval prog [] fn_byte_array_type.body (Result.val v)) :
+    v = declByteArrayTypeVal := by
+  unfold fn_byte_array_type at h; dsimp only at h
+  rcases eval_con_inv h with ⟨vs, hvs, rfl⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, hv1, hv2⟩
+  rcases eval_con_inv hv2 with ⟨nvs, hnvs, rfl⟩; rw [evalList_0_inv hnvs]
+  have h1 : v1 = declNameByteArray :=
+    eval_str_name_expr_val (a := [66, 121, 116, 101, 65, 114, 114, 97, 121]) hv1
+  subst h1; rfl
+
+private theorem eval_uint8_list_eq {bs r : Val}
+    (h : Eval prog [("bs", bs)] fn_uint8_list.body (Result.val r)) :
+    ∃ bsL : List Val, bs = encodeValList bsL ∧ r = declUInt8ListVal bsL := by
+  rcases eval_to_evalN h with ⟨n, hn⟩; clear h
+  induction n using Nat.strongRecOn generalizing bs r with
+  | ind n ih =>
+    unfold fn_uint8_list at hn; dsimp only at hn
+    rcases evalN_letE_inv hn with ⟨m1, hm1, u8v, hu8v, hmc⟩
+    have hu8_eq : u8v = declUInt8TypeVal := by
+      rcases evalN_global_inv hu8v with ⟨_, _, uvs, ud, huvs, hul, _, hub⟩
+      have h0u : lookupProg prog "uint8-type" = some fn_uint8_type := rfl
+      rw [h0u] at hul; injection hul with hud; subst hud
+      rw [evalListN_0_inv huvs] at hub
+      exact eval_uint8_type_val (evalN_to_eval hub)
+    subst hu8_eq
+    rcases evalN_matchE_inv hmc with ⟨m2, hm2, vbs, hvbs, hm⟩
+    cases evalN_var_eq hvbs rfl
+    cases hm with
+    | conHit _ _ _ _ _ _ _ vargs _ heq hlen happ =>
+      rw [vargs_0 hlen] at heq; subst heq
+      rcases evalN_con_inv happ with ⟨_, _, avs, havs, hr⟩
+      rcases evalListN_2_inv havs with ⟨_, _, _, _, a1, a2, rfl, ha1, ha2⟩
+      cases evalN_var_eq ha2 rfl
+      rcases evalN_con_inv ha1 with ⟨_, _, cvs, hcvs, hcr⟩
+      rcases evalListN_2_inv hcvs with ⟨_, _, _, _, c1, c2, rfl, hc1, hc2⟩
+      have hc1_eq : c1 = declNameListNil :=
+        eval_nm2_val (a := [76, 105, 115, 116]) (b := [110, 105, 108]) (evalN_to_eval hc1)
+      subst hc1_eq
+      rcases evalN_con_inv hc2 with ⟨_, _, lvs, hlvs, hlr⟩
+      rcases evalListN_2_inv hlvs with ⟨_, _, _, _, l1, l2, rfl, hl1, hl2⟩
+      rcases evalN_con_inv hl1 with ⟨_, _, zvs, hzvs, hzr⟩; rw [evalListN_0_inv hzvs] at hzr; subst hzr
+      rcases evalN_con_inv hl2 with ⟨_, _, nvs, hnvs, hnr⟩; rw [evalListN_0_inv hnvs] at hnr; subst hnr
+      subst hlr; subst hcr; subst hr
+      exact ⟨[], rfl, rfl⟩
+    | conMiss _ _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit m3 _ _ _ _ _ _ vargs _ heq hlen happ =>
+        rcases vargs_2 hlen with ⟨b, rest, rfl⟩; subst heq
+        rcases evalN_con_inv happ with ⟨m4, hm4, avs, havs, hr⟩
+        rcases evalListN_2_inv havs with ⟨_, mr, _, hmr, a1, a2, rfl, ha1, ha2⟩
+        rcases evalN_global_inv ha2 with ⟨mr1, hmr1, rvs, rd, hrvs, hrl, _, hrb⟩
+        have h0ul : lookupProg prog "uint8-list" = some fn_uint8_list := rfl
+        rw [h0ul] at hrl; injection hrl with hrd; subst hrd
+        rcases evalListN_1_inv hrvs with ⟨_, _, r1, rfl, hr1⟩; cases evalN_var_eq hr1 rfl
+        have hlt : mr1 < n := Nat.lt_trans hmr1 (Nat.lt_trans hmr (Nat.lt_trans hm4
+          (Nat.lt_trans (Nat.lt_succ_self m3) (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm2 hm1)))))
+        rcases ih mr1 hlt hrb with ⟨restL, rfl, rfl⟩
+        rcases evalN_con_inv ha1 with ⟨_, _, bvs, hbvs, hbr⟩
+        rcases evalListN_2_inv hbvs with ⟨_, _, _, _, b1, b2, rfl, hb1, hb2⟩
+        rcases evalN_con_inv hb1 with ⟨_, _, cvs, hcvs, hcr⟩
+        rcases evalListN_2_inv hcvs with ⟨_, _, _, _, c1, c2, rfl, hc1, hc2⟩
+        cases evalN_var_eq hc2 rfl
+        rcases evalN_con_inv hc1 with ⟨_, _, dvs, hdvs, hdr⟩
+        rcases evalListN_2_inv hdvs with ⟨_, _, _, _, d1, d2, rfl, hd1, hd2⟩
+        have hd1_eq : d1 = declNameListCons :=
+          eval_nm2_val (a := [76, 105, 115, 116]) (b := [99, 111, 110, 115]) (evalN_to_eval hd1)
+        subst hd1_eq
+        rcases evalN_con_inv hd2 with ⟨_, _, lvs, hlvs, hlr⟩
+        rcases evalListN_2_inv hlvs with ⟨_, _, _, _, l1, l2, rfl, hl1, hl2⟩
+        rcases evalN_con_inv hl1 with ⟨_, _, zvs, hzvs, hzr⟩; rw [evalListN_0_inv hzvs] at hzr; subst hzr
+        rcases evalN_con_inv hl2 with ⟨_, _, nvs, hnvs, hnr⟩; rw [evalListN_0_inv hnvs] at hnr; subst hnr
+        subst hlr; subst hdr; subst hcr
+        rcases evalN_con_inv hb2 with ⟨_, _, evs, hevs, her⟩
+        rcases evalListN_2_inv hevs with ⟨_, _, _, _, e1, e2, rfl, he1, he2⟩
+        rcases evalN_con_inv he1 with ⟨_, _, fvs, hfvs, hfr⟩
+        rcases evalListN_2_inv hfvs with ⟨_, _, _, _, f1, f2, rfl, hf1, hf2⟩
+        have hf1_eq : f1 = declNameUInt8OfNat :=
+          eval_nm2_val (a := [85, 73, 110, 116, 56]) (b := [111, 102, 78, 97, 116]) (evalN_to_eval hf1)
+        subst hf1_eq
+        rcases evalN_con_inv hf2 with ⟨_, _, nvs', hnvs', hnr'⟩; rw [evalListN_0_inv hnvs'] at hnr'; subst hnr'
+        subst hfr
+        rcases evalN_con_inv he2 with ⟨_, _, gvs, hgvs, hgr⟩
+        rcases evalListN_1_inv hgvs with ⟨_, _, g1, rfl, hg1⟩; cases evalN_var_eq hg1 rfl
+        subst hgr; subst her; subst hbr; subst hr
+        exact ⟨b :: restL, rfl, rfl⟩
+      | conMiss _ _ _ _ _ _ _ _ _ hm3 => cases hm3
+
+private theorem eval_byte_array_data_expand_eq {bs r : Val}
+    (h : Eval prog [("bs", bs)] fn_byte_array_data_expand.body (Result.val r)) :
+    ∃ bsL : List Val, bs = encodeValList bsL ∧ r = declByteArrayDataExpandVal bsL := by
+  unfold fn_byte_array_data_expand at h; dsimp only at h
+  rcases eval_letE_inv h with ⟨u8v, hu8v, happ⟩
+  have hu8_eq : u8v = declUInt8TypeVal := by
+    rcases eval_global_inv hu8v with ⟨uvs, ud, huvs, hul, _, hub⟩
+    have h0u : lookupProg prog "uint8-type" = some fn_uint8_type := rfl
+    rw [h0u] at hul; injection hul with hud; subst hud
+    rw [evalList_0_inv huvs] at hub
+    exact eval_uint8_type_val hub
+  subst hu8_eq
+  rcases eval_con_inv happ with ⟨avs, havs, hr⟩
+  rcases evalList_2_inv havs with ⟨a1, a2, rfl, ha1, ha2⟩
+  rcases eval_con_inv ha1 with ⟨bvs, hbvs, hbr⟩
+  rcases evalList_2_inv hbvs with ⟨b1, b2, rfl, hb1, hb2⟩
+  cases eval_var_eq hb2 rfl
+  rcases eval_con_inv hb1 with ⟨cvs, hcvs, hcr⟩
+  rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+  have hc1_eq : c1 = declNameArrayMk :=
+    eval_nm2_val (a := [65, 114, 114, 97, 121]) (b := [109, 107]) hc1
+  subst hc1_eq
+  rcases eval_con_inv hc2 with ⟨lvs, hlvs, hlr⟩
+  rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2⟩
+  rcases eval_con_inv hl1 with ⟨zvs, hzvs, hzr⟩; rw [evalList_0_inv hzvs] at hzr; subst hzr
+  rcases eval_con_inv hl2 with ⟨nvs, hnvs, hnr⟩; rw [evalList_0_inv hnvs] at hnr; subst hnr
+  subst hlr; subst hcr; subst hbr
+  rcases eval_global_inv ha2 with ⟨uvs, ud, huvs, hul, _, hub⟩
+  have h0ul : lookupProg prog "uint8-list" = some fn_uint8_list := rfl
+  rw [h0ul] at hul; injection hul with hud; subst hud
+  rcases evalList_1_inv huvs with ⟨u1, rfl, hu1⟩; cases eval_var_eq hu1 rfl
+  rcases eval_uint8_list_eq hub with ⟨bsL, rfl, rfl⟩
+  subst hr; exact ⟨bsL, rfl, rfl⟩
+
+private theorem safeVal_declEncodeIntList (cs : List Int) : SafeVal (declEncodeIntList cs) := by
+  induction cs with
+  | nil => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+  | cons c rest ih =>
+    refine SafeVal.con "Cons" [Val.int c, declEncodeIntList rest] (by decide) (by decide) (by decide) ?_
+    intro v hv; cases hv with | head => exact SafeVal.int _ | tail _ hv' => cases hv' with | head => exact ih | tail _ h0 => cases h0
+
+private theorem safeVal_declMkStrName (a : List Int) : SafeVal (declMkStrName a) := by
+  refine SafeVal.con "Str" _ (by decide) (by decide) (by decide) ?_
+  intro u hu; cases hu with
+  | head => exact SafeVal.con "Anon" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+  | tail _ hu' => cases hu' with | head => exact safeVal_declEncodeIntList a | tail _ h0 => cases h0
+
+private theorem safeVal_declMkNm2 (a b : List Int) : SafeVal (declMkNm2 a b) := by
+  refine SafeVal.con "Str" _ (by decide) (by decide) (by decide) ?_
+  intro v hv; cases hv with
+  | head => exact safeVal_declMkStrName a
+  | tail _ hv' => cases hv' with | head => exact safeVal_declEncodeIntList b | tail _ h0 => cases h0
+
+private theorem safeVal_declConstZero (nm : Val) (hnm : SafeVal nm) :
+    SafeVal (Val.con "Const" [nm, Val.con "Cons" [Val.con "Zero" [], Val.con "Nil" []]]) := by
+  refine SafeVal.con "Const" _ (by decide) (by decide) (by decide) ?_
+  intro u hu; cases hu with
+  | head => exact hnm
+  | tail _ hu' => cases hu' with
+    | head =>
+      refine SafeVal.con "Cons" _ (by decide) (by decide) (by decide) ?_
+      intro w hw; cases hw with
+      | head => exact SafeVal.con "Zero" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+      | tail _ hw' => cases hw' with
+        | head => exact SafeVal.con "Nil" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+        | tail _ h0 => cases h0
+    | tail _ h0 => cases h0
+
+private theorem safeVal_byteArrayDataExpandVal {ks : List Nat} :
+    SafeVal (declByteArrayDataExpandVal (ks.map (fun k : Nat => Val.int ↑k))) := by
+  have hu8 : SafeVal declUInt8TypeVal := safeVal_constNil _ (safeVal_declMkStrName _)
+  have hul : ∀ ls : List Nat, SafeVal (declUInt8ListVal (ls.map (fun k : Nat => Val.int ↑k))) := by
+    intro ls
+    induction ls with
+    | nil =>
+      refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+      intro v hv; cases hv with
+      | head => exact safeVal_declConstZero _ (safeVal_declMkNm2 _ _)
+      | tail _ hv' => cases hv' with | head => exact hu8 | tail _ h0 => cases h0
+    | cons b rest ih =>
+      refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+      intro v hv; cases hv with
+      | head =>
+        refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+        intro w hw; cases hw with
+        | head =>
+          refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+          intro x hx; cases hx with
+          | head => exact safeVal_declConstZero _ (safeVal_declMkNm2 _ _)
+          | tail _ hx' => cases hx' with | head => exact hu8 | tail _ h0 => cases h0
+        | tail _ hw' => cases hw' with
+          | head =>
+            refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+            intro x hx; cases hx with
+            | head => exact safeVal_constNil _ (safeVal_declMkNm2 _ _)
+            | tail _ hx' => cases hx' with | head => exact SafeVal.natLit b | tail _ h0 => cases h0
+          | tail _ h0 => cases h0
+      | tail _ hv' => cases hv' with | head => exact ih | tail _ h0 => cases h0
+  refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+  intro v hv; cases hv with
+  | head =>
+    refine SafeVal.con "App" _ (by decide) (by decide) (by decide) ?_
+    intro w hw; cases hw with
+    | head => exact safeVal_declConstZero _ (safeVal_declMkNm2 _ _)
+    | tail _ hw' => cases hw' with | head => exact hu8 | tail _ h0 => cases h0
+  | tail _ hv' => cases hv' with | head => exact hul ks | tail _ h0 => cases h0
+
+private theorem safeVal_byte_array_data_expand {bs r : Val} (hbs : NonNegIntList bs)
+    (h : Eval prog [("bs", bs)] fn_byte_array_data_expand.body (Result.val r)) :
+    SafeVal r := by
+  rcases nonNegIntList_to_list hbs with ⟨ks, rfl⟩
+  rcases eval_byte_array_data_expand_eq h with ⟨bsL, heq, rfl⟩
+  have hL := encodeValList_inj heq
+  subst hL
+  exact safeVal_byteArrayDataExpandVal
+
+private theorem eval_prim_int_bin {env : Env} {op : String} {e1 e2 : Expr} {a b : Int} {r : Val}
+    (h : Eval prog env (Expr.prim op [e1, e2]) (Result.val r))
+    (h1 : ∀ v, Eval prog env e1 (Result.val v) → v = Val.int a)
+    (h2 : ∀ v, Eval prog env e2 (Result.val v) → v = Val.int b) :
+    evalPrim op [Val.int a, Val.int b] = Result.val r := by
+  rcases eval_prim_inv h with ⟨vs, hvs, hp⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, hv1, hv2⟩
+  rw [h1 v1 hv1, h2 v2 hv2] at hp; exact hp
+
+private theorem eval_utf8_encode_cp_eq {cv tailv r : Val} {tail : List Int}
+    (htail : tailv = declEncodeIntList tail)
+    (h : Eval prog [("c", cv), ("tail", tailv)] fn_utf8_encode_cp.body (Result.val r)) :
+    ∃ c : Int, cv = Val.int c ∧ r = declEncodeIntList (declUtf8EncodeCp c tail) := by
+  subst htail
+  unfold fn_utf8_encode_cp at h; dsimp only at h
+  rcases eval_matchE_inv h with ⟨vc1, hvc1, hmc1⟩
+  rcases eval_prim_inv hvc1 with ⟨pvs1, hpvs1, hp1⟩
+  rcases evalList_2_inv hpvs1 with ⟨p1a, p1b, rfl, hp1a, hp1b⟩
+  cases eval_var_eq hp1a rfl; cases eval_int_eq hp1b
+  cases cv with
+  | con _ _ => simp [evalPrim, typeError] at hp1
+  | closure _ _ _ => simp [evalPrim, typeError] at hp1
+  | int c =>
+    refine ⟨c, rfl, ?_⟩
+    simp [evalPrim] at hp1; subst hp1
+    unfold declUtf8EncodeCp
+    by_cases h128 : c < 128
+    · simp only [h128, ↓reduceIte, boolVal, decide_true] at hmc1 ⊢
+      cases hmc1 with
+      | conHit _ _ _ _ _ _ _ va _ hl hb =>
+        rw [vargs_0 hl] at hb
+        rcases eval_con_inv hb with ⟨cvs, hcvs, hr⟩
+        rcases evalList_2_inv hcvs with ⟨x1, x2, rfl, hx1, hx2⟩
+        cases eval_var_eq hx1 rfl; cases eval_var_eq hx2 rfl; exact hr
+      | conMiss _ _ _ _ _ _ _ hm _ => exact absurd rfl (hm [] rfl)
+    · simp only [h128, ↓reduceIte, boolVal, decide_false] at hmc1 ⊢
+      cases hmc1 with
+      | conHit _ _ _ _ _ _ _ _ heq _ _ => simp at heq
+      | conMiss _ _ _ _ _ _ _ _ hmc1' =>
+        cases hmc1' with
+        | conHit _ _ _ _ _ _ _ va _ hl h2 =>
+          rw [vargs_0 hl] at h2
+          rcases eval_matchE_inv h2 with ⟨vc2, hvc2, hmc2⟩
+          rcases eval_prim_inv hvc2 with ⟨pvs2, hpvs2, hp2⟩
+          rcases evalList_2_inv hpvs2 with ⟨p2a, p2b, rfl, hp2a, hp2b⟩
+          cases eval_var_eq hp2a rfl; cases eval_int_eq hp2b
+          simp [evalPrim] at hp2; subst hp2
+          by_cases h2048 : c < 2048
+          · simp only [h2048, ↓reduceIte, boolVal, decide_true] at hmc2 ⊢
+            cases hmc2 with
+            | conHit _ _ _ _ _ _ _ va2 _ hl2 hb2 =>
+              rw [vargs_0 hl2] at hb2
+              rcases eval_con_inv hb2 with ⟨cvs, hcvs, hr⟩
+              rcases evalList_2_inv hcvs with ⟨b1, t1, rfl, hb1, ht1⟩
+              have hb1_eq : b1 = Val.int (192 + Int.ediv c 64) := by
+                have hp := eval_prim_int_bin hb1 (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                  have hp' := eval_prim_int_bin hv (fun _ hu => eval_var_eq hu rfl) (fun _ hu => eval_int_eq hu)
+                  simp [evalPrim] at hp'; exact hp'.symm)
+                simp [evalPrim] at hp; exact hp.symm
+              rcases eval_con_inv ht1 with ⟨cvs2, hcvs2, ht1r⟩
+              rcases evalList_2_inv hcvs2 with ⟨b2, t2, rfl, hb2', ht2⟩
+              cases eval_var_eq ht2 rfl
+              have hb2_eq : b2 = Val.int (128 + Int.emod c 64) := by
+                have hp := eval_prim_int_bin hb2' (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                  have hp' := eval_prim_int_bin hv (fun _ hu => eval_var_eq hu rfl) (fun _ hu => eval_int_eq hu)
+                  simp [evalPrim] at hp'; exact hp'.symm)
+                simp [evalPrim] at hp; exact hp.symm
+              subst hb1_eq; subst hb2_eq; subst ht1r; exact hr
+            | conMiss _ _ _ _ _ _ _ hm _ => exact absurd rfl (hm [] rfl)
+          · simp only [h2048, ↓reduceIte, boolVal, decide_false] at hmc2 ⊢
+            cases hmc2 with
+            | conHit _ _ _ _ _ _ _ _ heq _ _ => simp at heq
+            | conMiss _ _ _ _ _ _ _ _ hmc2' =>
+              cases hmc2' with
+              | conHit _ _ _ _ _ _ _ va2 _ hl2 h3 =>
+                rw [vargs_0 hl2] at h3
+                rcases eval_matchE_inv h3 with ⟨vc3, hvc3, hmc3⟩
+                rcases eval_prim_inv hvc3 with ⟨pvs3, hpvs3, hp3⟩
+                rcases evalList_2_inv hpvs3 with ⟨p3a, p3b, rfl, hp3a, hp3b⟩
+                cases eval_var_eq hp3a rfl; cases eval_int_eq hp3b
+                simp [evalPrim] at hp3; subst hp3
+                by_cases h65536 : c < 65536
+                · simp only [h65536, ↓reduceIte, boolVal, decide_true] at hmc3 ⊢
+                  cases hmc3 with
+                  | conHit _ _ _ _ _ _ _ va3 _ hl3 hb3 =>
+                    rw [vargs_0 hl3] at hb3
+                    rcases eval_con_inv hb3 with ⟨cvs, hcvs, hr⟩
+                    rcases evalList_2_inv hcvs with ⟨b1, t1, rfl, hb1, ht1⟩
+                    have hb1_eq : b1 = Val.int (224 + Int.ediv c 4096) := by
+                      have hp := eval_prim_int_bin hb1 (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                        have hp' := eval_prim_int_bin hv (fun _ hu => eval_var_eq hu rfl) (fun _ hu => eval_int_eq hu)
+                        simp [evalPrim] at hp'; exact hp'.symm)
+                      simp [evalPrim] at hp; exact hp.symm
+                    rcases eval_con_inv ht1 with ⟨cvs2, hcvs2, ht1r⟩
+                    rcases evalList_2_inv hcvs2 with ⟨b2, t2, rfl, hb2', ht2⟩
+                    have hb2_eq : b2 = Val.int (128 + Int.emod (Int.ediv c 64) 64) := by
+                      have hp := eval_prim_int_bin hb2' (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                        have hp' := eval_prim_int_bin hv (fun _ hu => by
+                          have hp'' := eval_prim_int_bin hu (fun _ hw => eval_var_eq hw rfl) (fun _ hw => eval_int_eq hw)
+                          simp [evalPrim] at hp''; exact hp''.symm) (fun _ hu => eval_int_eq hu)
+                        simp [evalPrim] at hp'; exact hp'.symm)
+                      simp [evalPrim] at hp; exact hp.symm
+                    rcases eval_con_inv ht2 with ⟨cvs3, hcvs3, ht2r⟩
+                    rcases evalList_2_inv hcvs3 with ⟨b3, t3, rfl, hb3', ht3⟩
+                    cases eval_var_eq ht3 rfl
+                    have hb3_eq : b3 = Val.int (128 + Int.emod c 64) := by
+                      have hp := eval_prim_int_bin hb3' (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                        have hp' := eval_prim_int_bin hv (fun _ hu => eval_var_eq hu rfl) (fun _ hu => eval_int_eq hu)
+                        simp [evalPrim] at hp'; exact hp'.symm)
+                      simp [evalPrim] at hp; exact hp.symm
+                    subst hb1_eq; subst hb2_eq; subst hb3_eq; subst ht2r; subst ht1r; exact hr
+                  | conMiss _ _ _ _ _ _ _ hm _ => exact absurd rfl (hm [] rfl)
+                · simp only [h65536, ↓reduceIte, boolVal, decide_false] at hmc3 ⊢
+                  cases hmc3 with
+                  | conHit _ _ _ _ _ _ _ _ heq _ _ => simp at heq
+                  | conMiss _ _ _ _ _ _ _ _ hmc3' =>
+                    cases hmc3' with
+                    | conHit _ _ _ _ _ _ _ va3 _ hl3 hb4 =>
+                      rw [vargs_0 hl3] at hb4
+                      rcases eval_con_inv hb4 with ⟨cvs, hcvs, hr⟩
+                      rcases evalList_2_inv hcvs with ⟨b1, t1, rfl, hb1, ht1⟩
+                      have hb1_eq : b1 = Val.int (240 + Int.ediv c 262144) := by
+                        have hp := eval_prim_int_bin hb1 (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                          have hp' := eval_prim_int_bin hv (fun _ hu => eval_var_eq hu rfl) (fun _ hu => eval_int_eq hu)
+                          simp [evalPrim] at hp'; exact hp'.symm)
+                        simp [evalPrim] at hp; exact hp.symm
+                      rcases eval_con_inv ht1 with ⟨cvs2, hcvs2, ht1r⟩
+                      rcases evalList_2_inv hcvs2 with ⟨b2, t2, rfl, hb2', ht2⟩
+                      have hb2_eq : b2 = Val.int (128 + Int.emod (Int.ediv c 4096) 64) := by
+                        have hp := eval_prim_int_bin hb2' (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                          have hp' := eval_prim_int_bin hv (fun _ hu => by
+                            have hp'' := eval_prim_int_bin hu (fun _ hw => eval_var_eq hw rfl) (fun _ hw => eval_int_eq hw)
+                            simp [evalPrim] at hp''; exact hp''.symm) (fun _ hu => eval_int_eq hu)
+                          simp [evalPrim] at hp'; exact hp'.symm)
+                        simp [evalPrim] at hp; exact hp.symm
+                      rcases eval_con_inv ht2 with ⟨cvs3, hcvs3, ht2r⟩
+                      rcases evalList_2_inv hcvs3 with ⟨b3, t3, rfl, hb3', ht3⟩
+                      have hb3_eq : b3 = Val.int (128 + Int.emod (Int.ediv c 64) 64) := by
+                        have hp := eval_prim_int_bin hb3' (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                          have hp' := eval_prim_int_bin hv (fun _ hu => by
+                            have hp'' := eval_prim_int_bin hu (fun _ hw => eval_var_eq hw rfl) (fun _ hw => eval_int_eq hw)
+                            simp [evalPrim] at hp''; exact hp''.symm) (fun _ hu => eval_int_eq hu)
+                          simp [evalPrim] at hp'; exact hp'.symm)
+                        simp [evalPrim] at hp; exact hp.symm
+                      rcases eval_con_inv ht3 with ⟨cvs4, hcvs4, ht3r⟩
+                      rcases evalList_2_inv hcvs4 with ⟨b4, t4, rfl, hb4', ht4⟩
+                      cases eval_var_eq ht4 rfl
+                      have hb4_eq : b4 = Val.int (128 + Int.emod c 64) := by
+                        have hp := eval_prim_int_bin hb4' (fun _ hv => eval_int_eq hv) (fun _ hv => by
+                          have hp' := eval_prim_int_bin hv (fun _ hu => eval_var_eq hu rfl) (fun _ hu => eval_int_eq hu)
+                          simp [evalPrim] at hp'; exact hp'.symm)
+                        simp [evalPrim] at hp; exact hp.symm
+                      subst hb1_eq; subst hb2_eq; subst hb3_eq; subst hb4_eq
+                      subst ht3r; subst ht2r; subst ht1r; exact hr
+                    | conMiss _ _ _ _ _ _ _ hm _ => exact absurd rfl (hm [] rfl)
+              | conMiss _ _ _ _ _ _ _ hm _ => exact absurd rfl (hm [] rfl)
+        | conMiss _ _ _ _ _ _ _ hm _ => exact absurd rfl (hm [] rfl)
+
+private theorem eval_utf8_encode_eq {cs r : Val}
+    (h : Eval prog [("cs", cs)] fn_utf8_encode.body (Result.val r)) :
+    ∃ csL : List Int, cs = declEncodeIntList csL ∧ r = declEncodeIntList (declUtf8Encode csL) := by
+  rcases eval_to_evalN h with ⟨n, hn⟩; clear h
+  induction n using Nat.strongRecOn generalizing cs r with
+  | ind n ih =>
+    unfold fn_utf8_encode at hn; dsimp only at hn
+    rcases evalN_matchE_inv hn with ⟨m1, hm1, vcs, hvcs, hm⟩
+    cases evalN_var_eq hvcs rfl
+    cases hm with
+    | conHit _ _ _ _ _ _ _ vargs _ heq hlen hnil =>
+      rw [vargs_0 hlen] at heq; subst heq
+      rcases evalN_con_inv hnil with ⟨_, _, nvs, hnvs, hr⟩; rw [evalListN_0_inv hnvs] at hr; subst hr
+      exact ⟨[], rfl, rfl⟩
+    | conMiss _ _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit m2 _ _ _ _ _ _ vargs _ heq hlen hcp =>
+        rcases vargs_2 hlen with ⟨c, rest, rfl⟩; subst heq
+        rcases evalN_global_inv hcp with ⟨m3, hm3, cpvs, cpd, hcpvs, hcpl, _, hcpb⟩
+        have h0cp : lookupProg prog "utf8-encode-cp" = some fn_utf8_encode_cp := rfl
+        rw [h0cp] at hcpl; injection hcpl with hcpd; subst hcpd
+        rcases evalListN_2_inv hcpvs with ⟨_, m4, _, hm4, v1, v2, rfl, hv1, hv2⟩
+        cases evalN_var_eq hv1 rfl
+        rcases evalN_global_inv hv2 with ⟨m5, hm5, evs, ed, hevs, hel, _, heb⟩
+        have h0e : lookupProg prog "utf8-encode" = some fn_utf8_encode := rfl
+        rw [h0e] at hel; injection hel with hed; subst hed
+        rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
+        have hlt : m5 < n := Nat.lt_trans hm5 (Nat.lt_trans hm4 (Nat.lt_trans hm3
+          (Nat.lt_trans (Nat.lt_succ_self m2) (Nat.lt_trans (Nat.lt_succ_self _) hm1))))
+        rcases ih m5 hlt heb with ⟨restL, rfl, rfl⟩
+        rcases eval_utf8_encode_cp_eq rfl (evalN_to_eval hcpb) with ⟨ci, rfl, rfl⟩
+        exact ⟨ci :: restL, rfl, rfl⟩
+      | conMiss _ _ _ _ _ _ _ _ _ hm3 => cases hm3
+
+private theorem declUtf8EncodeCp_nonneg {c : Int} (hc : 0 ≤ c) {ts : List Int}
+    (ht : ∀ t ∈ ts, 0 ≤ t) : ∀ b ∈ declUtf8EncodeCp c ts, 0 ≤ b := by
+  intro b hb
+  unfold declUtf8EncodeCp at hb
+  split at hb
+  · cases hb with | head => exact hc | tail _ h => exact ht b h
+  · split at hb
+    · cases hb with
+      | head => exact Int.add_nonneg (by decide) (Int.ediv_nonneg hc (by decide))
+      | tail _ h1 => cases h1 with
+        | head => exact Int.add_nonneg (by decide) (Int.emod_nonneg c (by decide))
+        | tail _ h2 => exact ht b h2
+    · split at hb
+      · cases hb with
+        | head => exact Int.add_nonneg (by decide) (Int.ediv_nonneg hc (by decide))
+        | tail _ h1 => cases h1 with
+          | head => exact Int.add_nonneg (by decide) (Int.emod_nonneg (Int.ediv c 64) (by decide))
+          | tail _ h2 => cases h2 with
+            | head => exact Int.add_nonneg (by decide) (Int.emod_nonneg c (by decide))
+            | tail _ h3 => exact ht b h3
+      · cases hb with
+        | head => exact Int.add_nonneg (by decide) (Int.ediv_nonneg hc (by decide))
+        | tail _ h1 => cases h1 with
+          | head => exact Int.add_nonneg (by decide) (Int.emod_nonneg (Int.ediv c 4096) (by decide))
+          | tail _ h2 => cases h2 with
+            | head => exact Int.add_nonneg (by decide) (Int.emod_nonneg (Int.ediv c 64) (by decide))
+            | tail _ h3 => cases h3 with
+              | head => exact Int.add_nonneg (by decide) (Int.emod_nonneg c (by decide))
+              | tail _ h4 => exact ht b h4
+
+private theorem declUtf8Encode_nonneg {cs : List Int} (h : ∀ c ∈ cs, 0 ≤ c) :
+    ∀ b ∈ declUtf8Encode cs, 0 ≤ b := by
+  induction cs with
+  | nil => intro _ hb; cases hb
+  | cons c rest ih =>
+    exact declUtf8EncodeCp_nonneg (h c (List.Mem.head _)) (ih (fun x hx => h x (List.Mem.tail _ hx)))
+
+private theorem nonNegIntList_of_all_nonneg {bs : List Int} (h : ∀ b ∈ bs, 0 ≤ b) :
+    NonNegIntList (declEncodeIntList bs) := by
+  induction bs with
+  | nil => exact NonNegIntList.nil
+  | cons b rest ih =>
+    have hb : 0 ≤ b := h b (List.Mem.head _)
+    have hbeq : b = ↑b.toNat := by omega
+    rw [declEncodeIntList, hbeq]
+    exact NonNegIntList.cons b.toNat _ (ih (fun x hx => h x (List.Mem.tail _ hx)))
+
+private theorem nonNegIntList_declEncodeIntList_inv {csL : List Int}
+    (h : NonNegIntList (declEncodeIntList csL)) : ∀ c ∈ csL, 0 ≤ c := by
+  induction csL with
+  | nil => intro _ hm; cases hm
+  | cons c rest ih =>
+    generalize heq : declEncodeIntList (c :: rest) = v at h
+    cases h with
+    | nil => simp [declEncodeIntList] at heq
+    | cons k rest' hrest =>
+      simp only [declEncodeIntList] at heq
+      injection heq with _ hargs; injection hargs with hc htl; injection htl with htl' _
+      injection hc with hc'; subst hc'; subst htl'
+      intro x hx
+      cases hx with
+      | head => omega
+      | tail _ hx' => exact ih hrest x hx'
+
+private theorem eval_utf8_encode_nonneg {cs r : Val} (hcs : NonNegIntList cs)
+    (h : Eval prog [("cs", cs)] fn_utf8_encode.body (Result.val r)) :
+    NonNegIntList r := by
+  rcases eval_utf8_encode_eq h with ⟨csL, rfl, rfl⟩
+  exact nonNegIntList_of_all_nonneg (declUtf8Encode_nonneg (nonNegIntList_declEncodeIntList_inv hcs))
+
+private theorem eval_nth_byte_eq : ∀ {bs : List Nat} {idx : Nat} {r : Val},
+    Eval prog [("bs", encodeValList (bs.map (fun k : Nat => Val.int ↑k))), ("i", Val.int ↑idx)]
+      fn_nth_byte.body (Result.val r) →
+    r = Val.int ↑(bs.getD idx 0) := by
+  intro bs
+  induction bs with
+  | nil =>
+    intro idx r h
+    unfold fn_nth_byte at h; dsimp only at h
+    rcases eval_matchE_inv h with ⟨vbs, hvbs, hm⟩; cases eval_var_eq hvbs rfl
+    cases hm with
+    | conHit _ _ _ _ _ _ _ _ _ _ hz => exact eval_int_eq hz
+    | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [] rfl)
+  | cons b rest ih =>
+    intro idx r h
+    unfold fn_nth_byte at h; dsimp only at h
+    rcases eval_matchE_inv h with ⟨vbs, hvbs, hm⟩; cases eval_var_eq hvbs rfl
+    cases hm with
+    | conHit _ _ _ _ _ _ _ _ heq _ _ => simp [encodeValList] at heq
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ _ vargs heq hlen hif =>
+        rcases vargs_2 hlen with ⟨b', rest', rfl⟩
+        injection heq with _ hargs; injection hargs with hb' hrest'
+        injection hrest' with hrest''; subst hb'; subst hrest''
+        rcases eval_matchE_inv hif with ⟨veq, hveq, hmeq⟩
+        rcases eval_prim_inv hveq with ⟨pvs, hpvs, hp⟩
+        rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+        cases eval_var_eq hp1 rfl; cases eval_int_eq hp2
+        simp [evalPrim] at hp; subst hp
+        cases idx with
+        | zero =>
+          simp [boolVal] at hmeq
+          cases hmeq with
+          | conHit _ _ _ _ _ _ _ _ _ _ hret =>
+            cases eval_var_eq hret rfl; rfl
+          | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [] rfl)
+        | succ j =>
+          simp [boolVal] at hmeq
+          cases hmeq with
+          | conHit _ _ _ _ _ _ _ _ heq' _ _ =>
+            split at heq'
+            · omega
+            · simp at heq'
+          | conMiss _ _ _ _ _ _ _ _ hmeq2 =>
+            cases hmeq2 with
+            | conHit _ _ _ _ _ _ _ _ _ _ hrec =>
+              rcases eval_global_inv hrec with ⟨rvs, rd, hrvs, hrl, _, hrb⟩
+              have h0nb : lookupProg prog "nth-byte" = some fn_nth_byte := rfl
+              rw [h0nb] at hrl; injection hrl with hrd; subst hrd
+              rcases evalList_2_inv hrvs with ⟨r1, r2, rfl, hr1, hr2⟩
+              cases eval_var_eq hr1 rfl
+              rcases eval_prim_inv hr2 with ⟨svs, hsvs, hsp⟩
+              rcases evalList_2_inv hsvs with ⟨s1, s2, rfl, hs1, hs2⟩
+              cases eval_var_eq hs1 rfl; cases eval_int_eq hs2
+              simp [evalPrim] at hsp; subst hsp
+              exact ih hrb
+            | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [] rfl)
+      | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [Val.int ↑b, encodeValList (rest.map (fun k : Nat => Val.int ↑k))] rfl)
 
 private theorem evalN_whnf_nat_value_nonneg {n : Nat} {s e r : Val}
     (hwhnf : ∀ {m : Nat} {w : Val}, m < n →
@@ -4091,19 +4775,22 @@ private theorem evalN_whnf_nat_value_nonneg {n : Nat} {s e r : Val}
         rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
 
 private theorem exprSafe_con_other {natVars strVars : List String} {tag : String} {args : List Expr}
-    (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit")
+    (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") (h3 : tag ≠ "ByteArrayLit")
     (h : exprSafe natVars strVars (Expr.con tag args) = true) :
     exprListSafe natVars strVars args = true := by
   unfold exprSafe at h
   cases htag1 : (tag == "NatLit")
   · cases htag2 : (tag == "StrLit")
-    · simp [h1] at h; exact h
+    · cases htag3 : (tag == "ByteArrayLit")
+      · simp [h1, h3] at h; exact h
+      · exact absurd (eq_of_beq htag3) h3
     · exact absurd (eq_of_beq htag2) h2
   · exact absurd (eq_of_beq htag1) h1
 
 private theorem clauseListSafe_con_other {natVars strVars : List String}
     {tag : String} {vars : List String} {body : Expr} {rest : List Clause}
     (h1 : tag ≠ "NatLit" ∨ vars.length ≠ 1) (h2 : tag ≠ "StrLit" ∨ vars.length ≠ 1)
+    (h3 : tag ≠ "ByteArrayLit" ∨ vars.length ≠ 1)
     (h : clauseListSafe natVars strVars (Clause.con tag vars body :: rest) = true) :
     exprSafe (natVars.filter (fun w => !vars.contains w))
       (strVars.filter (fun w => !vars.contains w)) body = true := by
@@ -4111,20 +4798,25 @@ private theorem clauseListSafe_con_other {natVars strVars : List String}
     intro ⟨a, b⟩; rcases h1 with h1 | h1; exact h1 a; exact h1 b
   have hnot2 : ¬ (tag = "StrLit" ∧ vars.length = 1) := by
     intro ⟨a, b⟩; rcases h2 with h2 | h2; exact h2 a; exact h2 b
+  have hnot3 : ¬ (tag = "ByteArrayLit" ∧ vars.length = 1) := by
+    intro ⟨a, b⟩; rcases h3 with h3 | h3; exact h3 a; exact h3 b
   match tag, vars with
   | "NatLit", [_] => exact absurd ⟨rfl, rfl⟩ hnot1
   | "StrLit", [_] => exact absurd ⟨rfl, rfl⟩ hnot2
+  | "ByteArrayLit", [_] => exact absurd ⟨rfl, rfl⟩ hnot3
   | tag, [] => simp only [clauseListSafe, Bool.and_eq_true] at h; exact h.1
   | tag, _ :: _ :: _ => simp only [clauseListSafe, Bool.and_eq_true] at h; exact h.1
   | tag, [x] =>
     have ht1 : tag ≠ "NatLit" := fun ht => hnot1 ⟨ht, rfl⟩
     have ht2 : tag ≠ "StrLit" := fun ht => hnot2 ⟨ht, rfl⟩
+    have ht3 : tag ≠ "ByteArrayLit" := fun ht => hnot3 ⟨ht, rfl⟩
     unfold clauseListSafe at h
     split at h
     · rename_i heq; cases heq
     · rename_i heq; injection heq with hcl; cases hcl
     · rename_i heq; injection heq with hcl; injection hcl with htag _; exact absurd htag ht1
     · rename_i heq; injection heq with hcl; injection hcl with htag _; exact absurd htag ht2
+    · rename_i heq; injection heq with hcl; injection hcl with htag _; exact absurd htag ht3
     · rename_i heq; injection heq with hcl _; injection hcl with _ hvs hb
       subst hvs; subst hb; exact (Bool.and_eq_true _ _ |>.mp h).1
 
@@ -4138,6 +4830,7 @@ private theorem clauseListSafe_tail {natVars strVars : List String}
     unfold clauseListSafe at h
     split at h
     · rename_i heq; cases heq
+    · rename_i heq; injection heq with _ hrest; subst hrest; exact (Bool.and_eq_true _ _ |>.mp h).2
     · rename_i heq; injection heq with _ hrest; subst hrest; exact (Bool.and_eq_true _ _ |>.mp h).2
     · rename_i heq; injection heq with _ hrest; subst hrest; exact (Bool.and_eq_true _ _ |>.mp h).2
     · rename_i heq; injection heq with _ hrest; subst hrest; exact (Bool.and_eq_true _ _ |>.mp h).2
@@ -4222,9 +4915,44 @@ private theorem evalN_safe :
           | [Expr.call _ _] | _ :: _ :: _ => simp [exprSafe] at hsafe
         · by_cases hsl : tag = "StrLit"
           · subst hsl; simp [exprSafe] at hsafe
-          · have hlsafe : exprListSafe natVars strVars args = true :=
-              exprSafe_con_other hnl hsl hsafe
-            exact SafeVal.con tag vs hnl hsl ((ih m hlt).2.1 hlsafe henv hargs)
+          · by_cases hbal : tag = "ByteArrayLit"
+            · subst hbal
+              match args with
+              | [Expr.global "utf8-encode" [Expr.var x]] =>
+                simp only [exprSafe] at hsafe
+                rcases evalListN_1_inv hargs with ⟨_, _, v1, rfl, hv1⟩
+                rcases evalN_global_inv hv1 with ⟨_, _, evs, ed, hevs, hel, _, heb⟩
+                have h0u : lookupProg prog "utf8-encode" = some fn_utf8_encode := rfl
+                rw [h0u] at hel; injection hel with hed; subst hed
+                rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩
+                rcases henv.2.2 x hsafe with ⟨cs, hcsx, hnn⟩
+                cases evalN_var_eq he1 hcsx
+                exact SafeVal.byteArrayLit v1 (eval_utf8_encode_nonneg hnn (evalN_to_eval heb))
+              | [] => simp [exprSafe] at hsafe
+              | [Expr.int _] | [Expr.var _] | [Expr.con _ _] | [Expr.prim _ _]
+              | [Expr.lam _ _] | [Expr.letE _ _ _] | [Expr.abort _ _] | [Expr.matchE _ _]
+              | [Expr.call _ _] | _ :: _ :: _ => simp [exprSafe] at hsafe
+              | [Expr.global g' gargs] =>
+                by_cases hg' : g' = "utf8-encode"
+                · subst hg'
+                  match gargs with
+                  | [Expr.var x] =>
+                    simp only [exprSafe] at hsafe
+                    rcases evalListN_1_inv hargs with ⟨_, _, v1, rfl, hv1⟩
+                    rcases evalN_global_inv hv1 with ⟨_, _, evs, ed, hevs, hel, _, heb⟩
+                    have h0u : lookupProg prog "utf8-encode" = some fn_utf8_encode := rfl
+                    rw [h0u] at hel; injection hel with hed; subst hed
+                    rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩
+                    rcases henv.2.2 x hsafe with ⟨cs, hcsx, hnn⟩
+                    cases evalN_var_eq he1 hcsx
+                    exact SafeVal.byteArrayLit v1 (eval_utf8_encode_nonneg hnn (evalN_to_eval heb))
+                  | [] | [Expr.int _] | [Expr.con _ _] | [Expr.global _ _] | [Expr.prim _ _]
+                  | [Expr.lam _ _] | [Expr.letE _ _ _] | [Expr.abort _ _] | [Expr.matchE _ _]
+                  | [Expr.call _ _] | _ :: _ :: _ => simp [exprSafe] at hsafe
+                · unfold exprSafe at hsafe; split at hsafe <;> simp_all
+            · have hlsafe : exprListSafe natVars strVars args = true :=
+                exprSafe_con_other hnl hsl hbal hsafe
+              exact SafeVal.con tag vs hnl hsl hbal ((ih m hlt).2.1 hlsafe henv hargs)
       | letE m _ x e1 e2 v1 _ h1 h2 =>
         simp only [exprSafe, Bool.and_eq_true] at hsafe
         have hv1 := (ih m (Nat.lt_succ_self m)).1 hsafe.1 henv h1
@@ -4262,17 +4990,20 @@ private theorem evalN_safe :
             have h4 : g ≠ "str-vs" := fun h => by subst h; simp [isSpecialLitFn] at hspec
             have h5 : g ≠ "char-list" := fun h => by subst h; simp [isSpecialLitFn] at hspec
             have h6 : g ≠ "natop-compute" := fun h => by subst h; simp [isSpecialLitFn] at hspec
+            have h7 : g ≠ "byte-array-data-expand" := fun h => by subst h; simp [isSpecialLitFn] at hspec
+            have h8 : g ≠ "uint8-list" := fun h => by subst h; simp [isSpecialLitFn] at hspec
             simp [hnotf, beq_false_of_ne h1, beq_false_of_ne h2, beq_false_of_ne h3,
-              beq_false_of_ne h4, beq_false_of_ne h5, beq_false_of_ne h6] at hsafe
+              beq_false_of_ne h4, beq_false_of_ne h5, beq_false_of_ne h6,
+              beq_false_of_ne h7, beq_false_of_ne h8] at hsafe
             exact hsafe
           have hsvs := (ih m hlt).2.1 hlsafe henv hargs
           have hdsafe := lookupProg_safeCheck progSafeCheck_prog hl hnotf hspec
           have he : SafeEnv [] [] (d.params.zip vs) :=
             safeEnv_nil_vars (fun p hp => hsvs p.2 (List.of_mem_zip hp).2)
           exact (ih m hlt).1 hdsafe he hbody
-        · -- g is one of the 8 special literal functions
+        · -- g is one of the 11 special literal functions
           simp only [isSpecialLitFn, Bool.not_eq_false, Bool.or_eq_true, beq_iff_eq] at hspec
-          rcases hspec with ((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl
+          rcases hspec with (((((((((rfl | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl) | rfl
           · -- nat-lit-expand
             have h0 : lookupProg prog "nat-lit-expand" = some fn_nat_lit_expand := rfl
             rw [h0] at hl; injection hl with hd; subst hd
@@ -4527,7 +5258,7 @@ private theorem evalN_safe :
                   rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
                   cases evalN_var_eq hp1 rfl; cases evalN_int_eq hp2
                   simp [evalPrim] at hp; subst hp; subst hnlr; subst hr
-                  refine SafeVal.con "Some" _ (by decide) (by decide) ?_
+                  refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
                   intro u hu; cases hu with
                   | head =>
                     have : (↑k : Int) + 1 = ↑(k + 1) := by omega
@@ -4538,21 +5269,21 @@ private theorem evalN_safe :
                   | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
                     rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
                     rw [evalListN_0_inv hnvs] at hr; subst hr
-                    exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+                    exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                   | conMiss _ _ _ _ _ _ _ _ _ hmw3 => cases hmw3
               | conMiss _ _ _ _ _ _ _ _ _ hmif2 =>
                 cases hmif2 with
                 | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
                   rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
                   rw [evalListN_0_inv hnvs] at hr; subst hr
-                  exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+                  exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                 | conMiss _ _ _ _ _ _ _ _ _ hmif3 => cases hmif3
             | conMiss _ _ _ _ _ _ _ _ _ hma2 =>
               cases hma2 with
               | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
                 rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
                 rw [evalListN_0_inv hnvs] at hr; subst hr
-                exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+                exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
               | conMiss _ _ _ _ _ _ _ _ _ hma3 => cases hma3
           · -- natop-step
             have h0 : lookupProg prog "natop-step" = some fn_natop_step := rfl
@@ -4570,7 +5301,7 @@ private theorem evalN_safe :
             | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
               rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
               rw [evalListN_0_inv hnvs] at hr; subst hr
-              exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+              exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
             | conMiss _ _ _ _ _ _ _ _ _ hmel2 =>
               cases hmel2 with
               | conHit m3 _ _ _ _ _ _ ivargs _ _ ihlen hlet1 =>
@@ -4603,7 +5334,7 @@ private theorem evalN_safe :
                   | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
                     rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
                     rw [evalListN_0_inv hnvs] at hr; subst hr
-                    exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+                    exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                   | conMiss _ _ _ _ _ _ _ _ _ hma2 =>
                     cases hma2 with
                     | conHit m10 _ _ _ _ _ _ avargs _ aheq ahlen hwb_m =>
@@ -4630,7 +5361,7 @@ private theorem evalN_safe :
                       | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
                         rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
                         rw [evalListN_0_inv hnvs] at hr; subst hr
-                        exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+                        exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                       | conMiss _ _ _ _ _ _ _ _ _ hmb2 =>
                         cases hmb2 with
                         | conHit _ _ _ _ _ _ _ bvargs _ bheq bhlen hguard =>
@@ -4660,7 +5391,7 @@ private theorem evalN_safe :
                                   rcases evalListN_3_inv hcvs with ⟨_, _, _, _, _, _, c1, c2, c3, rfl, hc1, hc2, hc3⟩
                                   cases evalN_var_eq hc1 rfl; cases evalN_var_eq hc2 rfl; cases evalN_var_eq hc3 rfl
                                   subst hr
-                                  refine SafeVal.con "Some" _ (by decide) (by decide) ?_
+                                  refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
                                   intro u hu; cases hu with
                                   | head => exact eval_natop_compute_safe (evalN_to_eval hcb)
                                   | tail _ h0 => cases h0
@@ -4673,11 +5404,211 @@ private theorem evalN_safe :
                   | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
                     rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
                     rw [evalListN_0_inv hnvs] at hr; subst hr
-                    exact SafeVal.con "None" [] (by decide) (by decide) (fun _ h => by cases h)
+                    exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
                   | conMiss _ _ _ _ _ _ _ _ _ hmif3 => cases hmif3
               | conMiss _ _ _ _ _ _ _ _ _ hmel3 => cases hmel3
           · -- natop-compute (forbidden directly in exprSafe)
             unfold exprSafe at hsafe; simp [isForbiddenFn] at hsafe
+          · -- byte-array-data-expand
+            have h0 : lookupProg prog "byte-array-data-expand" = some fn_byte_array_data_expand := rfl
+            rw [h0] at hl; injection hl with hd; subst hd
+            match args with
+            | [Expr.var x] =>
+              have hsafe' : strVars.contains x = true := by
+                unfold exprSafe at hsafe; simpa [isForbiddenFn] using hsafe
+              rcases evalListN_1_inv hargs with ⟨_, _, v1, rfl, hv1⟩
+              rcases henv.2.2 x hsafe' with ⟨bs, hbsx, hnn⟩
+              cases evalN_var_eq hv1 hbsx
+              exact safeVal_byte_array_data_expand hnn (evalN_to_eval hbody)
+            | [] | [Expr.int _] | [Expr.con _ _] | [Expr.global _ _] | [Expr.prim _ _]
+            | [Expr.lam _ _] | [Expr.letE _ _ _] | [Expr.abort _ _] | [Expr.matchE _ _]
+            | [Expr.call _ _] | _ :: _ :: _ =>
+              unfold exprSafe at hsafe; simp [isForbiddenFn] at hsafe
+          · -- uint8-list (forbidden directly in exprSafe)
+            unfold exprSafe at hsafe; simp [isForbiddenFn] at hsafe
+          · -- byte-array-op-step
+            have h0 : lookupProg prog "byte-array-op-step" = some fn_byte_array_op_step := rfl
+            rw [h0] at hl; injection hl with hd; subst hd
+            have hlsafe : exprListSafe natVars strVars args = true := by
+              unfold exprSafe at hsafe; simpa [isForbiddenFn] using hsafe
+            have hsvs := (ih m hlt).2.1 hlsafe henv hargs
+            rcases vargs_4 hlen_p with ⟨vs1, vs2, vs3, vs4, rfl⟩
+            have hsv1 : SafeVal vs1 := hsvs vs1 (List.Mem.head _)
+            have hsv4 : SafeVal vs4 := hsvs vs4 (List.Mem.tail _ (List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))))
+            unfold fn_byte_array_op_step at hbody; dsimp only at hbody
+            rcases evalN_letE_inv hbody with ⟨m1, hm1, _, _, hcond1⟩
+            rcases evalN_matchE_inv hcond1 with ⟨m2, hm2, _, _, hmcond1⟩
+            cases hmcond1 with
+            | conHit m3 _ _ _ _ _ _ _ _ _ _ hel1 =>
+              -- ByteArray.size branch
+              rcases evalN_matchE_inv hel1 with ⟨m4, hm4, _, _, hmel1⟩
+              cases hmel1 with
+              | conHit m5 _ _ _ _ _ _ ivargs _ _ ihlen hif1 =>
+                rcases vargs_1 ihlen with ⟨info1, rfl⟩
+                rcases evalN_matchE_inv hif1 with ⟨m6, hm6, _, _, hmif1⟩
+                cases hmif1 with
+                | conHit m7 _ _ _ _ _ _ _ _ _ _ hw1 =>
+                  rcases evalN_matchE_inv hw1 with ⟨m8, hm8, _, _, hmw1⟩
+                  cases hmw1 with
+                  | conHit _ _ _ _ _ _ _ bvargs _ _ bhlen hsome =>
+                    rcases vargs_1 bhlen with ⟨bs, rfl⟩
+                    rcases evalN_con_inv hsome with ⟨_, _, svs, hsvs', hr⟩
+                    rcases evalListN_1_inv hsvs' with ⟨_, _, nl, rfl, hnl⟩
+                    rcases evalN_con_inv hnl with ⟨_, _, nlvs, hnlvs, hnlr⟩
+                    rcases evalListN_1_inv hnlvs with ⟨_, _, lv, rfl, hlv⟩
+                    rcases evalN_global_inv hlv with ⟨_, _, lvs, ld, hlvs, hll, _, hlb⟩
+                    have h0len : lookupProg prog "length" = some fn_length := rfl
+                    rw [h0len] at hll; injection hll with hld; subst hld
+                    rcases evalListN_1_inv hlvs with ⟨_, _, l1, rfl, hl1⟩; cases evalN_var_eq hl1 rfl
+                    rcases eval_length_to_decl (evalN_to_eval hlb) with ⟨bsL, _, rfl⟩
+                    subst hnlr; subst hr
+                    refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
+                    intro u hu; cases hu with
+                    | head => exact SafeVal.natLit bsL.length
+                    | tail _ h0 => cases h0
+                  | conMiss _ _ _ _ _ _ _ _ _ hmw1' =>
+                    cases hmw1' with
+                    | default _ _ _ _ _ _ hnone =>
+                      rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                      rw [evalListN_0_inv hnvs] at hr; subst hr
+                      exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                | conMiss _ _ _ _ _ _ _ _ _ hmif1' =>
+                  cases hmif1' with
+                  | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                    rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                    rw [evalListN_0_inv hnvs] at hr; subst hr
+                    exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                  | conMiss _ _ _ _ _ _ _ _ _ hmif1'' => cases hmif1''
+              | conMiss _ _ _ _ _ _ _ _ _ hmel1' =>
+                cases hmel1' with
+                | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                  rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                  rw [evalListN_0_inv hnvs] at hr; subst hr
+                  exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                | conMiss _ _ _ _ _ _ _ _ _ hmel1'' => cases hmel1''
+            | conMiss _ _ _ _ _ _ _ _ _ hmcond1' =>
+              cases hmcond1' with
+              | conHit m3 _ _ _ _ _ _ _ _ _ _ hcond2 =>
+                rcases evalN_matchE_inv hcond2 with ⟨m4, hm4, _, _, hmcond2⟩
+                cases hmcond2 with
+                | conHit m5 _ _ _ _ _ _ _ _ _ _ hel2 =>
+                  -- ByteArray.getAsNat! branch
+                  rcases evalN_matchE_inv hel2 with ⟨m6, hm6, _, _, hmel2⟩
+                  cases hmel2 with
+                  | conHit m7 _ _ _ _ _ _ ivargs _ _ ihlen helu =>
+                    rcases vargs_1 ihlen with ⟨info2, rfl⟩
+                    rcases evalN_matchE_inv helu with ⟨m8, hm8, _, _, hmelu⟩
+                    cases hmelu with
+                    | conHit m9 _ _ _ _ _ _ uvargs _ _ uhlen hif2 =>
+                      rcases vargs_1 uhlen with ⟨uinfo2, rfl⟩
+                      rcases evalN_matchE_inv hif2 with ⟨m10, hm10, _, _, hmif2⟩
+                      cases hmif2 with
+                      | conHit m11 _ _ _ _ _ _ _ _ _ _ hw2 =>
+                        have hbase11 : m11 < m + 1 := Nat.lt_trans (Nat.lt_succ_self m11) (Nat.lt_trans hm10
+                          (Nat.lt_trans (Nat.lt_succ_self m9) (Nat.lt_trans hm8 (Nat.lt_trans (Nat.lt_succ_self m7)
+                            (Nat.lt_trans hm6 (Nat.lt_trans (Nat.lt_succ_self m5) (Nat.lt_trans hm4
+                              (Nat.lt_trans (Nat.lt_succ_self m3) (Nat.lt_trans (Nat.lt_succ_self _)
+                                (Nat.lt_trans hm2 (Nat.lt_trans hm1 hlt)))))))))))
+                        rcases evalN_matchE_inv hw2 with ⟨m12, hm12, vw0, hvw0, hmw2⟩
+                        rcases evalN_global_inv hvw0 with ⟨m13, hm13, wvs0, wd0, hwvs0, hwl0, _, hwb0⟩
+                        have h0w : lookupProg prog "whnf" = some fn_whnf := rfl
+                        rw [h0w] at hwl0; injection hwl0 with hwd0; subst hwd0
+                        rcases evalListN_2_inv hwvs0 with ⟨_, mn0, _, hmn0, w0a, e0, rfl, hw0a, he0⟩
+                        cases evalN_var_eq hw0a rfl
+                        rcases evalN_global_inv he0 with ⟨mn0', hmn0', nvs0, nd0, hnvs0, hnl0, _, hnb0⟩
+                        have h0nth : lookupProg prog "nth" = some fn_nth := rfl
+                        rw [h0nth] at hnl0; injection hnl0 with hnd0; subst hnd0
+                        rcases evalListN_2_inv hnvs0 with ⟨_, _, _, _, n0a, n0b, rfl, hn0a, hn0b⟩
+                        cases evalN_var_eq hn0a rfl; cases evalN_int_eq hn0b
+                        have hsafe_nth : exprSafe [] [] fn_nth.body = true :=
+                          lookupProg_safeCheck progSafeCheck_prog (g := "nth") rfl rfl rfl
+                        have hwhnf_safe : exprSafe [] [] fn_whnf.body = true :=
+                          lookupProg_safeCheck progSafeCheck_prog (g := "whnf") rfl rfl rfl
+                        have hse0 := (ih mn0' (Nat.lt_trans hmn0' (Nat.lt_trans hmn0 (Nat.lt_trans hm13 (Nat.lt_trans hm12 hbase11))))).1
+                          hsafe_nth (safeEnv_2 hsv4 (SafeVal.int 0)) hnb0
+                        have hsw0 := (ih m13 (Nat.lt_trans hm13 (Nat.lt_trans hm12 hbase11))).1
+                          hwhnf_safe (safeEnv_2 hsv1 hse0) hwb0
+                        cases hmw2 with
+                        | conHit m14 _ _ _ _ _ _ bvargs _ bheq bhlen hwnv2 =>
+                          rcases vargs_1 bhlen with ⟨bs, rfl⟩; subst bheq
+                          have hnn_bs : NonNegIntList bs := safeVal_byteArrayLit_inv hsw0
+                          rcases nonNegIntList_to_list hnn_bs with ⟨ks, rfl⟩
+                          have hbase14 : m14 < m + 1 := Nat.lt_trans (Nat.lt_succ_self m14) (Nat.lt_trans hm12 hbase11)
+                          rcases evalN_matchE_inv hwnv2 with ⟨m15, hm15, vi, hvi, hmi⟩
+                          rcases evalN_global_inv hvi with ⟨m16, hm16, wvs1, wd1, hwvs1, hwl1, _, hwb1⟩
+                          have h0wnv : lookupProg prog "whnf-nat-value" = some fn_whnf_nat_value := rfl
+                          rw [h0wnv] at hwl1; injection hwl1 with hwd1; subst hwd1
+                          rcases evalListN_2_inv hwvs1 with ⟨_, mn1, _, hmn1, w1a, e1, rfl, hw1a, he1⟩
+                          cases evalN_var_eq hw1a rfl
+                          rcases evalN_global_inv he1 with ⟨mn1', hmn1', nvs1, nd1, hnvs1, hnl1, _, hnb1⟩
+                          rw [h0nth] at hnl1; injection hnl1 with hnd1; subst hnd1
+                          rcases evalListN_2_inv hnvs1 with ⟨_, _, _, _, n1a, n1b, rfl, hn1a, hn1b⟩
+                          cases evalN_var_eq hn1a rfl; cases evalN_int_eq hn1b
+                          have hse1 := (ih mn1' (Nat.lt_trans hmn1' (Nat.lt_trans hmn1 (Nat.lt_trans hm16 (Nat.lt_trans hm15 hbase14))))).1
+                            hsafe_nth (safeEnv_2 hsv4 (SafeVal.int 1)) hnb1
+                          cases hmi with
+                          | conHit _ _ _ _ _ _ _ ivargs' _ iheq' ihlen' hsome =>
+                            rcases vargs_1 ihlen' with ⟨idxv, rfl⟩; subst iheq'
+                            rcases evalN_whnf_nat_value_nonneg (fun {mw w} hmw' hwb' =>
+                              (ih mw (Nat.lt_trans hmw' (Nat.lt_trans hm16 (Nat.lt_trans hm15 hbase14)))).1 hwhnf_safe
+                                (safeEnv_2 hsv1 hse1) hwb') hwb1 with ⟨idx, rfl⟩
+                            rcases evalN_con_inv hsome with ⟨_, _, svs, hsvs', hr⟩
+                            rcases evalListN_1_inv hsvs' with ⟨_, _, nl, rfl, hnl⟩
+                            rcases evalN_con_inv hnl with ⟨_, _, nlvs, hnlvs, hnlr⟩
+                            rcases evalListN_1_inv hnlvs with ⟨_, _, nbv, rfl, hnbv⟩
+                            rcases evalN_global_inv hnbv with ⟨_, _, nbvs, nbd, hnbvs, hnbl, _, hnbb⟩
+                            have h0nb : lookupProg prog "nth-byte" = some fn_nth_byte := rfl
+                            rw [h0nb] at hnbl; injection hnbl with hnbd; subst hnbd
+                            rcases evalListN_2_inv hnbvs with ⟨_, _, _, _, nb1, nb2, rfl, hnb1', hnb2'⟩
+                            cases evalN_var_eq hnb1' rfl; cases evalN_var_eq hnb2' rfl
+                            have hnb_eq := eval_nth_byte_eq (evalN_to_eval hnbb)
+                            subst hnb_eq; subst hnlr; subst hr
+                            refine SafeVal.con "Some" _ (by decide) (by decide) (by decide) ?_
+                            intro u hu; cases hu with
+                            | head => exact SafeVal.natLit (ks.getD idx 0)
+                            | tail _ h0 => cases h0
+                          | conMiss _ _ _ _ _ _ _ _ _ hmi' =>
+                            cases hmi' with
+                            | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                              rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                              rw [evalListN_0_inv hnvs] at hr; subst hr
+                              exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                            | conMiss _ _ _ _ _ _ _ _ _ hmi'' => cases hmi''
+                        | conMiss _ _ _ _ _ _ _ _ _ hmw2' =>
+                          cases hmw2' with
+                          | default _ _ _ _ _ _ hnone =>
+                            rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                            rw [evalListN_0_inv hnvs] at hr; subst hr
+                            exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                      | conMiss _ _ _ _ _ _ _ _ _ hmif2' =>
+                        cases hmif2' with
+                        | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                          rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                          rw [evalListN_0_inv hnvs] at hr; subst hr
+                          exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                        | conMiss _ _ _ _ _ _ _ _ _ hmif2'' => cases hmif2''
+                    | conMiss _ _ _ _ _ _ _ _ _ hmelu' =>
+                      cases hmelu' with
+                      | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                        rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                        rw [evalListN_0_inv hnvs] at hr; subst hr
+                        exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                      | conMiss _ _ _ _ _ _ _ _ _ hmelu'' => cases hmelu''
+                  | conMiss _ _ _ _ _ _ _ _ _ hmel2' =>
+                    cases hmel2' with
+                    | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                      rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                      rw [evalListN_0_inv hnvs] at hr; subst hr
+                      exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                    | conMiss _ _ _ _ _ _ _ _ _ hmel2'' => cases hmel2''
+                | conMiss _ _ _ _ _ _ _ _ _ hmcond2' =>
+                  cases hmcond2' with
+                  | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                    rcases evalN_con_inv hnone with ⟨_, _, nvs, hnvs, hr⟩
+                    rw [evalListN_0_inv hnvs] at hr; subst hr
+                    exact SafeVal.con "None" [] (by decide) (by decide) (by decide) (fun _ h => by cases h)
+                  | conMiss _ _ _ _ _ _ _ _ _ hmcond2'' => cases hmcond2''
+              | conMiss _ _ _ _ _ _ _ _ _ hmcond1'' => cases hmcond1''
     · -- EvalListN
       intro natVars strVars env es vs hsafe henv hargs
       cases hargs with
@@ -4714,7 +5645,7 @@ private theorem evalN_safe :
               · exact hstep.2.1 y hy'
             exact (ih m hlt).1 hsafe.1 henv' hb
           | [] | _ :: _ :: _ =>
-            have hbsafe := clauseListSafe_con_other (Or.inr (by simp)) (Or.inr (by simp)) hsafe
+            have hbsafe := clauseListSafe_con_other (Or.inr (by simp)) (Or.inr (by simp)) (Or.inr (by simp)) hsafe
             subst heq
             exact (ih m hlt).1 hbsafe (safeEnv_zip_append henv (fun u hu => safeVal_con_mem hsv hu)) hb
         · by_cases hsl : tag = "StrLit"
@@ -4734,12 +5665,32 @@ private theorem evalN_safe :
                 · exact hstep.2.2 y hy'
               exact (ih m hlt).1 hsafe.1 henv' hb
             | [] | _ :: _ :: _ =>
-              have hbsafe := clauseListSafe_con_other (Or.inr (by simp)) (Or.inr (by simp)) hsafe
+              have hbsafe := clauseListSafe_con_other (Or.inr (by simp)) (Or.inr (by simp)) (Or.inr (by simp)) hsafe
               subst heq
               exact (ih m hlt).1 hbsafe (safeEnv_zip_append henv (fun u hu => safeVal_con_mem hsv hu)) hb
-          · have hbsafe := clauseListSafe_con_other (Or.inl hnl) (Or.inl hsl) hsafe
-            subst heq
-            exact (ih m hlt).1 hbsafe (safeEnv_zip_append henv (fun u hu => safeVal_con_mem hsv hu)) hb
+          · by_cases hbal : tag = "ByteArrayLit"
+            · subst hbal
+              match vars with
+              | [x] =>
+                simp only [clauseListSafe, Bool.and_eq_true] at hsafe
+                rcases vargs_1 hlen with ⟨bs, rfl⟩; subst heq
+                have hnn := safeVal_byteArrayLit_inv hsv
+                have hstep := safeEnv_cons_gen (x := x) henv (nonNegIntList_safeVal hnn)
+                have henv' : SafeEnv (natVars.filter (· != x)) (x :: strVars.filter (· != x)) ((x, bs) :: env) := by
+                  refine ⟨hstep.1, hstep.2.1, ?_⟩
+                  intro y hy
+                  simp only [List.contains_cons, Bool.or_eq_true, beq_iff_eq] at hy
+                  rcases hy with rfl | hy'
+                  · exact ⟨bs, by simp [lookupEnv], hnn⟩
+                  · exact hstep.2.2 y hy'
+                exact (ih m hlt).1 hsafe.1 henv' hb
+              | [] | _ :: _ :: _ =>
+                have hbsafe := clauseListSafe_con_other (Or.inr (by simp)) (Or.inr (by simp)) (Or.inr (by simp)) hsafe
+                subst heq
+                exact (ih m hlt).1 hbsafe (safeEnv_zip_append henv (fun u hu => safeVal_con_mem hsv hu)) hb
+            · have hbsafe := clauseListSafe_con_other (Or.inl hnl) (Or.inl hsl) (Or.inl hbal) hsafe
+              subst heq
+              exact (ih m hlt).1 hbsafe (safeEnv_zip_append henv (fun u hu => safeVal_con_mem hsv hu)) hb
       | conMiss m _ _ tag vars body rest _ _ hrest =>
         have hlt := Nat.lt_succ_self m
         exact (ih m hlt).2.2 (clauseListSafe_tail hsafe) henv hsv hrest
@@ -5049,44 +6000,6 @@ private theorem eval_app_head_args_decomp {e hd args : Val}
   rcases honto [] e args hab hd hhd with ⟨preL, rfl, rfl⟩
   exact ⟨preL, by simp, rfl⟩
 
-def encodeIntListExpr : List Int → Expr
-  | [] => Expr.con "Nil" []
-  | c :: rest => Expr.con "Cons" [Expr.int c, encodeIntListExpr rest]
-
-private theorem eval_intList_expr_inv {env : Env} {cs : List Int} {v : Val}
-    (h : Eval prog env (encodeIntListExpr cs) (Result.val v)) :
-    v = declEncodeIntList cs := by
-  induction cs generalizing v with
-  | nil =>
-    simp only [encodeIntListExpr] at h
-    rcases eval_con_inv h with ⟨nvs, hnvs, hr⟩
-    rw [evalList_0_inv hnvs] at hr; exact hr
-  | cons c rest ih =>
-    simp only [encodeIntListExpr] at h
-    rcases eval_con_inv h with ⟨cvs, hcvs, hr⟩
-    rcases evalList_2_inv hcvs with ⟨v1, v2, rfl, h1, h2⟩
-    cases eval_int_eq h1
-    rw [ih h2] at hr; exact hr
-
-private theorem eval_nm2_val {env : Env} {a b : List Int} {v : Val}
-    (h : Eval prog env (Expr.global "nm2" [encodeIntListExpr a, encodeIntListExpr b])
-      (Result.val v)) :
-    v = declMkNm2 a b := by
-  rcases eval_global_inv h with ⟨vs, d, hvs, hl, _, hb⟩
-  have h0 : lookupProg prog "nm2" = some fn_nm2 := rfl
-  rw [h0] at hl; injection hl with hd; subst hd
-  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
-  rw [eval_intList_expr_inv h1, eval_intList_expr_inv h2] at hb
-  unfold fn_nm2 at hb; dsimp only at hb
-  rcases eval_con_inv hb with ⟨cvs, hcvs, hr⟩
-  rcases evalList_2_inv hcvs with ⟨p1, p2, rfl, hp1, hp2⟩
-  cases eval_var_eq hp2 rfl
-  rcases eval_con_inv hp1 with ⟨svs, hsvs, hsr⟩
-  rcases evalList_2_inv hsvs with ⟨s1, s2, rfl, hs1, hs2⟩
-  rcases eval_con_inv hs1 with ⟨avs, havs, har⟩
-  rw [evalList_0_inv havs] at har; subst har
-  cases eval_var_eq hs2 rfl; subst hsr; exact hr
-
 private theorem eval_whnf_nat_value_defeq {m : Nat} {E Δ : Val} {Γ : CtxData} {e v : Val}
     (hNat : DeclNatShapeOk E)
     (hs : SafeVal (mkScope E Δ Γ)) (he : SafeVal e)
@@ -5278,6 +6191,720 @@ private theorem eval_natop_of_to_decl {c opv : Val}
   | conMiss _ _ _ _ _ _ _ _ hmc2 =>
     cases hmc2 with
     | default _ _ _ _ _ hnone => rcases eval_con_inv hnone with ⟨_, _, hcon⟩; simp at hcon
+
+private theorem eval_call_inv {env : Env} {fn : Expr} {args : List Expr} {r : Result}
+    (h : Eval prog env (Expr.call fn args) r) :
+    ∃ ps body cenv vs,
+      Eval prog env fn (Result.val (Val.closure ps body cenv)) ∧
+      EvalList prog env args vs ∧ ps.length = vs.length ∧
+      Eval prog (List.zip ps vs ++ cenv) body r := by
+  cases h with
+  | call _ _ _ ps body cenv vs _ hfn hargs hlen hb =>
+    exact ⟨ps, body, cenv, vs, hfn, hargs, hlen, hb⟩
+
+private theorem eval_and_true_inv {env : Env} {e1 e2 : Expr}
+    (h : Eval prog env
+      (Expr.matchE e1 [Clause.con "True" [] e2, Clause.con "False" [] (Expr.con "False" [])])
+      (Result.val (Val.con "True" []))) :
+    Eval prog env e1 (Result.val (Val.con "True" [])) ∧
+    Eval prog env e2 (Result.val (Val.con "True" [])) := by
+  rcases eval_matchE_inv h with ⟨v1, hv1, hm1⟩
+  cases hm1 with
+  | conHit _ _ _ _ _ _ _ va heq hl h2 =>
+    rw [vargs_0 hl] at heq; subst heq; rw [vargs_0 hl] at h2
+    exact ⟨hv1, h2⟩
+  | conMiss _ _ _ _ _ _ _ _ hm2 =>
+    cases hm2 with
+    | conHit _ _ _ _ _ _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+    | conMiss _ _ _ _ _ _ _ _ hm3 => cases hm3
+
+private theorem eval_equal_true_inv {env : Env} {e1 e2 : Expr}
+    (h : Eval prog env (Expr.prim "equal" [e1, e2]) (Result.val (Val.con "True" []))) :
+    ∃ v1 v2, Eval prog env e1 (Result.val v1) ∧ Eval prog env e2 (Result.val v2) ∧ v1 = v2 := by
+  rcases eval_prim_inv h with ⟨vs, hvs, hp⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  simp [evalPrim] at hp
+  cases hv : valEq v1 v2 with
+  | none => simp [hv, typeError] at hp
+  | some eq =>
+    simp [hv] at hp
+    cases eq with
+    | true => exact ⟨v1, v2, h1, h2, O_LVL_1.valEq_eq_some_true _ _ hv⟩
+    | false => simp [boolVal] at hp
+
+private theorem eval_int_eq_true_inv {env : Env} {e1 e2 : Expr}
+    (h : Eval prog env (Expr.prim "=" [e1, e2]) (Result.val (Val.con "True" []))) :
+    ∃ n : Int, Eval prog env e1 (Result.val (Val.int n)) ∧ Eval prog env e2 (Result.val (Val.int n)) := by
+  rcases eval_prim_inv h with ⟨vs, hvs, hp⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, h1, h2⟩
+  cases v1 with
+  | con _ _ => simp [evalPrim, typeError] at hp
+  | closure _ _ _ => simp [evalPrim, typeError] at hp
+  | int n1 =>
+    cases v2 with
+    | con _ _ => simp [evalPrim, typeError] at hp
+    | closure _ _ _ => simp [evalPrim, typeError] at hp
+    | int n2 =>
+      simp [evalPrim] at hp
+      have hn : n1 = n2 := by
+        unfold boolVal at hp; split at hp
+        · exact eq_of_beq (by assumption)
+        · simp at hp
+      subst hn; exact ⟨n1, h1, h2⟩
+
+private theorem eval_nat_type_val {v : Val}
+    (h : Eval prog [] fn_nat_type.body (Result.val v)) :
+    v = declNatTypeVal := by
+  unfold fn_nat_type at h; dsimp only at h
+  rcases eval_con_inv h with ⟨vs, hvs, rfl⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, hv1, hv2⟩
+  rcases eval_con_inv hv2 with ⟨nvs, hnvs, rfl⟩; rw [evalList_0_inv hnvs]
+  rcases eval_global_inv hv1 with ⟨gvs, gd, hgvs, hgl, _, hgb⟩
+  have h0 : lookupProg prog "nat-name" = some fn_nat_name := rfl
+  rw [h0] at hgl; injection hgl with hgd; subst hgd
+  rw [evalList_0_inv hgvs] at hgb
+  unfold fn_nat_name at hgb; dsimp only at hgb
+  have h1 : v1 = declNameNat := eval_str_name_expr_val (a := [78, 97, 116]) hgb
+  subst h1; rfl
+
+private theorem eval_type_1_val {v : Val}
+    (h : Eval prog [] fn_type_1.body (Result.val v)) :
+    v = declType1Val := by
+  unfold fn_type_1 at h; dsimp only at h
+  rcases eval_con_inv h with ⟨vs, hvs, rfl⟩
+  rcases evalList_1_inv hvs with ⟨v1, rfl, hv1⟩
+  rcases eval_con_inv hv1 with ⟨svs, hsvs, rfl⟩
+  rcases evalList_1_inv hsvs with ⟨v2, rfl, hv2⟩
+  rcases eval_con_inv hv2 with ⟨zvs, hzvs, rfl⟩
+  rw [evalList_0_inv hzvs]; rfl
+
+private theorem eval_list_of_val {u a v : Val}
+    (h : Eval prog [("u", u), ("a", a)] fn_list_of.body (Result.val v)) :
+    v = declListOfVal u a := by
+  unfold fn_list_of at h; dsimp only at h
+  rcases eval_con_inv h with ⟨vs, hvs, rfl⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, hv1, hv2⟩
+  cases eval_var_eq hv2 rfl
+  rcases eval_con_inv hv1 with ⟨cvs, hcvs, rfl⟩
+  rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+  have h1 : c1 = declNameList := eval_str_name_expr_val (a := [76, 105, 115, 116]) hc1
+  subst h1
+  rcases eval_con_inv hc2 with ⟨lvs, hlvs, rfl⟩
+  rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2⟩
+  cases eval_var_eq hl1 rfl
+  rcases eval_con_inv hl2 with ⟨nvs, hnvs, rfl⟩; rw [evalList_0_inv hnvs]; rfl
+
+private theorem eval_array_of_val {u a v : Val}
+    (h : Eval prog [("u", u), ("a", a)] fn_array_of.body (Result.val v)) :
+    v = declArrayOfVal u a := by
+  unfold fn_array_of at h; dsimp only at h
+  rcases eval_con_inv h with ⟨vs, hvs, rfl⟩
+  rcases evalList_2_inv hvs with ⟨v1, v2, rfl, hv1, hv2⟩
+  cases eval_var_eq hv2 rfl
+  rcases eval_con_inv hv1 with ⟨cvs, hcvs, rfl⟩
+  rcases evalList_2_inv hcvs with ⟨c1, c2, rfl, hc1, hc2⟩
+  have h1 : c1 = declNameArray := eval_str_name_expr_val (a := [65, 114, 114, 97, 121]) hc1
+  subst h1
+  rcases eval_con_inv hc2 with ⟨lvs, hlvs, rfl⟩
+  rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2⟩
+  cases eval_var_eq hl1 rfl
+  rcases eval_con_inv hl2 with ⟨nvs, hnvs, rfl⟩; rw [evalList_0_inv hnvs]; rfl
+
+private theorem eval_list_ctor_shape_to_decl {E name mk : Val}
+    (h : Eval prog [("env", E), ("name", name), ("mk", mk)] fn_list_ctor_shape_p.body
+      (Result.val (Val.con "True" []))) :
+    ∃ c u cty ps body cenv,
+      mk = Val.closure ps body cenv ∧ ps.length = 1 ∧
+      Eval prog [("env", E), ("name", name)] fn_env_lookup.body (Result.val (Val.con "Some" [c])) ∧
+      DeclEnvLookup E name (some c) ∧
+      DeclConstUParams c (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+      DeclConstType c cty ∧
+      Eval prog (ps.zip [Val.con "Param" [u]] ++ cenv) body (Result.val cty) := by
+  unfold fn_list_ctor_shape_p at h; dsimp only at h
+  rcases eval_matchE_inv h with ⟨vel, hvel, hmel⟩
+  rcases eval_global_inv hvel with ⟨evs, ed, hevs, hel, _, heb⟩
+  have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
+  rw [h0el] at hel; injection hel with hed; subst hed
+  rcases evalList_2_inv hevs with ⟨e1, e2, rfl, he1, he2⟩
+  cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+  cases hmel with
+  | conHit _ _ _ _ _ _ _ vargs heq hlen hmup =>
+    rcases vargs_1 hlen with ⟨c, rfl⟩; subst heq
+    rcases eval_matchE_inv hmup with ⟨vup, hvup, hmu⟩
+    rcases eval_global_inv hvup with ⟨uvs, ud, huvs, hul, _, hub⟩
+    have h0cu : lookupProg prog "constant-uparams" = some fn_constant_uparams := rfl
+    rw [h0cu] at hul; injection hul with hud; subst hud
+    rcases evalList_1_inv huvs with ⟨u1, rfl, hu1⟩; cases eval_var_eq hu1 rfl
+    cases hmu with
+    | conHit _ _ _ _ _ _ _ uvargs uheq uhlen hand =>
+      rcases vargs_2 uhlen with ⟨u, rest, rfl⟩; subst uheq
+      rcases eval_and_true_inv hand with ⟨hrest, hty⟩
+      rcases eval_equal_true_inv hrest with ⟨r1, r2, hr1, hr2, hreq⟩
+      cases eval_var_eq hr1 rfl
+      rcases eval_con_inv hr2 with ⟨nvs, hnvs, hr2'⟩; rw [evalList_0_inv hnvs] at hr2'; subst hr2'; subst hreq
+      rcases eval_equal_true_inv hty with ⟨t1, t2, ht1, ht2, hteq⟩
+      rcases eval_global_inv ht1 with ⟨tvs, td, htvs, htl, _, htb⟩
+      have h0ct : lookupProg prog "constant-type" = some fn_constant_type := rfl
+      rw [h0ct] at htl; injection htl with htd; subst htd
+      rcases evalList_1_inv htvs with ⟨tc1, rfl, htc1⟩; cases eval_var_eq htc1 rfl
+      rcases eval_call_inv ht2 with ⟨ps, body, cenv, cvs, hfn, hcvs, hplen, hcb⟩
+      cases eval_var_eq hfn rfl
+      rcases evalList_1_inv hcvs with ⟨vp, rfl, hvp⟩
+      rcases eval_con_inv hvp with ⟨pvs, hpvs, hpr⟩
+      rcases evalList_1_inv hpvs with ⟨vu, rfl, hvu⟩; cases eval_var_eq hvu rfl; subst hpr; subst hteq
+      exact ⟨c, u, t1, ps, body, cenv, rfl, hplen, heb,
+        eval_env_lookup_some_to_decl heb,
+        eval_const_uparams_to_decl hub,
+        eval_const_type_to_decl htb, hcb⟩
+    | conMiss _ _ _ _ _ _ _ _ hmu2 =>
+      cases hmu2 with
+      | conHit _ _ _ _ _ _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+      | conMiss _ _ _ _ _ _ _ _ hmu3 => cases hmu3
+  | conMiss _ _ _ _ _ _ _ _ hmel2 =>
+    cases hmel2 with
+    | conHit _ _ _ _ _ _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+    | conMiss _ _ _ _ _ _ _ _ hmel3 => cases hmel3
+
+private theorem eval_enumeration_shape_1_to_decl {E name cn cty : Val}
+    (h : Eval prog [("env", E), ("name", name),
+                    ("cnames", encodeValList [cn]), ("ctypes", encodeValList [cty])]
+      fn_enumeration_shape_p.body (Result.val (Val.con "True" []))) :
+    ∃ cInd isRec flags lvl cMk i0 ci0 np0 nf0,
+      DeclEnvLookup E name (some cInd) ∧
+      DeclConstKind cInd (Val.con "InductiveK" [Val.int 0, Val.int 0,
+        encodeValList [name], encodeValList [cn], isRec, flags, lvl]) ∧
+      DeclTypedConstIn E name declType1Val false ∧
+      DeclEnvLookup E cn (some cMk) ∧
+      DeclConstKind cMk (Val.con "CtorK" [i0, ci0, np0, nf0]) ∧
+      DeclTypedConstIn E cn cty false := by
+  unfold fn_enumeration_shape_p at h; dsimp only at h
+  rcases eval_and_true_inv h with ⟨htc, hmel⟩
+  have hTypedName : DeclTypedConstIn E name declType1Val false := by
+    rcases eval_global_inv htc with ⟨tvs, td, htvs, htl, _, htb⟩
+    have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+    rw [h0tc] at htl; injection htl with htd; subst htd
+    rcases evalList_4_inv htvs with ⟨t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+    cases eval_var_eq ht1 rfl; cases eval_var_eq ht2 rfl
+    rcases eval_global_inv ht3 with ⟨t1vs, t1d, ht1vs, ht1l, _, ht1b⟩
+    have h0t1 : lookupProg prog "type-1" = some fn_type_1 := rfl
+    rw [h0t1] at ht1l; injection ht1l with ht1d; subst ht1d
+    rw [evalList_0_inv ht1vs] at ht1b; rw [eval_type_1_val ht1b] at htb
+    rcases eval_con_inv ht4 with ⟨nvs, hnvs, hr⟩; rw [evalList_0_inv hnvs] at hr; subst hr
+    exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel htb)
+  rcases eval_matchE_inv hmel with ⟨vel, hvel, hm⟩
+  rcases eval_global_inv hvel with ⟨evs, ed, hevs, hel, _, heb⟩
+  have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
+  rw [h0el] at hel; injection hel with hed; subst hed
+  rcases evalList_2_inv hevs with ⟨e1, e2, rfl, he1, he2⟩
+  cases eval_var_eq he1 rfl; cases eval_var_eq he2 rfl
+  cases hm with
+  | conHit _ _ _ _ _ _ _ vargs heq hlen hmk =>
+    rcases vargs_1 hlen with ⟨cInd, rfl⟩; subst heq
+    rcases eval_matchE_inv hmk with ⟨vk, hvk, hmk'⟩
+    rcases eval_global_inv hvk with ⟨kvs, kd, hkvs, hkl, _, hkb⟩
+    have h0ck : lookupProg prog "constant-kind" = some fn_constant_kind := rfl
+    rw [h0ck] at hkl; injection hkl with hkd; subst hkd
+    rcases evalList_1_inv hkvs with ⟨k1, rfl, hk1⟩; cases eval_var_eq hk1 rfl
+    cases hmk' with
+    | conHit _ _ _ _ _ _ _ ivargs iheq ihlen hand1 =>
+      rcases vargs_7 ihlen with ⟨p, nidx, all, ctors, isRec, flags, lvl, rfl⟩; subst iheq
+      rcases eval_and_true_inv hand1 with ⟨hp0, hand2⟩
+      rcases eval_int_eq_true_inv hp0 with ⟨pv, hpv1, hpv2⟩
+      cases eval_var_eq hpv1 rfl; have hp0' := eval_int_eq hpv2; injection hp0' with hp0''; subst hp0''
+      rcases eval_and_true_inv hand2 with ⟨hn0, hand3⟩
+      rcases eval_int_eq_true_inv hn0 with ⟨nv, hnv1, hnv2⟩
+      cases eval_var_eq hnv1 rfl; have hn0' := eval_int_eq hnv2; injection hn0' with hn0''; subst hn0''
+      rcases eval_and_true_inv hand3 with ⟨hall, hand4⟩
+      rcases eval_equal_true_inv hall with ⟨a1, a2, ha1, ha2, haeq⟩
+      cases eval_var_eq ha1 rfl
+      rcases eval_con_inv ha2 with ⟨avs, havs, har⟩
+      rcases evalList_2_inv havs with ⟨aa1, aa2, rfl, haa1, haa2⟩
+      cases eval_var_eq haa1 rfl
+      rcases eval_con_inv haa2 with ⟨nvs, hnvs, hnr⟩; rw [evalList_0_inv hnvs] at hnr; subst hnr; subst har; subst haeq
+      rcases eval_and_true_inv hand4 with ⟨hct, hcs⟩
+      rcases eval_equal_true_inv hct with ⟨ct1, ct2, hct1, hct2, hcteq⟩
+      cases eval_var_eq hct1 rfl; cases eval_var_eq hct2 rfl; subst hcteq
+      rcases eval_global_inv hcs with ⟨csvs, csd, hcsvs, hcsl, _, hcsb⟩
+      have h0cs : lookupProg prog "ctor-shapes?" = some fn_ctor_shapes_p := rfl
+      rw [h0cs] at hcsl; injection hcsl with hcsd; subst hcsd
+      rcases evalList_3_inv hcsvs with ⟨cs1, cs2, cs3, rfl, hcs1, hcs2, hcs3⟩
+      cases eval_var_eq hcs1 rfl; cases eval_var_eq hcs2 rfl; cases eval_var_eq hcs3 rfl
+      unfold fn_ctor_shapes_p at hcsb; dsimp only at hcsb
+      rcases eval_matchE_inv hcsb with ⟨vn, hvn, hmn⟩; cases eval_var_eq hvn rfl
+      cases hmn with
+      | conHit _ _ _ _ _ _ _ _ heq' _ _ => simp [encodeValList] at heq'
+      | conMiss _ _ _ _ _ _ _ _ hmn2 =>
+        cases hmn2 with
+        | conHit _ _ _ _ _ _ _ nvargs nheq nhlen hmt =>
+          rcases vargs_2 nhlen with ⟨cn', nrest, rfl⟩
+          injection nheq with _ nargs; injection nargs with hcn' hnr'; injection hnr' with hnr'' _
+          subst hcn'; subst hnr''
+          rcases eval_matchE_inv hmt with ⟨vt, hvt, hmty⟩; cases eval_var_eq hvt rfl
+          cases hmty with
+          | conHit _ _ _ _ _ _ _ tvargs theq thlen handc =>
+            rcases vargs_2 thlen with ⟨cty', trest, rfl⟩
+            injection theq with _ targs; injection targs with hcty' htr'; injection htr' with htr'' _
+            subst hcty'; subst htr''
+            rcases eval_and_true_inv handc with ⟨htcc, handc2⟩
+            rcases eval_and_true_inv handc2 with ⟨hlkc, _⟩
+            have hTypedMk : DeclTypedConstIn E cn cty false := by
+              rcases eval_global_inv htcc with ⟨tvs, td, htvs, htl, _, htb⟩
+              have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+              rw [h0tc] at htl; injection htl with htd; subst htd
+              rcases evalList_4_inv htvs with ⟨t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+              cases eval_var_eq ht1 rfl; cases eval_var_eq ht2 rfl; cases eval_var_eq ht3 rfl
+              rcases eval_con_inv ht4 with ⟨nvs, hnvs, hr⟩; rw [evalList_0_inv hnvs] at hr; subst hr
+              exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel htb)
+            rcases eval_matchE_inv hlkc with ⟨vlk, hvlk, hmlk⟩
+            rcases eval_global_inv hvlk with ⟨lvs, ld, hlvs, hll, _, hlb⟩
+            have h0lk : lookupProg prog "lookup-kind" = some fn_lookup_kind := rfl
+            rw [h0lk] at hll; injection hll with hld; subst hld
+            rcases evalList_2_inv hlvs with ⟨l1, l2, rfl, hl1, hl2⟩
+            cases eval_var_eq hl1 rfl; cases eval_var_eq hl2 rfl
+            cases hmlk with
+            | conHit _ _ _ _ _ _ _ lvargs lheq lhlen hmkc =>
+              rcases vargs_1 lhlen with ⟨kc, rfl⟩; subst lheq
+              rcases eval_matchE_inv hmkc with ⟨vkc, hvkc, hmkc'⟩; cases eval_var_eq hvkc rfl
+              cases hmkc' with
+              | conHit _ _ _ _ _ _ _ cvargs cheq chlen _ =>
+                rcases vargs_4 chlen with ⟨i0, ci0, np0, nf0, rfl⟩; subst cheq
+                rcases eval_lookup_kind_to_decl hlb with ⟨cMk, hElMk, hCkMk⟩
+                exact ⟨cInd, isRec, flags, lvl, cMk, i0, ci0, np0, nf0,
+                  eval_env_lookup_some_to_decl heb, eval_const_kind_to_decl hkb, hTypedName,
+                  hElMk, hCkMk, hTypedMk⟩
+              | conMiss _ _ _ _ _ _ _ _ hmkc2 =>
+                cases hmkc2 with
+                | default _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+            | conMiss _ _ _ _ _ _ _ _ hmlk2 => cases hmlk2
+          | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [cty, Val.con "Nil" []] rfl)
+        | conMiss _ _ _ _ _ _ _ hmiss _ => exact absurd rfl (hmiss [cn, Val.con "Nil" []] rfl)
+    | conMiss _ _ _ _ _ _ _ _ hmk2 =>
+      cases hmk2 with
+      | default _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+  | conMiss _ _ _ _ _ _ _ _ hm2 => cases hm2
+
+theorem eval_byte_array_shape_to_decl {E : Val}
+    (h : Eval prog [("env", E)] fn_byte_array_shape_p.body (Result.val (Val.con "True" []))) :
+    DeclByteArrayShapeOk E := by
+  unfold fn_byte_array_shape_p at h; dsimp only at h
+  rcases eval_and_true_inv h with ⟨hbase, hu8of⟩
+  have hU8Of : DeclTypedConstIn E declNameUInt8OfNat
+      (Val.con "Pi" [declNatTypeVal, declUInt8TypeVal]) false := by
+    rcases eval_global_inv hu8of with ⟨tvs, td, htvs, htl, _, htb⟩
+    have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+    rw [h0tc] at htl; injection htl with htd; subst htd
+    rcases evalList_4_inv htvs with ⟨t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+    cases eval_var_eq ht1 rfl
+    have ht2_eq : t2 = declNameUInt8OfNat :=
+      eval_nm2_val (a := [85, 73, 110, 116, 56]) (b := [111, 102, 78, 97, 116]) ht2
+    subst ht2_eq
+    rcases eval_con_inv ht3 with ⟨pvs, hpvs, hpr⟩
+    rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+    rcases eval_global_inv hp1 with ⟨nvs, nd, hnvs, hnl, _, hnb⟩
+    have h0nt : lookupProg prog "nat-type" = some fn_nat_type := rfl
+    rw [h0nt] at hnl; injection hnl with hnd; subst hnd
+    rw [evalList_0_inv hnvs] at hnb; rw [eval_nat_type_val hnb] at hpr
+    rcases eval_global_inv hp2 with ⟨uvs, ud, huvs, hul, _, hub⟩
+    have h0ut : lookupProg prog "uint8-type" = some fn_uint8_type := rfl
+    rw [h0ut] at hul; injection hul with hud; subst hud
+    rw [evalList_0_inv huvs] at hub; rw [eval_uint8_type_val hub] at hpr; subst hpr
+    rcases eval_con_inv ht4 with ⟨fvs, hfvs, hfr⟩; rw [evalList_0_inv hfvs] at hfr; subst hfr
+    exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel htb)
+  rcases eval_global_inv hbase with ⟨bvs, bd, hbvs, hbl, _, hbb⟩
+  have h0bb : lookupProg prog "byte-array-base-shape?" = some fn_byte_array_base_shape_p := rfl
+  rw [h0bb] at hbl; injection hbl with hbd; subst hbd
+  rcases evalList_1_inv hbvs with ⟨b1, rfl, hb1⟩; cases eval_var_eq hb1 rfl
+  unfold fn_byte_array_base_shape_p at hbb; dsimp only at hbb
+  rcases eval_letE_inv hbb with ⟨u8v, hu8v, hand1⟩
+  have hu8_eq : u8v = declUInt8TypeVal := by
+    rcases eval_global_inv hu8v with ⟨uvs, ud, huvs, hul, _, hub⟩
+    have h0ut : lookupProg prog "uint8-type" = some fn_uint8_type := rfl
+    rw [h0ut] at hul; injection hul with hud; subst hud
+    rw [evalList_0_inv huvs] at hub; exact eval_uint8_type_val hub
+  subst hu8_eq
+  rcases eval_and_true_inv hand1 with ⟨hnat, hand2⟩
+  rcases eval_and_true_inv hand2 with ⟨hu8ty, hand3⟩
+  rcases eval_and_true_inv hand3 with ⟨hnil, hand4⟩
+  rcases eval_and_true_inv hand4 with ⟨hcons, hand5⟩
+  rcases eval_and_true_inv hand5 with ⟨harrmk, hand6⟩
+  rcases eval_and_true_inv hand6 with ⟨harrck, hand7⟩
+  rcases eval_and_true_inv hand7 with ⟨henum, hsl⟩
+  have hNatD : DeclNatShapeOk E := by
+    rcases eval_global_inv hnat with ⟨nvs, nd, hnvs, hnl, _, hnb⟩
+    have h0ns : lookupProg prog "nat-shape?" = some fn_nat_shape_p := rfl
+    rw [h0ns] at hnl; injection hnl with hnd; subst hnd
+    rcases evalList_1_inv hnvs with ⟨n1, rfl, hn1⟩; cases eval_var_eq hn1 rfl
+    exact natShapeOk_to_decl (O_LIT_1_2.O_LIT_1_nat_shape_sound O_END_TO_END.litProg_KCModel E hnb)
+  have hU8D : DeclTypedConstIn E declNameUInt8 declType1Val false := by
+    rcases eval_global_inv hu8ty with ⟨tvs, td, htvs, htl, _, htb⟩
+    have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+    rw [h0tc] at htl; injection htl with htd; subst htd
+    rcases evalList_4_inv htvs with ⟨t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+    cases eval_var_eq ht1 rfl
+    have ht2_eq : t2 = declNameUInt8 := eval_str_name_expr_val (a := [85, 73, 110, 116, 56]) ht2
+    subst ht2_eq
+    rcases eval_global_inv ht3 with ⟨t1vs, t1d, ht1vs, ht1l, _, ht1b⟩
+    have h0t1 : lookupProg prog "type-1" = some fn_type_1 := rfl
+    rw [h0t1] at ht1l; injection ht1l with ht1d; subst ht1d
+    rw [evalList_0_inv ht1vs] at ht1b; rw [eval_type_1_val ht1b] at htb
+    rcases eval_con_inv ht4 with ⟨fvs, hfvs, hfr⟩; rw [evalList_0_inv hfvs] at hfr; subst hfr
+    exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel htb)
+  have hNilD : ∃ cNil u, DeclEnvLookup E declNameListNil (some cNil) ∧
+      DeclConstUParams cNil (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+      DeclConstType cNil
+        (Val.con "Pi" [Val.con "Sort" [Val.con "Succ" [Val.con "Param" [u]]],
+                       declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 0])]) := by
+    rcases eval_global_inv hnil with ⟨lvs, ld, hlvs, hll, _, hlb⟩
+    have h0lc : lookupProg prog "list-ctor-shape?" = some fn_list_ctor_shape_p := rfl
+    rw [h0lc] at hll; injection hll with hld; subst hld
+    rcases evalList_3_inv hlvs with ⟨l1, l2, l3, rfl, hl1, hl2, hl3⟩
+    cases eval_var_eq hl1 rfl
+    have hl2_eq : l2 = declNameListNil :=
+      eval_nm2_val (a := [76, 105, 115, 116]) (b := [110, 105, 108]) hl2
+    subst hl2_eq; cases hl3
+    rcases eval_list_ctor_shape_to_decl hlb with ⟨cNil, u, cty, ps, body, cenv, hcl, _, _, hel, hup, hcty, hcb⟩
+    injection hcl with hps hbo hcenv; subst hps; subst hbo; subst hcenv
+    rcases eval_con_inv hcb with ⟨pvs, hpvs, hpr⟩
+    rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+    rcases eval_con_inv hp1 with ⟨svs, hsvs, hsr⟩
+    rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
+    rcases eval_con_inv hs1 with ⟨scvs, hscvs, hscr⟩
+    rcases evalList_1_inv hscvs with ⟨sc1, rfl, hsc1⟩; cases eval_var_eq hsc1 rfl; subst hscr; subst hsr
+    rcases eval_global_inv hp2 with ⟨lovs, lod, hlovs, hlol, _, hlob⟩
+    have h0lo : lookupProg prog "list-of" = some fn_list_of := rfl
+    rw [h0lo] at hlol; injection hlol with hlod; subst hlod
+    rcases evalList_2_inv hlovs with ⟨lo1, lo2, rfl, hlo1, hlo2⟩
+    cases eval_var_eq hlo1 rfl
+    rcases eval_con_inv hlo2 with ⟨bvs, hbvs, hbr⟩
+    rcases evalList_1_inv hbvs with ⟨b1, rfl, hb1⟩; cases eval_int_eq hb1; subst hbr
+    rw [eval_list_of_val hlob] at hpr; subst hpr
+    exact ⟨cNil, u, hel, hup, hcty⟩
+  have hConsD : ∃ cCons u, DeclEnvLookup E declNameListCons (some cCons) ∧
+      DeclConstUParams cCons (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+      DeclConstType cCons
+        (Val.con "Pi" [Val.con "Sort" [Val.con "Succ" [Val.con "Param" [u]]],
+          Val.con "Pi" [Val.con "BVar" [Val.int 0],
+            Val.con "Pi" [declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 1]),
+                          declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 2])]]]) := by
+    rcases eval_global_inv hcons with ⟨lvs, ld, hlvs, hll, _, hlb⟩
+    have h0lc : lookupProg prog "list-ctor-shape?" = some fn_list_ctor_shape_p := rfl
+    rw [h0lc] at hll; injection hll with hld; subst hld
+    rcases evalList_3_inv hlvs with ⟨l1, l2, l3, rfl, hl1, hl2, hl3⟩
+    cases eval_var_eq hl1 rfl
+    have hl2_eq : l2 = declNameListCons :=
+      eval_nm2_val (a := [76, 105, 115, 116]) (b := [99, 111, 110, 115]) hl2
+    subst hl2_eq; cases hl3
+    rcases eval_list_ctor_shape_to_decl hlb with ⟨cCons, u, cty, ps, body, cenv, hcl, _, _, hel, hup, hcty, hcb⟩
+    injection hcl with hps hbo hcenv; subst hps; subst hbo; subst hcenv
+    rcases eval_con_inv hcb with ⟨pvs, hpvs, hpr⟩
+    rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+    rcases eval_con_inv hp1 with ⟨svs, hsvs, hsr⟩
+    rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
+    rcases eval_con_inv hs1 with ⟨scvs, hscvs, hscr⟩
+    rcases evalList_1_inv hscvs with ⟨sc1, rfl, hsc1⟩; cases eval_var_eq hsc1 rfl; subst hscr; subst hsr
+    rcases eval_con_inv hp2 with ⟨p2vs, hp2vs, hp2r⟩
+    rcases evalList_2_inv hp2vs with ⟨p2a, p2b, rfl, hp2a, hp2b⟩
+    rcases eval_con_inv hp2a with ⟨b0vs, hb0vs, hb0r⟩
+    rcases evalList_1_inv hb0vs with ⟨b0, rfl, hb0⟩; cases eval_int_eq hb0; subst hb0r
+    rcases eval_con_inv hp2b with ⟨p3vs, hp3vs, hp3r⟩
+    rcases evalList_2_inv hp3vs with ⟨p3a, p3b, rfl, hp3a, hp3b⟩
+    have h0lo : lookupProg prog "list-of" = some fn_list_of := rfl
+    rcases eval_global_inv hp3a with ⟨lovs1, lod1, hlovs1, hlol1, _, hlob1⟩
+    rw [h0lo] at hlol1; injection hlol1 with hlod1; subst hlod1
+    rcases evalList_2_inv hlovs1 with ⟨lo1a, lo1b, rfl, hlo1a, hlo1b⟩; cases eval_var_eq hlo1a rfl
+    rcases eval_con_inv hlo1b with ⟨b1vs, hb1vs, hb1r⟩
+    rcases evalList_1_inv hb1vs with ⟨b1, rfl, hb1⟩; cases eval_int_eq hb1; subst hb1r
+    rw [eval_list_of_val hlob1] at hp3r
+    rcases eval_global_inv hp3b with ⟨lovs2, lod2, hlovs2, hlol2, _, hlob2⟩
+    rw [h0lo] at hlol2; injection hlol2 with hlod2; subst hlod2
+    rcases evalList_2_inv hlovs2 with ⟨lo2a, lo2b, rfl, hlo2a, hlo2b⟩; cases eval_var_eq hlo2a rfl
+    rcases eval_con_inv hlo2b with ⟨b2vs, hb2vs, hb2r⟩
+    rcases evalList_1_inv hb2vs with ⟨b2, rfl, hb2⟩; cases eval_int_eq hb2; subst hb2r
+    rw [eval_list_of_val hlob2] at hp3r; subst hp3r; subst hp2r; subst hpr
+    exact ⟨cCons, u, hel, hup, hcty⟩
+  have hArrMkD : ∃ cArrMk u i ci np nf, DeclEnvLookup E declNameArrayMk (some cArrMk) ∧
+      DeclConstKind cArrMk (Val.con "CtorK" [i, ci, np, nf]) ∧
+      DeclConstUParams cArrMk (Val.con "Cons" [u, Val.con "Nil" []]) ∧
+      DeclConstType cArrMk
+        (Val.con "Pi" [Val.con "Sort" [Val.con "Succ" [Val.con "Param" [u]]],
+          Val.con "Pi" [declListOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 0]),
+                        declArrayOfVal (Val.con "Param" [u]) (Val.con "BVar" [Val.int 1])]]) := by
+    rcases eval_global_inv harrmk with ⟨lvs, ld, hlvs, hll, _, hlb⟩
+    have h0lc : lookupProg prog "list-ctor-shape?" = some fn_list_ctor_shape_p := rfl
+    rw [h0lc] at hll; injection hll with hld; subst hld
+    rcases evalList_3_inv hlvs with ⟨l1, l2, l3, rfl, hl1, hl2, hl3⟩
+    cases eval_var_eq hl1 rfl
+    have hl2_eq : l2 = declNameArrayMk :=
+      eval_nm2_val (a := [65, 114, 114, 97, 121]) (b := [109, 107]) hl2
+    subst hl2_eq; cases hl3
+    rcases eval_list_ctor_shape_to_decl hlb with ⟨cArrMk, u, cty, ps, body, cenv, hcl, _, helEv, hel, hup, hcty, hcb⟩
+    injection hcl with hps hbo hcenv; subst hps; subst hbo; subst hcenv
+    rcases eval_con_inv hcb with ⟨pvs, hpvs, hpr⟩
+    rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+    rcases eval_con_inv hp1 with ⟨svs, hsvs, hsr⟩
+    rcases evalList_1_inv hsvs with ⟨s1, rfl, hs1⟩
+    rcases eval_con_inv hs1 with ⟨scvs, hscvs, hscr⟩
+    rcases evalList_1_inv hscvs with ⟨sc1, rfl, hsc1⟩; cases eval_var_eq hsc1 rfl; subst hscr; subst hsr
+    rcases eval_con_inv hp2 with ⟨p2vs, hp2vs, hp2r⟩
+    rcases evalList_2_inv hp2vs with ⟨p2a, p2b, rfl, hp2a, hp2b⟩
+    rcases eval_global_inv hp2a with ⟨lovs, lod, hlovs, hlol, _, hlob⟩
+    have h0lo : lookupProg prog "list-of" = some fn_list_of := rfl
+    rw [h0lo] at hlol; injection hlol with hlod; subst hlod
+    rcases evalList_2_inv hlovs with ⟨lo1, lo2, rfl, hlo1, hlo2⟩; cases eval_var_eq hlo1 rfl
+    rcases eval_con_inv hlo2 with ⟨b0vs, hb0vs, hb0r⟩
+    rcases evalList_1_inv hb0vs with ⟨b0, rfl, hb0⟩; cases eval_int_eq hb0; subst hb0r
+    rw [eval_list_of_val hlob] at hp2r
+    rcases eval_global_inv hp2b with ⟨aovs, aod, haovs, haol, _, haob⟩
+    have h0ao : lookupProg prog "array-of" = some fn_array_of := rfl
+    rw [h0ao] at haol; injection haol with haod; subst haod
+    rcases evalList_2_inv haovs with ⟨ao1, ao2, rfl, hao1, hao2⟩; cases eval_var_eq hao1 rfl
+    rcases eval_con_inv hao2 with ⟨b1vs, hb1vs, hb1r⟩
+    rcases evalList_1_inv hb1vs with ⟨b1, rfl, hb1⟩; cases eval_int_eq hb1; subst hb1r
+    rw [eval_array_of_val haob] at hp2r; subst hp2r; subst hpr
+    -- Get CtorK from harrck
+    rcases eval_matchE_inv harrck with ⟨vlk, hvlk, hmlk⟩
+    rcases eval_global_inv hvlk with ⟨lkvs, lkd, hlkvs, hlkl, _, hlkb⟩
+    have h0lk : lookupProg prog "lookup-kind" = some fn_lookup_kind := rfl
+    rw [h0lk] at hlkl; injection hlkl with hlkd; subst hlkd
+    rcases evalList_2_inv hlkvs with ⟨lk1, lk2, rfl, hlk1, hlk2⟩
+    cases eval_var_eq hlk1 rfl
+    have hlk2_eq : lk2 = declNameArrayMk :=
+      eval_nm2_val (a := [65, 114, 114, 97, 121]) (b := [109, 107]) hlk2
+    subst hlk2_eq
+    cases hmlk with
+    | conHit _ _ _ _ _ _ _ kvargs kheq khlen hmk =>
+      rcases vargs_1 khlen with ⟨k, rfl⟩; subst kheq
+      rcases eval_matchE_inv hmk with ⟨vk, hvk, hmk'⟩; cases eval_var_eq hvk rfl
+      cases hmk' with
+      | conHit _ _ _ _ _ _ _ cvargs cheq chlen _ =>
+        rcases vargs_4 chlen with ⟨i, ci, np, nf, rfl⟩; subst cheq
+        unfold fn_lookup_kind at hlkb; dsimp only at hlkb
+        rcases eval_matchE_inv hlkb with ⟨velk, hvelk, hmelk⟩
+        rcases eval_global_inv hvelk with ⟨ekvs, ekd, hekvs, hekl, _, hekb⟩
+        have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
+        rw [h0el] at hekl; injection hekl with hekd; subst hekd
+        rcases evalList_2_inv hekvs with ⟨ek1, ek2, rfl, hek1, hek2⟩
+        cases eval_var_eq hek1 rfl; cases eval_var_eq hek2 rfl
+        have hdet := O_CORE.eval_det hekb helEv
+        injection hdet with hdet'; subst hdet'
+        cases hmelk with
+        | conHit _ _ _ _ _ _ _ evargs' eheq' ehlen' hck' =>
+          rcases vargs_1 ehlen' with ⟨cArrMk', rfl⟩
+          injection eheq' with _ hargs'; injection hargs' with hcEq _; subst hcEq
+          rcases eval_con_inv hck' with ⟨svs', hsvs', hsr'⟩
+          rcases evalList_1_inv hsvs' with ⟨sk1, rfl, hsk1⟩
+          injection hsr' with _ sargs'; injection sargs' with hsk1' _; subst hsk1'
+          rcases eval_global_inv hsk1 with ⟨ckvs', ckd', hckvs', hckl', _, hckb'⟩
+          have h0ck : lookupProg prog "constant-kind" = some fn_constant_kind := rfl
+          rw [h0ck] at hckl'; injection hckl' with hckd'; subst hckd'
+          rcases evalList_1_inv hckvs' with ⟨ck1', rfl, hck1'⟩; cases eval_var_eq hck1' rfl
+          exact ⟨cArrMk, u, i, ci, np, nf, hel, eval_const_kind_to_decl hckb', hup, hcty⟩
+        | conMiss _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [cArrMk] rfl)
+      | conMiss _ _ _ _ _ _ _ _ hmk2 =>
+        cases hmk2 with | default _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+    | conMiss _ _ _ _ _ _ _ _ hmlk2 =>
+      cases hmlk2 with
+      | conHit _ _ _ _ _ _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+      | conMiss _ _ _ _ _ _ _ _ hmlk3 => cases hmlk3
+  have hEnumD : ∃ cInd isRec flags lvl cMk i0 ci0 np0 nf0,
+      DeclEnvLookup E declNameByteArray (some cInd) ∧
+      DeclConstKind cInd (Val.con "InductiveK" [Val.int 0, Val.int 0,
+        encodeValList [declNameByteArray], encodeValList [declNameByteArrayMk], isRec, flags, lvl]) ∧
+      DeclTypedConstIn E declNameByteArray declType1Val false ∧
+      DeclEnvLookup E declNameByteArrayMk (some cMk) ∧
+      DeclConstKind cMk (Val.con "CtorK" [i0, ci0, np0, nf0]) ∧
+      DeclTypedConstIn E declNameByteArrayMk
+        (Val.con "Pi" [declArrayOfVal (Val.con "Zero" []) declUInt8TypeVal, declByteArrayTypeVal]) false := by
+    rcases eval_global_inv henum with ⟨evs, ed, hevs, hel, _, heb⟩
+    have h0en : lookupProg prog "enumeration-shape?" = some fn_enumeration_shape_p := rfl
+    rw [h0en] at hel; injection hel with hed; subst hed
+    rcases evalList_4_inv hevs with ⟨e1, e2, e3, e4, rfl, he1, he2, he3, he4⟩
+    cases eval_var_eq he1 rfl
+    have he2_eq : e2 = declNameByteArray :=
+      eval_str_name_expr_val (a := [66, 121, 116, 101, 65, 114, 114, 97, 121]) he2
+    subst he2_eq
+    rcases eval_con_inv he3 with ⟨c3vs, hc3vs, hc3r⟩
+    rcases evalList_2_inv hc3vs with ⟨c3a, c3b, rfl, hc3a, hc3b⟩
+    have hc3a_eq : c3a = declNameByteArrayMk :=
+      eval_nm2_val (a := [66, 121, 116, 101, 65, 114, 114, 97, 121]) (b := [109, 107]) hc3a
+    subst hc3a_eq
+    rcases eval_con_inv hc3b with ⟨nvs, hnvs, hnr⟩; rw [evalList_0_inv hnvs] at hnr; subst hnr; subst hc3r
+    rcases eval_con_inv he4 with ⟨c4vs, hc4vs, hc4r⟩
+    rcases evalList_2_inv hc4vs with ⟨c4a, c4b, rfl, hc4a, hc4b⟩
+    rcases eval_con_inv hc4b with ⟨nvs', hnvs', hnr'⟩; rw [evalList_0_inv hnvs'] at hnr'; subst hnr'
+    rcases eval_con_inv hc4a with ⟨pvs, hpvs, hpr⟩
+    rcases evalList_2_inv hpvs with ⟨p1, p2, rfl, hp1, hp2⟩
+    rcases eval_global_inv hp1 with ⟨aovs, aod, haovs, haol, _, haob⟩
+    have h0ao : lookupProg prog "array-of" = some fn_array_of := rfl
+    rw [h0ao] at haol; injection haol with haod; subst haod
+    rcases evalList_2_inv haovs with ⟨ao1, ao2, rfl, hao1, hao2⟩
+    rcases eval_con_inv hao1 with ⟨zvs, hzvs, hzr⟩; rw [evalList_0_inv hzvs] at hzr; subst hzr
+    cases eval_var_eq hao2 rfl; rw [eval_array_of_val haob] at hpr
+    rcases eval_global_inv hp2 with ⟨btvs, btd, hbtvs, hbtl, _, hbtb⟩
+    have h0bt : lookupProg prog "byte-array-type" = some fn_byte_array_type := rfl
+    rw [h0bt] at hbtl; injection hbtl with hbtd; subst hbtd
+    rw [evalList_0_inv hbtvs] at hbtb; rw [eval_byte_array_type_val hbtb] at hpr
+    subst hpr; subst hc4r
+    exact eval_enumeration_shape_1_to_decl heb
+  have hSlD : ∃ k cinfo, DeclStructureLike E declNameByteArray k cinfo := by
+    rcases eval_matchE_inv hsl with ⟨vsl, hvsl, hmsl⟩
+    rcases eval_global_inv hvsl with ⟨svs, sd, hsvs, hsl', _, hsb⟩
+    have h0sl : lookupProg prog "structure-like?" = some fn_structure_like_p := rfl
+    rw [h0sl] at hsl'; injection hsl' with hsd; subst hsd
+    rcases evalList_2_inv hsvs with ⟨s1, s2, rfl, hs1, hs2⟩
+    cases eval_var_eq hs1 rfl
+    have hs2_eq : s2 = declNameByteArray :=
+      eval_str_name_expr_val (a := [66, 121, 116, 101, 65, 114, 114, 97, 121]) hs2
+    subst hs2_eq
+    cases hmsl with
+    | conHit _ _ _ _ _ _ _ pvargs pheq phlen _ =>
+      rcases vargs_1 phlen with ⟨pr, rfl⟩; subst pheq
+      rcases eval_structure_like_some_pair hsb with ⟨k, cinfo, rfl⟩
+      exact ⟨k, cinfo, eval_structure_like_to_decl hsb⟩
+    | conMiss _ _ _ _ _ _ _ _ hmsl2 =>
+      cases hmsl2 with
+      | conHit _ _ _ _ _ _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+      | conMiss _ _ _ _ _ _ _ _ hmsl3 => cases hmsl3
+  rcases hEnumD with ⟨cInd, isRec, flags, lvl, cMk, i0, ci0, np0, nf0, h1, h2, h3, h4, h5, h6⟩
+  rcases hSlD with ⟨k, cinfo, h7⟩
+  exact ⟨hNatD, hU8D, hU8Of, hNilD, hConsD, hArrMkD,
+    ⟨cInd, isRec, flags, lvl, cMk, i0, ci0, np0, nf0, k, cinfo, h1, h2, h3, h4, h5, h6, h7⟩⟩
+
+theorem eval_str_shape_32_to_decl {E : Val}
+    (h : Eval prog [("env", E)] fn_str_shape_32_p.body (Result.val (Val.con "True" []))) :
+    DeclStrShape32Ok E := by
+  unfold fn_str_shape_32_p at h; dsimp only at h
+  rcases eval_and_true_inv h with ⟨hba, hand1⟩
+  rcases eval_and_true_inv hand1 with ⟨hsty, hsl⟩
+  have hBaD : DeclByteArrayShapeOk E := by
+    rcases eval_global_inv hba with ⟨bvs, bd, hbvs, hbl, _, hbb⟩
+    have h0ba : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+    rw [h0ba] at hbl; injection hbl with hbd; subst hbd
+    rcases evalList_1_inv hbvs with ⟨b1, rfl, hb1⟩; cases eval_var_eq hb1 rfl
+    exact eval_byte_array_shape_to_decl hbb
+  have hStrD : DeclTypedConstIn E declNameString declType1Val false := by
+    rcases eval_global_inv hsty with ⟨tvs, td, htvs, htl, _, htb⟩
+    have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+    rw [h0tc] at htl; injection htl with htd; subst htd
+    rcases evalList_4_inv htvs with ⟨t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+    cases eval_var_eq ht1 rfl
+    have ht2_eq : t2 = declNameString :=
+      eval_str_name_expr_val (a := [83, 116, 114, 105, 110, 103]) ht2
+    subst ht2_eq
+    rcases eval_global_inv ht3 with ⟨t1vs, t1d, ht1vs, ht1l, _, ht1b⟩
+    have h0t1 : lookupProg prog "type-1" = some fn_type_1 := rfl
+    rw [h0t1] at ht1l; injection ht1l with ht1d; subst ht1d
+    rw [evalList_0_inv ht1vs] at ht1b; rw [eval_type_1_val ht1b] at htb
+    rcases eval_con_inv ht4 with ⟨fvs, hfvs, hfr⟩; rw [evalList_0_inv hfvs] at hfr; subst hfr
+    exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel htb)
+  rcases eval_matchE_inv hsl with ⟨vsl, hvsl, hmsl⟩
+  rcases eval_global_inv hvsl with ⟨svs, sd, hsvs, hsl', _, hsb⟩
+  have h0sl : lookupProg prog "structure-like?" = some fn_structure_like_p := rfl
+  rw [h0sl] at hsl'; injection hsl' with hsd; subst hsd
+  rcases evalList_2_inv hsvs with ⟨s1, s2, rfl, hs1, hs2⟩
+  cases eval_var_eq hs1 rfl
+  have hs2_eq : s2 = declNameString :=
+    eval_str_name_expr_val (a := [83, 116, 114, 105, 110, 103]) hs2
+  subst hs2_eq
+  cases hmsl with
+  | conHit _ _ _ _ _ _ _ pvargs pheq phlen hmpair =>
+    rcases vargs_1 phlen with ⟨pair, rfl⟩; subst pheq
+    rcases eval_matchE_inv hmpair with ⟨vpr, hvpr, hmpr⟩; cases eval_var_eq hvpr rfl
+    cases hmpr with
+    | conHit _ _ _ _ _ _ _ mpargs mpheq mphlen hmind =>
+      rcases vargs_2 mphlen with ⟨ind, cinfo, rfl⟩; subst mpheq
+      rcases eval_matchE_inv hmind with ⟨vi, hvi, hmi⟩; cases eval_var_eq hvi rfl
+      cases hmi with
+      | conHit _ _ _ _ _ _ _ ivargs iheq ihlen handp =>
+        rcases vargs_7 ihlen with ⟨p, nidx, all, ctors, isRec, flags, lvl, rfl⟩; subst iheq
+        rcases eval_and_true_inv handp with ⟨hp0, handn⟩
+        rcases eval_int_eq_true_inv hp0 with ⟨pv, hpv1, hpv2⟩
+        cases eval_var_eq hpv1 rfl; have hp0' := eval_int_eq hpv2; injection hp0' with hp0''; subst hp0''
+        rcases eval_and_true_inv handn with ⟨hn0, handa⟩
+        rcases eval_int_eq_true_inv hn0 with ⟨nv, hnv1, hnv2⟩
+        cases eval_var_eq hnv1 rfl; have hn0' := eval_int_eq hnv2; injection hn0' with hn0''; subst hn0''
+        rcases eval_and_true_inv handa with ⟨hall, handc⟩
+        rcases eval_equal_true_inv hall with ⟨a1, a2, ha1, ha2, haeq⟩
+        cases eval_var_eq ha1 rfl
+        rcases eval_con_inv ha2 with ⟨avs, havs, har⟩
+        rcases evalList_2_inv havs with ⟨aa1, aa2, rfl, haa1, haa2⟩
+        have haa1_eq : aa1 = declNameString :=
+          eval_str_name_expr_val (a := [83, 116, 114, 105, 110, 103]) haa1
+        subst haa1_eq
+        rcases eval_con_inv haa2 with ⟨nvs, hnvs, hnr⟩; rw [evalList_0_inv hnvs] at hnr; subst hnr; subst har; subst haeq
+        rcases eval_and_true_inv handc with ⟨hct, handu⟩
+        rcases eval_equal_true_inv hct with ⟨ct1, ct2, hct1, hct2, hcteq⟩
+        cases eval_var_eq hct1 rfl
+        rcases eval_con_inv hct2 with ⟨cv2s, hcv2s, hcv2r⟩
+        rcases evalList_2_inv hcv2s with ⟨cv2a, cv2b, rfl, hcv2a, hcv2b⟩
+        have hcv2a_eq : cv2a = declNameStringOfByteArray :=
+          eval_nm2_val (a := [83, 116, 114, 105, 110, 103])
+            (b := [111, 102, 66, 121, 116, 101, 65, 114, 114, 97, 121]) hcv2a
+        subst hcv2a_eq
+        rcases eval_con_inv hcv2b with ⟨nvs', hnvs', hnr'⟩; rw [evalList_0_inv hnvs'] at hnr'; subst hnr'; subst hcv2r; subst hcteq
+        rcases eval_and_true_inv handu with ⟨hup, hmck⟩
+        rcases eval_equal_true_inv hup with ⟨u1, u2, hu1, hu2, hueq⟩
+        rcases eval_con_inv hu2 with ⟨nvs'', hnvs'', hnr''⟩; rw [evalList_0_inv hnvs''] at hnr''; subst hnr''; subst hueq
+        rcases eval_global_inv hu1 with ⟨uvs, ud, huvs, hul, _, hub⟩
+        have h0cu : lookupProg prog "constant-uparams" = some fn_constant_uparams := rfl
+        rw [h0cu] at hul; injection hul with hud; subst hud
+        rcases evalList_1_inv huvs with ⟨uu1, rfl, huu1⟩; cases eval_var_eq huu1 rfl
+        rcases eval_matchE_inv hmck with ⟨vck, hvck, hmck'⟩
+        rcases eval_global_inv hvck with ⟨ckvs, ckd, hckvs, hckl, _, hckb⟩
+        have h0ck : lookupProg prog "constant-kind" = some fn_constant_kind := rfl
+        rw [h0ck] at hckl; injection hckl with hckd; subst hckd
+        rcases evalList_1_inv hckvs with ⟨ck1, rfl, hck1⟩; cases eval_var_eq hck1 rfl
+        cases hmck' with
+        | conHit _ _ _ _ _ _ _ ckvargs ckheq ckhlen handnf =>
+          rcases vargs_4 ckhlen with ⟨ci, ccidx, cnp, cnf, rfl⟩; subst ckheq
+          rcases eval_and_true_inv handnf with ⟨hnf2, hmct⟩
+          rcases eval_int_eq_true_inv hnf2 with ⟨nfv, hnfv1, hnfv2⟩
+          cases eval_var_eq hnfv1 rfl; have hnf2' := eval_int_eq hnfv2; injection hnf2' with hnf2''; subst hnf2''
+          rcases eval_matchE_inv hmct with ⟨vct, hvct, hmct'⟩
+          rcases eval_global_inv hvct with ⟨ctvs, ctd, hctvs, hctl, _, hctb⟩
+          have h0ct : lookupProg prog "constant-type" = some fn_constant_type := rfl
+          rw [h0ct] at hctl; injection hctl with hctd; subst hctd
+          rcases evalList_1_inv hctvs with ⟨ct1', rfl, hct1'⟩; cases eval_var_eq hct1' rfl
+          cases hmct' with
+          | conHit _ _ _ _ _ _ _ pi1args pi1heq pi1hlen handd1 =>
+            rcases vargs_2 pi1hlen with ⟨d1, b1, rfl⟩; subst pi1heq
+            rcases eval_and_true_inv handd1 with ⟨hd1, hmb1⟩
+            rcases eval_equal_true_inv hd1 with ⟨d1a, d1b, hd1a, hd1b, hd1eq⟩
+            cases eval_var_eq hd1a rfl
+            rcases eval_global_inv hd1b with ⟨btvs, btd, hbtvs, hbtl, _, hbtb⟩
+            have h0bt : lookupProg prog "byte-array-type" = some fn_byte_array_type := rfl
+            rw [h0bt] at hbtl; injection hbtl with hbtd; subst hbtd
+            rw [evalList_0_inv hbtvs] at hbtb; rw [eval_byte_array_type_val hbtb] at hd1eq; subst hd1eq
+            rcases eval_matchE_inv hmb1 with ⟨vb1, hvb1, hmb1'⟩; cases eval_var_eq hvb1 rfl
+            cases hmb1' with
+            | conHit _ _ _ _ _ _ _ pi2args pi2heq pi2hlen hb2eq =>
+              rcases vargs_2 pi2hlen with ⟨d2, b2, rfl⟩; subst pi2heq
+              rcases eval_equal_true_inv hb2eq with ⟨b2a, b2b, hb2a, hb2b, hb2eq'⟩
+              cases eval_var_eq hb2a rfl
+              rcases eval_con_inv hb2b with ⟨svs2, hsvs2, hsr2⟩
+              rcases evalList_2_inv hsvs2 with ⟨s2a, s2b, rfl, hs2a, hs2b⟩
+              have hs2a_eq : s2a = declNameString :=
+                eval_str_name_expr_val (a := [83, 116, 114, 105, 110, 103]) hs2a
+              subst hs2a_eq
+              rcases eval_con_inv hs2b with ⟨nvs3, hnvs3, hnr3⟩; rw [evalList_0_inv hnvs3] at hnr3; subst hnr3
+              subst hsr2; subst hb2eq'
+              exact ⟨hBaD, hStrD, isRec, flags, lvl, cinfo, ci, ccidx, cnp, d2,
+                eval_structure_like_to_decl hsb,
+                eval_const_uparams_to_decl hub,
+                eval_const_kind_to_decl hckb,
+                eval_const_type_to_decl hctb⟩
+            | conMiss _ _ _ _ _ _ _ _ hmb1'' =>
+              cases hmb1'' with | default _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+          | conMiss _ _ _ _ _ _ _ _ hmct2 =>
+            cases hmct2 with | default _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+        | conMiss _ _ _ _ _ _ _ _ hmck2 =>
+          cases hmck2 with | default _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+      | conMiss _ _ _ _ _ _ _ _ hmi2 => cases hmi2
+    | conMiss _ _ _ _ _ _ _ _ hmpr2 => cases hmpr2
+  | conMiss _ _ _ _ _ _ _ _ hmsl2 =>
+    cases hmsl2 with
+    | conHit _ _ _ _ _ _ _ _ _ _ hf => rcases eval_con_inv hf with ⟨_, _, hcon⟩; simp at hcon
+    | conMiss _ _ _ _ _ _ _ _ hmsl3 => cases hmsl3
 
 /-- **Concrete `nat-step` soundness (discharging Finding 1's `nat_step_defeq`!)**:
     Every successful `nat-step s e ⇓ Some r` on `SafeVal` inputs implies `DeclDefEq E Δ Γ e r`
@@ -5858,7 +7485,428 @@ theorem decl_nat_step_defeq {m : Nat} {E Δ : Val} {Γ : CtxData} {e r : Val}
                 | conMiss _ _ _ _ _ _ _ _ _ hmel3 => cases hmel3
             | conMiss _ _ _ _ _ _ _ _ _ hmop2 =>
               cases hmop2 with
-              | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+              | conHit m8 _ _ _ _ _ _ _ _ _ _ hba =>
+                -- Case 3: ByteArray.size / ByteArray.getAsNat! via byte-array-op-step
+                rcases evalN_global_inv hba with ⟨m9, hm9, bvs, bd, hbvs, hbl, _, hbb⟩
+                have h0ba : lookupProg prog "byte-array-op-step" = some fn_byte_array_op_step := rfl
+                rw [h0ba] at hbl; injection hbl with hbd; subst hbd
+                rcases evalListN_4_inv hbvs with ⟨_, _, _, _, _, _, _, _, s1, c1, ls1, args, rfl, hs1, hc1, hls1, hargs⟩
+                cases evalN_var_eq hs1 rfl; cases evalN_var_eq hc1 rfl; cases evalN_var_eq hls1 rfl
+                rcases evalN_global_inv hargs with ⟨_, _, avs, ad, havs, hal, _, hab⟩
+                have h0aa : lookupProg prog "app-args" = some fn_app_args := rfl
+                rw [h0aa] at hal; injection hal with had; subst had
+                rcases evalListN_1_inv havs with ⟨_, _, a1, rfl, ha1⟩; cases evalN_var_eq ha1 rfl
+                rcases eval_app_head_args_decomp (evalN_to_eval hhb) (evalN_to_eval hab) with ⟨argsL, rfl, he_eq⟩
+                have hlt9 : m9 < m := Nat.lt_trans hm9 (Nat.lt_trans (Nat.lt_succ_self m8)
+                  (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self m6)
+                    (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4)
+                      (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hbase2)))))))))
+                unfold fn_byte_array_op_step at hbb; dsimp only at hbb
+                rcases evalN_letE_inv hbb with ⟨m10, hm10, env0, henv0, hcond1⟩
+                have henv_eq : env0 = E := by
+                  rcases evalN_global_inv henv0 with ⟨_, _, sevs, sed, hsevs, hsel, _, hseb⟩
+                  have h0se : lookupProg prog "scope-env" = some fn_scope_env := rfl
+                  rw [h0se] at hsel; injection hsel with hsed; subst hsed
+                  rcases evalListN_1_inv hsevs with ⟨_, _, s1', rfl, hs1'⟩; cases evalN_var_eq hs1' rfl
+                  unfold fn_scope_env at hseb; dsimp only at hseb
+                  rcases evalN_matchE_inv hseb with ⟨_, _, sv, hsv, hms⟩; cases evalN_var_eq hsv rfl
+                  cases hms with
+                  | conHit _ _ _ _ _ _ _ svargs _ sheq shlen hret =>
+                    rcases vargs_3 shlen with ⟨e0, d0, c0, rfl⟩
+                    injection sheq with _ shargs; injection shargs with he0 _; subst he0
+                    cases evalN_var_eq hret rfl; rfl
+                  | conMiss _ _ _ _ _ _ _ _ hmiss _ =>
+                    exact absurd rfl (hmiss [E, Δ, Val.con "Ctx" [Val.int Γ.depth, encodeValList Γ.entries]] rfl)
+                rcases henv_eq.symm with rfl
+                rcases evalN_matchE_inv hcond1 with ⟨m11, hm11, vc1, hvc1, hmcond1⟩
+                cases hmcond1 with
+                | conHit m12 _ _ _ _ _ _ tvargs _ theq thlen hel1 =>
+                  -- ByteArray.size
+                  rw [vargs_0 thlen] at theq; subst theq; rw [vargs_0 thlen] at hel1
+                  rcases evalN_and_true_inv hvc1 with ⟨_, _, _, _, hc_e, hvc1b⟩
+                  rcases evalN_and_true_inv hvc1b with ⟨_, _, _, _, hls_e, hvc1c⟩
+                  rcases evalN_and_true_inv hvc1c with ⟨_, _, _, _, hlen_e, hba_e⟩
+                  have hc_eq : c = declNameByteArraySize := by
+                    rcases eval_equal_true_inv (evalN_to_eval hc_e) with ⟨u1, u2, hu1, hu2, hueq⟩
+                    cases eval_var_eq hu1 rfl
+                    rw [eval_nm2_val (a := [66, 121, 116, 101, 65, 114, 114, 97, 121]) (b := [115, 105, 122, 101]) hu2] at hueq
+                    exact hueq
+                  subst hc_eq
+                  have hls_eq : ls = Val.con "Nil" [] := by
+                    rcases eval_equal_true_inv (evalN_to_eval hls_e) with ⟨u1, u2, hu1, hu2, hueq⟩
+                    cases eval_var_eq hu1 rfl
+                    rcases eval_con_inv hu2 with ⟨nvs, hnvs, hnr⟩; rw [evalList_0_inv hnvs] at hnr; subst hnr; exact hueq
+                  subst hls_eq
+                  have hargs1 : ∃ e0, argsL = [e0] := by
+                    rcases eval_int_eq_true_inv (evalN_to_eval hlen_e) with ⟨nv, hnv1, hnv2⟩
+                    have h1 := eval_int_eq hnv2; injection h1 with h1'; subst h1'
+                    rcases eval_global_inv hnv1 with ⟨lvs, ld, hlvs, hll, _, hlb⟩
+                    have h0len : lookupProg prog "length" = some fn_length := rfl
+                    rw [h0len] at hll; injection hll with hld; subst hld
+                    rcases evalList_1_inv hlvs with ⟨l1, rfl, hl1⟩; cases eval_var_eq hl1 rfl
+                    rcases eval_length_to_decl hlb with ⟨al', hal', hlen'⟩
+                    have hEq := encodeValList_inj hal'.symm; subst hEq
+                    injection hlen' with hlen''
+                    have hl1' : al'.length = 1 := (Int.ofNat.inj hlen'').symm
+                    match al', hl1' with | [e0], _ => exact ⟨e0, rfl⟩
+                  rcases hargs1 with ⟨e0, rfl⟩
+                  simp only [applyArgs] at he_eq; subst he_eq
+                  have hse0 : SafeVal e0 := safeVal_con_mem he (List.Mem.tail _ (List.Mem.head _))
+                  have hBaD : DeclByteArrayShapeOk E := by
+                    rcases evalN_global_inv hba_e with ⟨_, _, bvs', bd', hbvs', hbl', _, hbb'⟩
+                    have h0bs : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+                    rw [h0bs] at hbl'; injection hbl' with hbd'; subst hbd'
+                    rcases evalListN_1_inv hbvs' with ⟨_, _, b1', rfl, hb1'⟩; cases evalN_var_eq hb1' rfl
+                    exact eval_byte_array_shape_to_decl (evalN_to_eval hbb')
+                  rcases evalN_matchE_inv hel1 with ⟨m13, hm13, vel, hvel, hmel⟩
+                  rcases evalN_global_inv hvel with ⟨_, _, elvs, eld, helvs, hell, _, helb⟩
+                  have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
+                  rw [h0el] at hell; injection hell with held; subst held
+                  rcases evalListN_2_inv helvs with ⟨_, _, _, _, el1, el2, rfl, hel1', hel2'⟩
+                  cases evalN_var_eq hel1' rfl; cases evalN_var_eq hel2' rfl
+                  cases hmel with
+                  | conHit m14 _ _ _ _ _ _ ivargs _ iheq ihlen hif1 =>
+                    rcases vargs_1 ihlen with ⟨info, rfl⟩; subst iheq
+                    rcases evalN_matchE_inv hif1 with ⟨m15, hm15, vif1, hvif1, hmif1⟩
+                    cases hmif1 with
+                    | conHit m16 _ _ _ _ _ _ tvargs1 _ theq1 thlen1 hw1 =>
+                      rw [vargs_0 thlen1] at theq1; subst theq1; rw [vargs_0 thlen1] at hw1
+                      rcases evalN_and_true_inv hvif1 with ⟨_, _, _, _, hcv_e, htc_e⟩
+                      have hValD : DeclConstValidated info := by
+                        rcases evalN_global_inv hcv_e with ⟨_, _, cvvs, cvd, hcvvs, hcvl, _, hcvb⟩
+                        have h0cv : lookupProg prog "constant-validated?" = some fn_constant_validated_p := rfl
+                        rw [h0cv] at hcvl; injection hcvl with hcvd; subst hcvd
+                        rcases evalListN_1_inv hcvvs with ⟨_, _, cv1, rfl, hcv1⟩; cases evalN_var_eq hcv1 rfl
+                        exact eval_const_validated_to_decl (evalN_to_eval hcvb)
+                      have hTypedD : DeclTypedConstIn E declNameByteArraySize
+                          (Val.con "Pi" [declByteArrayTypeVal, declNatTypeVal]) true := by
+                        rcases evalN_global_inv htc_e with ⟨_, _, tvs, td, htvs, htl, _, htb⟩
+                        have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+                        rw [h0tc] at htl; injection htl with htd; subst htd
+                        rcases evalListN_4_inv htvs with ⟨_, _, _, _, _, _, _, _, t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+                        cases evalN_var_eq ht1 rfl; cases evalN_var_eq ht2 rfl
+                        rcases evalN_con_inv ht4 with ⟨_, _, nvs', hnvs', hr'⟩; rw [evalListN_0_inv hnvs'] at hr'; subst hr'
+                        rcases evalN_con_inv ht3 with ⟨_, _, pvs, hpvs, hpr⟩
+                        rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+                        rcases evalN_global_inv hp1 with ⟨_, _, btvs, btd, hbtvs, hbtl, _, hbtb⟩
+                        have h0bt : lookupProg prog "byte-array-type" = some fn_byte_array_type := rfl
+                        rw [h0bt] at hbtl; injection hbtl with hbtd; subst hbtd
+                        rw [evalListN_0_inv hbtvs] at hbtb; rw [eval_byte_array_type_val (evalN_to_eval hbtb)] at hpr
+                        rcases evalN_global_inv hp2 with ⟨_, _, ntvs, ntd, hntvs, hntl, _, hntb⟩
+                        have h0nt : lookupProg prog "nat-type" = some fn_nat_type := rfl
+                        rw [h0nt] at hntl; injection hntl with hntd; subst hntd
+                        rw [evalListN_0_inv hntvs] at hntb; rw [eval_nat_type_val (evalN_to_eval hntb)] at hpr; subst hpr
+                        exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel (evalN_to_eval htb))
+                      rcases evalN_matchE_inv hw1 with ⟨m17, hm17, vw0, hvw0, hmw1⟩
+                      rcases evalN_global_inv hvw0 with ⟨m18, hm18, wvs0, wd0, hwvs0, hwl0, _, hwb0⟩
+                      have h0w : lookupProg prog "whnf" = some fn_whnf := rfl
+                      rw [h0w] at hwl0; injection hwl0 with hwd0; subst hwd0
+                      rcases evalListN_2_inv hwvs0 with ⟨_, _, _, _, w0a, ae0, rfl, hw0a, hae0⟩
+                      cases evalN_var_eq hw0a rfl
+                      have hae0_eq : ae0 = e0 := by
+                        rcases evalN_global_inv hae0 with ⟨_, _, nvs1, nd1, hnvs1, hnl1, _, hnb1⟩
+                        have h0nth : lookupProg prog "nth" = some fn_nth := rfl
+                        rw [h0nth] at hnl1; injection hnl1 with hnd1; subst hnd1
+                        rcases evalListN_2_inv hnvs1 with ⟨_, _, _, _, n1, n2, rfl, hn1, hn2⟩
+                        cases evalN_var_eq hn1 rfl; cases evalN_int_eq hn2
+                        unfold fn_nth at hnb1; dsimp only at hnb1
+                        rcases evalN_matchE_inv hnb1 with ⟨_, _, vn, hvn, hmn⟩; cases evalN_var_eq hvn rfl
+                        cases hmn with
+                        | conHit _ _ _ _ _ _ _ nvargs _ nheq nhlen hif0 =>
+                          rcases vargs_2 nhlen with ⟨x0, r0, rfl⟩
+                          injection nheq with _ nargs; injection nargs with hx0 _; subst hx0
+                          rcases evalN_matchE_inv hif0 with ⟨_, _, vp, hvp, hmp⟩
+                          rcases evalN_prim_inv hvp with ⟨_, _, pvs, hpvs, hp⟩
+                          rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+                          cases evalN_var_eq hp1 rfl; cases evalN_int_eq hp2
+                          simp [evalPrim, boolVal] at hp; subst hp
+                          cases hmp with
+                          | conHit _ _ _ _ _ _ _ _ _ _ _ hret => cases evalN_var_eq hret rfl; rfl
+                          | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [] rfl)
+                        | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [e0, Val.con "Nil" []] rfl)
+                      subst hae0_eq
+                      cases hmw1 with
+                      | conHit _ _ _ _ _ _ _ bvargs _ bheq bhlen hsome =>
+                        rcases vargs_1 bhlen with ⟨bs, rfl⟩; subst bheq
+                        have hlt18 : m18 < m := Nat.lt_trans hm18 (Nat.lt_trans hm17 (Nat.lt_trans (Nat.lt_succ_self m16)
+                          (Nat.lt_trans hm15 (Nat.lt_trans (Nat.lt_succ_self m14) (Nat.lt_trans hm13
+                            (Nat.lt_trans (Nat.lt_succ_self m12) (Nat.lt_trans hm11 (Nat.lt_trans hm10 hlt9))))))))
+                        have hde_e0 := hwhnf hlt18 hs hse0 hwb0
+                        rcases evalN_con_inv hsome with ⟨_, _, svs, hsvs', hr⟩
+                        rcases evalListN_1_inv hsvs' with ⟨_, _, nl, rfl, hnl⟩
+                        rcases evalN_con_inv hnl with ⟨_, _, nlvs, hnlvs, hnlr⟩
+                        rcases evalListN_1_inv hnlvs with ⟨_, _, lv, rfl, hlv⟩
+                        rcases evalN_global_inv hlv with ⟨_, _, lvs, ld, hlvs, hll, _, hlb⟩
+                        have h0len : lookupProg prog "length" = some fn_length := rfl
+                        rw [h0len] at hll; injection hll with hld; subst hld
+                        rcases evalListN_1_inv hlvs with ⟨_, _, l1, rfl, hl1⟩; cases evalN_var_eq hl1 rfl
+                        rcases eval_length_to_decl (evalN_to_eval hlb) with ⟨bsL, rfl, rfl⟩
+                        subst hnlr; injection hr with _ hrargs; injection hrargs with hr'; subst hr'
+                        exact DeclDefEq.c_trans
+                          (DeclDefEq.c_app DeclDefEq.c_refl hde_e0)
+                          (DeclDefEq.c_red (DeclReduces.r_bytearray_size
+                            (eval_env_lookup_some_to_decl (evalN_to_eval helb)) hBaD hTypedD hValD))
+                      | conMiss _ _ _ _ _ _ _ _ _ hmw1' =>
+                        cases hmw1' with | default _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                    | conMiss _ _ _ _ _ _ _ _ _ hmif1' =>
+                      cases hmif1' with
+                      | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                      | conMiss _ _ _ _ _ _ _ _ _ hmif1'' => cases hmif1''
+                  | conMiss _ _ _ _ _ _ _ _ _ hmel' =>
+                    cases hmel' with
+                    | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                    | conMiss _ _ _ _ _ _ _ _ _ hmel'' => cases hmel''
+                | conMiss _ _ _ _ _ _ _ _ _ hmcond1' =>
+                  cases hmcond1' with
+                  | conHit m12 _ _ _ _ _ _ _ _ _ _ hcond2 =>
+                    rcases evalN_matchE_inv hcond2 with ⟨m13, hm13, vc2, hvc2, hmcond2⟩
+                    cases hmcond2 with
+                    | conHit m14 _ _ _ _ _ _ tvargs _ theq thlen hel2 =>
+                      -- ByteArray.getAsNat!
+                      rw [vargs_0 thlen] at theq; subst theq; rw [vargs_0 thlen] at hel2
+                      rcases evalN_and_true_inv hvc2 with ⟨_, _, _, _, hc_e, hvc2b⟩
+                      rcases evalN_and_true_inv hvc2b with ⟨_, _, _, _, hls_e, hvc2c⟩
+                      rcases evalN_and_true_inv hvc2c with ⟨_, _, _, _, hlen_e, hba_e⟩
+                      have hc_eq : c = declNameByteArrayGetAsNat := by
+                        rcases eval_equal_true_inv (evalN_to_eval hc_e) with ⟨u1, u2, hu1, hu2, hueq⟩
+                        cases eval_var_eq hu1 rfl
+                        rw [eval_nm2_val (a := [66, 121, 116, 101, 65, 114, 114, 97, 121])
+                          (b := [103, 101, 116, 65, 115, 78, 97, 116, 33]) hu2] at hueq
+                        exact hueq
+                      subst hc_eq
+                      have hls_eq : ls = Val.con "Nil" [] := by
+                        rcases eval_equal_true_inv (evalN_to_eval hls_e) with ⟨u1, u2, hu1, hu2, hueq⟩
+                        cases eval_var_eq hu1 rfl
+                        rcases eval_con_inv hu2 with ⟨nvs, hnvs, hnr⟩; rw [evalList_0_inv hnvs] at hnr; subst hnr; exact hueq
+                      subst hls_eq
+                      have hargs2 : ∃ e0 e1, argsL = [e0, e1] := by
+                        rcases eval_int_eq_true_inv (evalN_to_eval hlen_e) with ⟨nv, hnv1, hnv2⟩
+                        have h2 := eval_int_eq hnv2; injection h2 with h2'; subst h2'
+                        rcases eval_global_inv hnv1 with ⟨lvs, ld, hlvs, hll, _, hlb⟩
+                        have h0len : lookupProg prog "length" = some fn_length := rfl
+                        rw [h0len] at hll; injection hll with hld; subst hld
+                        rcases evalList_1_inv hlvs with ⟨l1, rfl, hl1⟩; cases eval_var_eq hl1 rfl
+                        rcases eval_length_to_decl hlb with ⟨al', hal', hlen'⟩
+                        have hEq := encodeValList_inj hal'.symm; subst hEq
+                        injection hlen' with hlen''
+                        have hl2' : al'.length = 2 := (Int.ofNat.inj hlen'').symm
+                        match al', hl2' with | [e0, e1], _ => exact ⟨e0, e1, rfl⟩
+                      rcases hargs2 with ⟨e0, e1, rfl⟩
+                      simp only [applyArgs] at he_eq; subst he_eq
+                      have hse0 : SafeVal e0 := safeVal_con_mem (safeVal_con_mem he (List.Mem.head _)) (List.Mem.tail _ (List.Mem.head _))
+                      have hse1 : SafeVal e1 := safeVal_con_mem he (List.Mem.tail _ (List.Mem.head _))
+                      have hBaD : DeclByteArrayShapeOk E := by
+                        rcases evalN_global_inv hba_e with ⟨_, _, bvs', bd', hbvs', hbl', _, hbb'⟩
+                        have h0bs : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+                        rw [h0bs] at hbl'; injection hbl' with hbd'; subst hbd'
+                        rcases evalListN_1_inv hbvs' with ⟨_, _, b1', rfl, hb1'⟩; cases evalN_var_eq hb1' rfl
+                        exact eval_byte_array_shape_to_decl (evalN_to_eval hbb')
+                      rcases evalN_matchE_inv hel2 with ⟨m15, hm15, vel, hvel, hmel⟩
+                      rcases evalN_global_inv hvel with ⟨_, _, elvs, eld, helvs, hell, _, helb⟩
+                      have h0el : lookupProg prog "env-lookup" = some fn_env_lookup := rfl
+                      rw [h0el] at hell; injection hell with held; subst held
+                      rcases evalListN_2_inv helvs with ⟨_, _, _, _, el1, el2, rfl, hel1', hel2'⟩
+                      cases evalN_var_eq hel1' rfl; cases evalN_var_eq hel2' rfl
+                      cases hmel with
+                      | conHit m16 _ _ _ _ _ _ ivargs _ iheq ihlen helu =>
+                        rcases vargs_1 ihlen with ⟨info, rfl⟩; subst iheq
+                        rcases evalN_matchE_inv helu with ⟨m17, hm17, velu, hvelu, hmelu⟩
+                        rcases evalN_global_inv hvelu with ⟨_, _, ulvs, uld, hulvs, hull, _, hulb⟩
+                        rw [h0el] at hull; injection hull with huld; subst huld
+                        rcases evalListN_2_inv hulvs with ⟨_, _, _, _, ul1, ul2, rfl, hul1', hul2'⟩
+                        cases evalN_var_eq hul1' rfl
+                        have hul2_eq : ul2 = declNameUInt8OfNat :=
+                          eval_nm2_val (a := [85, 73, 110, 116, 56]) (b := [111, 102, 78, 97, 116]) (evalN_to_eval hul2')
+                        subst hul2_eq
+                        cases hmelu with
+                        | conHit m18 _ _ _ _ _ _ uvargs _ uheq uhlen hif2 =>
+                          rcases vargs_1 uhlen with ⟨uinfo, rfl⟩; subst uheq
+                          rcases evalN_matchE_inv hif2 with ⟨m19, hm19, vif2, hvif2, hmif2⟩
+                          cases hmif2 with
+                          | conHit m20 _ _ _ _ _ _ tvargs2 _ theq2 thlen2 hw2 =>
+                            rw [vargs_0 thlen2] at theq2; subst theq2; rw [vargs_0 thlen2] at hw2
+                            rcases evalN_and_true_inv hvif2 with ⟨_, _, _, _, hcv_e, hvif2b⟩
+                            rcases evalN_and_true_inv hvif2b with ⟨_, _, _, _, hucv_e, htc_e⟩
+                            have hValD : DeclConstValidated info := by
+                              rcases evalN_global_inv hcv_e with ⟨_, _, cvvs, cvd, hcvvs, hcvl, _, hcvb⟩
+                              have h0cv : lookupProg prog "constant-validated?" = some fn_constant_validated_p := rfl
+                              rw [h0cv] at hcvl; injection hcvl with hcvd; subst hcvd
+                              rcases evalListN_1_inv hcvvs with ⟨_, _, cv1, rfl, hcv1⟩; cases evalN_var_eq hcv1 rfl
+                              exact eval_const_validated_to_decl (evalN_to_eval hcvb)
+                            have hUValD : DeclConstValidated uinfo := by
+                              rcases evalN_global_inv hucv_e with ⟨_, _, cvvs, cvd, hcvvs, hcvl, _, hcvb⟩
+                              have h0cv : lookupProg prog "constant-validated?" = some fn_constant_validated_p := rfl
+                              rw [h0cv] at hcvl; injection hcvl with hcvd; subst hcvd
+                              rcases evalListN_1_inv hcvvs with ⟨_, _, cv1, rfl, hcv1⟩; cases evalN_var_eq hcv1 rfl
+                              exact eval_const_validated_to_decl (evalN_to_eval hcvb)
+                            have hTypedD : DeclTypedConstIn E declNameByteArrayGetAsNat
+                                (Val.con "Pi" [declByteArrayTypeVal, Val.con "Pi" [declNatTypeVal, declNatTypeVal]]) true := by
+                              rcases evalN_global_inv htc_e with ⟨_, _, tvs, td, htvs, htl, _, htb⟩
+                              have h0tc : lookupProg prog "typed-constant?" = some fn_typed_constant_p := rfl
+                              rw [h0tc] at htl; injection htl with htd; subst htd
+                              rcases evalListN_4_inv htvs with ⟨_, _, _, _, _, _, _, _, t1, t2, t3, t4, rfl, ht1, ht2, ht3, ht4⟩
+                              cases evalN_var_eq ht1 rfl; cases evalN_var_eq ht2 rfl
+                              rcases evalN_con_inv ht4 with ⟨_, _, nvs', hnvs', hr'⟩; rw [evalListN_0_inv hnvs'] at hr'; subst hr'
+                              rcases evalN_con_inv ht3 with ⟨_, _, pvs, hpvs, hpr⟩
+                              rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+                              rcases evalN_global_inv hp1 with ⟨_, _, btvs, btd, hbtvs, hbtl, _, hbtb⟩
+                              have h0bt : lookupProg prog "byte-array-type" = some fn_byte_array_type := rfl
+                              rw [h0bt] at hbtl; injection hbtl with hbtd; subst hbtd
+                              rw [evalListN_0_inv hbtvs] at hbtb; rw [eval_byte_array_type_val (evalN_to_eval hbtb)] at hpr
+                              rcases evalN_con_inv hp2 with ⟨_, _, p2vs, hp2vs, hp2r⟩
+                              rcases evalListN_2_inv hp2vs with ⟨_, _, _, _, p2a, p2b, rfl, hp2a, hp2b⟩
+                              have h0nt : lookupProg prog "nat-type" = some fn_nat_type := rfl
+                              rcases evalN_global_inv hp2a with ⟨_, _, ntvs1, ntd1, hntvs1, hntl1, _, hntb1⟩
+                              rw [h0nt] at hntl1; injection hntl1 with hntd1; subst hntd1
+                              rw [evalListN_0_inv hntvs1] at hntb1; rw [eval_nat_type_val (evalN_to_eval hntb1)] at hp2r
+                              rcases evalN_global_inv hp2b with ⟨_, _, ntvs2, ntd2, hntvs2, hntl2, _, hntb2⟩
+                              rw [h0nt] at hntl2; injection hntl2 with hntd2; subst hntd2
+                              rw [evalListN_0_inv hntvs2] at hntb2; rw [eval_nat_type_val (evalN_to_eval hntb2)] at hp2r
+                              subst hp2r; subst hpr
+                              exact typedConstIn_to_decl (O_LIT_1_2.eval_typed_constant_true_inv O_END_TO_END.litProg_KCModel (evalN_to_eval htb))
+                            have hbase20 : m20 < m := Nat.lt_trans (Nat.lt_succ_self m20) (Nat.lt_trans hm19
+                              (Nat.lt_trans (Nat.lt_succ_self m18) (Nat.lt_trans hm17 (Nat.lt_trans (Nat.lt_succ_self m16)
+                                (Nat.lt_trans hm15 (Nat.lt_trans (Nat.lt_succ_self m14) (Nat.lt_trans hm13
+                                  (Nat.lt_trans (Nat.lt_succ_self m12) (Nat.lt_trans (Nat.lt_succ_self _)
+                                    (Nat.lt_trans hm11 (Nat.lt_trans hm10 hlt9)))))))))))
+                            rcases evalN_matchE_inv hw2 with ⟨m21, hm21, vw0, hvw0, hmw2⟩
+                            rcases evalN_global_inv hvw0 with ⟨m22, hm22, wvs0, wd0, hwvs0, hwl0, _, hwb0⟩
+                            have h0w : lookupProg prog "whnf" = some fn_whnf := rfl
+                            rw [h0w] at hwl0; injection hwl0 with hwd0; subst hwd0
+                            rcases evalListN_2_inv hwvs0 with ⟨_, _, _, _, w0a, ae0, rfl, hw0a, hae0⟩
+                            cases evalN_var_eq hw0a rfl
+                            have hae0_eq : ae0 = e0 := by
+                              rcases evalN_global_inv hae0 with ⟨_, _, nvs1, nd1, hnvs1, hnl1, _, hnb1⟩
+                              have h0nth : lookupProg prog "nth" = some fn_nth := rfl
+                              rw [h0nth] at hnl1; injection hnl1 with hnd1; subst hnd1
+                              rcases evalListN_2_inv hnvs1 with ⟨_, _, _, _, n1, n2, rfl, hn1, hn2⟩
+                              cases evalN_var_eq hn1 rfl; cases evalN_int_eq hn2
+                              unfold fn_nth at hnb1; dsimp only at hnb1
+                              rcases evalN_matchE_inv hnb1 with ⟨_, _, vn, hvn, hmn⟩; cases evalN_var_eq hvn rfl
+                              cases hmn with
+                              | conHit _ _ _ _ _ _ _ nvargs _ nheq nhlen hif0 =>
+                                rcases vargs_2 nhlen with ⟨x0, r0, rfl⟩
+                                injection nheq with _ nargs; injection nargs with hx0 _; subst hx0
+                                rcases evalN_matchE_inv hif0 with ⟨_, _, vp, hvp, hmp⟩
+                                rcases evalN_prim_inv hvp with ⟨_, _, pvs, hpvs, hp⟩
+                                rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+                                cases evalN_var_eq hp1 rfl; cases evalN_int_eq hp2
+                                simp [evalPrim, boolVal] at hp; subst hp
+                                cases hmp with
+                                | conHit _ _ _ _ _ _ _ _ _ _ _ hret => cases evalN_var_eq hret rfl; rfl
+                                | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [] rfl)
+                              | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [e0, encodeValList [e1]] rfl)
+                            subst hae0_eq
+                            cases hmw2 with
+                            | conHit m23 _ _ _ _ _ _ bvargs _ bheq bhlen hwnv2 =>
+                              rcases vargs_1 bhlen with ⟨bs, rfl⟩; subst bheq
+                              have hlt22 : m22 < m := Nat.lt_trans hm22 (Nat.lt_trans hm21 hbase20)
+                              have hde_e0 := hwhnf hlt22 hs hse0 hwb0
+                              have hsw0 : SafeVal (Val.con "ByteArrayLit" [bs]) :=
+                                evalN_safe_global h0w rfl rfl (fun u hu => by
+                                  cases hu with | head => exact hs | tail _ hu' => cases hu' with | head => exact hse0 | tail _ h0 => cases h0) hwb0
+                              rcases nonNegIntList_to_list (safeVal_byteArrayLit_inv hsw0) with ⟨ks, rfl⟩
+                              have hbase23 : m23 < m := Nat.lt_trans (Nat.lt_succ_self m23) (Nat.lt_trans hm21 hbase20)
+                              rcases evalN_matchE_inv hwnv2 with ⟨m24, hm24, vi, hvi, hmi⟩
+                              rcases evalN_global_inv hvi with ⟨m25, hm25, wvs1, wd1, hwvs1, hwl1, _, hwb1⟩
+                              have h0wnv : lookupProg prog "whnf-nat-value" = some fn_whnf_nat_value := rfl
+                              rw [h0wnv] at hwl1; injection hwl1 with hwd1; subst hwd1
+                              rcases evalListN_2_inv hwvs1 with ⟨_, _, _, _, w1a, ae1, rfl, hw1a, hae1⟩
+                              cases evalN_var_eq hw1a rfl
+                              have hae1_eq : ae1 = e1 := by
+                                rcases evalN_global_inv hae1 with ⟨_, _, nvs2, nd2, hnvs2, hnl2, _, hnb2⟩
+                                have h0nth : lookupProg prog "nth" = some fn_nth := rfl
+                                rw [h0nth] at hnl2; injection hnl2 with hnd2; subst hnd2
+                                rcases evalListN_2_inv hnvs2 with ⟨_, _, _, _, n1, n2, rfl, hn1, hn2⟩
+                                cases evalN_var_eq hn1 rfl; cases evalN_int_eq hn2
+                                unfold fn_nth at hnb2; dsimp only at hnb2
+                                rcases evalN_matchE_inv hnb2 with ⟨_, _, vn, hvn, hmn⟩; cases evalN_var_eq hvn rfl
+                                cases hmn with
+                                | conHit _ _ _ _ _ _ _ nvargs _ nheq nhlen hif0 =>
+                                  rcases vargs_2 nhlen with ⟨x0, r0, rfl⟩
+                                  injection nheq with _ nargs; injection nargs with _ hr0; injection hr0 with hr1; subst hr1
+                                  rcases evalN_matchE_inv hif0 with ⟨_, _, vp, hvp, hmp⟩
+                                  rcases evalN_prim_inv hvp with ⟨_, _, pvs, hpvs, hp⟩
+                                  rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+                                  cases evalN_var_eq hp1 rfl; cases evalN_int_eq hp2
+                                  simp [evalPrim, boolVal] at hp; subst hp
+                                  cases hmp with
+                                  | conHit _ _ _ _ _ _ _ _ _ heqf _ _ => simp at heqf
+                                  | conMiss _ _ _ _ _ _ _ _ _ hmp2 =>
+                                    cases hmp2 with
+                                    | conHit _ _ _ _ _ _ _ _ _ _ _ hrec =>
+                                      rcases evalN_global_inv hrec with ⟨_, _, rvs, rd, hrvs, hrl, _, hrb⟩
+                                      rw [h0nth] at hrl; injection hrl with hrd; subst hrd
+                                      rcases evalListN_2_inv hrvs with ⟨_, _, _, _, r1, r2, rfl, hr1', hr2'⟩
+                                      cases evalN_var_eq hr1' rfl
+                                      rcases evalN_prim_inv hr2' with ⟨_, _, svs, hsvs, hsp⟩
+                                      rcases evalListN_2_inv hsvs with ⟨_, _, _, _, s1', s2', rfl, hs1', hs2'⟩
+                                      cases evalN_var_eq hs1' rfl; cases evalN_int_eq hs2'
+                                      simp [evalPrim] at hsp; subst hsp
+                                      unfold fn_nth at hrb; dsimp only at hrb
+                                      rcases evalN_matchE_inv hrb with ⟨_, _, vn2, hvn2, hmn2⟩; cases evalN_var_eq hvn2 rfl
+                                      cases hmn2 with
+                                      | conHit _ _ _ _ _ _ _ nvargs2 _ nheq2 nhlen2 hif02 =>
+                                        rcases vargs_2 nhlen2 with ⟨x1, r1', rfl⟩
+                                        injection nheq2 with _ nargs2; injection nargs2 with hx1 _; subst hx1
+                                        rcases evalN_matchE_inv hif02 with ⟨_, _, vp2, hvp2, hmp'⟩
+                                        rcases evalN_prim_inv hvp2 with ⟨_, _, pvs2, hpvs2, hp2'⟩
+                                        rcases evalListN_2_inv hpvs2 with ⟨_, _, _, _, p1', p2', rfl, hp1', hp2''⟩
+                                        cases evalN_var_eq hp1' rfl; cases evalN_int_eq hp2''
+                                        simp [evalPrim, boolVal] at hp2'; subst hp2'
+                                        cases hmp' with
+                                        | conHit _ _ _ _ _ _ _ _ _ _ _ hret => cases evalN_var_eq hret rfl; rfl
+                                        | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [] rfl)
+                                      | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [e1, Val.con "Nil" []] rfl)
+                                    | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [] rfl)
+                                | conMiss _ _ _ _ _ _ _ _ hm' _ => exact absurd rfl (hm' [ae0, encodeValList [e1]] rfl)
+                              subst hae1_eq
+                              cases hmi with
+                              | conHit _ _ _ _ _ _ _ ivargs' _ iheq' ihlen' hsome =>
+                                rcases vargs_1 ihlen' with ⟨idxv, rfl⟩; subst iheq'
+                                have hlt25 : m25 < m := Nat.lt_trans hm25 (Nat.lt_trans hm24 hbase23)
+                                rcases eval_whnf_nat_value_defeq hBaD.1 hs hse1 (fun hlt' => hwhnf (Nat.lt_trans hlt' hlt25)) hwb1 with ⟨idx, rfl, hde_e1⟩
+                                rcases evalN_con_inv hsome with ⟨_, _, svs, hsvs', hr⟩
+                                rcases evalListN_1_inv hsvs' with ⟨_, _, nl, rfl, hnl⟩
+                                rcases evalN_con_inv hnl with ⟨_, _, nlvs, hnlvs, hnlr⟩
+                                rcases evalListN_1_inv hnlvs with ⟨_, _, nbv, rfl, hnbv⟩
+                                rcases evalN_global_inv hnbv with ⟨_, _, nbvs, nbd, hnbvs, hnbl, _, hnbb⟩
+                                have h0nb : lookupProg prog "nth-byte" = some fn_nth_byte := rfl
+                                rw [h0nb] at hnbl; injection hnbl with hnbd; subst hnbd
+                                rcases evalListN_2_inv hnbvs with ⟨_, _, _, _, nb1, nb2, rfl, hnb1', hnb2'⟩
+                                cases evalN_var_eq hnb1' rfl; cases evalN_var_eq hnb2' rfl
+                                have hnb_eq := eval_nth_byte_eq (evalN_to_eval hnbb)
+                                subst hnb_eq; subst hnlr
+                                injection hr with _ hrargs; injection hrargs with hr'; subst hr'
+                                exact DeclDefEq.c_trans
+                                  (DeclDefEq.c_app (DeclDefEq.c_app DeclDefEq.c_refl hde_e0) hde_e1)
+                                  (DeclDefEq.c_red (DeclReduces.r_bytearray_get
+                                    (eval_env_lookup_some_to_decl (evalN_to_eval helb))
+                                    (eval_env_lookup_some_to_decl (evalN_to_eval hulb))
+                                    hBaD hTypedD hValD hUValD))
+                              | conMiss _ _ _ _ _ _ _ _ _ hmi' =>
+                                cases hmi' with
+                                | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                                | conMiss _ _ _ _ _ _ _ _ _ hmi'' => cases hmi''
+                            | conMiss _ _ _ _ _ _ _ _ _ hmw2' =>
+                              cases hmw2' with | default _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                          | conMiss _ _ _ _ _ _ _ _ _ hmif2' =>
+                            cases hmif2' with
+                            | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                            | conMiss _ _ _ _ _ _ _ _ _ hmif2'' => cases hmif2''
+                        | conMiss _ _ _ _ _ _ _ _ _ hmelu' =>
+                          cases hmelu' with
+                          | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                          | conMiss _ _ _ _ _ _ _ _ _ hmelu'' => cases hmelu''
+                      | conMiss _ _ _ _ _ _ _ _ _ hmel' =>
+                        cases hmel' with
+                        | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                        | conMiss _ _ _ _ _ _ _ _ _ hmel'' => cases hmel''
+                    | conMiss _ _ _ _ _ _ _ _ _ hmcond2' =>
+                      cases hmcond2' with
+                      | conHit _ _ _ _ _ _ _ _ _ _ _ hnone => rcases evalN_con_inv hnone with ⟨_, _, _, _, hcon⟩; simp at hcon
+                      | conMiss _ _ _ _ _ _ _ _ _ hmcond2'' => cases hmcond2''
+                  | conMiss _ _ _ _ _ _ _ _ _ hmcond1'' => cases hmcond1''
               | conMiss _ _ _ _ _ _ _ _ _ hmop3 => cases hmop3
       | conMiss _ _ _ _ _ _ _ _ _ hmif3 => cases hmif3
   | conMiss _ _ _ _ _ _ _ _ _ hmhd2 =>
@@ -6214,46 +8262,89 @@ theorem decl_literal_defeq_sound {m : Nat} {E Δ : Val} {Γ : CtxData} {a b : Va
           exact DeclDefEq.c_symm (decl_nat_lit_vs_sound hs ha (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hnb)
         | conMiss _ _ _ _ _ _ _ _ _ hmb3 =>
           cases hmb3 with
-          | default m4 _ _ _ _ _ hsv =>
-            rcases evalN_global_inv hsv with ⟨m5, hm5, svs, sd, hsvs, hsl, _, hsb⟩
-            rw [h0sv] at hsl; injection hsl with hsd; subst hsd
-            rcases evalListN_4_inv hsvs with ⟨_, _, _, _, _, _, _, _, s1, s2, s3, s4, rfl, hs1, hs2, hs3, hs4⟩
-            cases evalN_var_eq hs1 rfl; cases evalN_var_eq hs2 rfl; cases evalN_var_eq hs3 rfl
-            rcases evalN_con_inv hs4 with ⟨_, _, nvs, hnvs, hnr⟩; rw [evalListN_0_inv hnvs] at hnr; subst hnr
-            have hlt5 : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4)
-              (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hbase2))))
-            exact decl_str_vs_sound (first := true) hs hcs hb (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hsb
+          | default m4 _ _ _ _ _ hv32 =>
+            rcases evalN_matchE_inv hv32 with ⟨m4a, hm4a, _, _, hmv32⟩
+            cases hmv32 with
+            | conHit _ _ _ _ _ _ _ _ _ _ _ hf => rcases evalN_con_inv hf with ⟨_, _, _, _, hcon⟩; simp at hcon
+            | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+              cases hmv32' with
+              | conHit m4b _ _ _ _ _ _ _ _ _ _ hsv =>
+                rcases evalN_global_inv hsv with ⟨m5, hm5, svs, sd, hsvs, hsl, _, hsb⟩
+                rw [h0sv] at hsl; injection hsl with hsd; subst hsd
+                rcases evalListN_4_inv hsvs with ⟨_, _, _, _, _, _, _, _, s1, s2, s3, s4, rfl, hs1, hs2, hs3, hs4⟩
+                cases evalN_var_eq hs1 rfl; cases evalN_var_eq hs2 rfl; cases evalN_var_eq hs3 rfl
+                rcases evalN_con_inv hs4 with ⟨_, _, nvs, hnvs, hnr⟩; rw [evalListN_0_inv hnvs] at hnr; subst hnr
+                have hlt5 : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4b)
+                  (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm4a (Nat.lt_trans (Nat.lt_succ_self m4)
+                    (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hbase2)))))))
+                exact decl_str_vs_sound (first := true) hs hcs hb (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hsb
+              | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => cases hmv32''
     | conMiss _ _ _ _ _ _ _ _ _ hma3 =>
       cases hma3 with
-      | default m2 _ _ _ _ _ hmb_e =>
-        have hbase2 : m2 < m := Nat.lt_trans (Nat.lt_succ_self m2)
-          (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm1))
-        rcases evalN_matchE_inv hmb_e with ⟨m3, hm3, vb, hvb, hmb⟩
-        cases evalN_var_eq hvb rfl
+      | conHit _ _ _ _ _ _ _ avargs _ aheq ahlen hmb_e =>
+        rcases vargs_1 ahlen with ⟨bs, rfl⟩; subst aheq
+        rcases evalN_matchE_inv hmb_e with ⟨_, _, vb, hvb, hmb⟩; cases evalN_var_eq hvb rfl
         cases hmb with
-        | conHit m4 _ _ _ _ _ _ bvargs _ bheq bhlen hnlv =>
-          rcases vargs_1 bhlen with ⟨nb, rfl⟩; subst bheq
-          rcases safeVal_natLit_inv hb with ⟨kb, rfl⟩
-          rcases evalN_global_inv hnlv with ⟨m5, hm5, nvs, nd, hnvs, hnl, _, hnb⟩
-          rw [h0nlv] at hnl; injection hnl with hnd; subst hnd
-          rcases evalListN_3_inv hnvs with ⟨_, _, _, _, _, _, n1, n2, n3, rfl, hn1, hn2, hn3⟩
-          cases evalN_var_eq hn1 rfl; cases evalN_var_eq hn2 rfl; cases evalN_var_eq hn3 rfl
-          have hlt5 : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4) (Nat.lt_trans hm3 hbase2))
-          exact DeclDefEq.c_symm (decl_nat_lit_vs_sound hs ha (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hnb)
+        | conHit _ _ _ _ _ _ _ bvargs _ bheq bhlen heq_e =>
+          rcases vargs_1 bhlen with ⟨ds, rfl⟩; subst bheq
+          rcases evalN_prim_inv heq_e with ⟨_, _, pvs, hpvs, hp⟩
+          rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+          cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl
+          simp [evalPrim] at hp
+          have hbd : bs = ds := by
+            cases hv : valEq bs ds with
+            | none => simp [hv, typeError] at hp
+            | some eq =>
+              simp [hv] at hp
+              cases eq with
+              | true => exact O_LVL_1.valEq_eq_some_true _ _ hv
+              | false => simp [boolVal] at hp
+          subst hbd; exact DeclDefEq.c_refl
         | conMiss _ _ _ _ _ _ _ _ _ hmb2 =>
           cases hmb2 with
-          | conHit m4 _ _ _ _ _ _ bvargs _ bheq bhlen hsv =>
-            rcases vargs_1 bhlen with ⟨cs, rfl⟩; subst bheq
-            have hcs := safeVal_strLit_inv hb
-            rcases evalN_global_inv hsv with ⟨m5, hm5, svs, sd, hsvs, hsl, _, hsb⟩
-            rw [h0sv] at hsl; injection hsl with hsd; subst hsd
-            rcases evalListN_4_inv hsvs with ⟨_, _, _, _, _, _, _, _, s1, s2, s3, s4, rfl, hs1, hs2, hs3, hs4⟩
-            cases evalN_var_eq hs1 rfl; cases evalN_var_eq hs2 rfl; cases evalN_var_eq hs3 rfl
-            rcases evalN_con_inv hs4 with ⟨_, _, nvs, hnvs, hnr⟩; rw [evalListN_0_inv hnvs] at hnr; subst hnr
-            have hlt5 : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4)
-              (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hbase2)))
-            exact DeclDefEq.c_symm (decl_str_vs_sound (first := false) hs hcs ha (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hsb)
-          | conMiss _ _ _ _ _ _ _ _ _ hmb3 => cases hmb3
+          | default _ _ _ _ _ _ hf => rcases evalN_con_inv hf with ⟨_, _, _, _, hcon⟩; simp at hcon
+      | conMiss _ _ _ _ _ _ _ _ _ hma4 =>
+        cases hma4 with
+        | default m2 _ _ _ _ _ hmb_e =>
+          have hbase2 : m2 < m := Nat.lt_trans (Nat.lt_succ_self m2)
+            (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm1)))
+          rcases evalN_matchE_inv hmb_e with ⟨m3, hm3, vb, hvb, hmb⟩
+          cases evalN_var_eq hvb rfl
+          cases hmb with
+          | conHit m4 _ _ _ _ _ _ bvargs _ bheq bhlen hnlv =>
+            rcases vargs_1 bhlen with ⟨nb, rfl⟩; subst bheq
+            rcases safeVal_natLit_inv hb with ⟨kb, rfl⟩
+            rcases evalN_global_inv hnlv with ⟨m5, hm5, nvs, nd, hnvs, hnl, _, hnb⟩
+            rw [h0nlv] at hnl; injection hnl with hnd; subst hnd
+            rcases evalListN_3_inv hnvs with ⟨_, _, _, _, _, _, n1, n2, n3, rfl, hn1, hn2, hn3⟩
+            cases evalN_var_eq hn1 rfl; cases evalN_var_eq hn2 rfl; cases evalN_var_eq hn3 rfl
+            have hlt5 : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4) (Nat.lt_trans hm3 hbase2))
+            exact DeclDefEq.c_symm (decl_nat_lit_vs_sound hs ha (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hnb)
+          | conMiss _ _ _ _ _ _ _ _ _ hmb2 =>
+            cases hmb2 with
+            | conHit m4 _ _ _ _ _ _ bvargs _ bheq bhlen hv32 =>
+              rcases vargs_1 bhlen with ⟨cs, rfl⟩; subst bheq
+              have hcs := safeVal_strLit_inv hb
+              rcases evalN_matchE_inv hv32 with ⟨m4a, hm4a, _, _, hmv32⟩
+              cases hmv32 with
+              | conHit _ _ _ _ _ _ _ _ _ _ _ hf => rcases evalN_con_inv hf with ⟨_, _, _, _, hcon⟩; simp at hcon
+              | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+                cases hmv32' with
+                | conHit m4b _ _ _ _ _ _ _ _ _ _ hsv =>
+                  rcases evalN_global_inv hsv with ⟨m5, hm5, svs, sd, hsvs, hsl, _, hsb⟩
+                  rw [h0sv] at hsl; injection hsl with hsd; subst hsd
+                  rcases evalListN_4_inv hsvs with ⟨_, _, _, _, _, _, _, _, s1, s2, s3, s4, rfl, hs1, hs2, hs3, hs4⟩
+                  cases evalN_var_eq hs1 rfl; cases evalN_var_eq hs2 rfl; cases evalN_var_eq hs3 rfl
+                  rcases evalN_con_inv hs4 with ⟨_, _, nvs, hnvs, hnr⟩; rw [evalListN_0_inv hnvs] at hnr; subst hnr
+                  have hlt5 : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self m4b)
+                    (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm4a (Nat.lt_trans (Nat.lt_succ_self m4)
+                      (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hbase2))))))
+                  exact DeclDefEq.c_symm (decl_str_vs_sound (first := false) hs hcs ha (fun hlt' => hdefeq (Nat.lt_trans hlt' hlt5)) hsb)
+                | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => cases hmv32''
+            | conMiss _ _ _ _ _ _ _ _ _ hmb3 =>
+              cases hmb3 with
+              | conHit _ _ _ _ _ _ _ _ _ _ _ hf => rcases evalN_con_inv hf with ⟨_, _, _, _, hcon⟩; simp at hcon
+              | conMiss _ _ _ _ _ _ _ _ _ hmb4 => cases hmb4
 
 /-! ### 6. Concrete `CoreProg` and Unparameterized End-to-End Soundness Theorem -/
 
@@ -6329,6 +8420,7 @@ theorem coreProg_concrete : O_CORE.CoreProg prog declTypeTheory SafeVal where
   l_structure_like_p    := rfl
   l_ctor_num_fields     := rfl
   l_inductive_prop_p    := rfl
+  l_inductive_v32_p     := rfl
   l_head_step           := rfl
   l_beta_step           := rfl
   l_whnf_core           := rfl
@@ -6342,6 +8434,7 @@ theorem coreProg_concrete : O_CORE.CoreProg prog declTypeTheory SafeVal where
   l_find_rule           := rfl
   l_constructor_app_p   := rfl
   l_k_major             := rfl
+  l_eta_prop_major      := rfl
   l_eta_major           := rfl
   l_struct_prop_p       := rfl
   l_eta_expand          := rfl
@@ -6375,9 +8468,14 @@ theorem coreProg_concrete : O_CORE.CoreProg prog declTypeTheory SafeVal where
   l_structural          := rfl
   l_structural_rest     := rfl
   l_eta_p               := rfl
+  l_eta_rec_p           := rfl
+  l_eta_rec_expand_p    := rfl
   l_eta_struct_p        := rfl
+  l_eta_struct_partial_p := rfl
   l_projs_defeq_p       := rfl
   l_unit_like_p         := rfl
+  l_unit_like_type_p    := rfl
+  l_unit_like_fields_p  := rfl
   l_infer               := rfl
   l_infer_in            := rfl
   l_ensure_sort         := rfl
@@ -6446,9 +8544,50 @@ theorem coreProg_concrete : O_CORE.CoreProg prog declTypeTheory SafeVal where
     exact DeclHasType.t_natlit (natShapeOk_to_decl (O_LIT_1_2.O_LIT_1_nat_shape_sound O_END_TO_END.litProg_KCModel E h1))
   strShapeSound := by
     intro E Δ Γ cs d1 hl1 _ h1
-    have h01 : lookupProg prog "str-shape?" = some fn_str_shape_p := rfl
+    have h01 : lookupProg prog "str-any-shape?" = some fn_str_any_shape_p := rfl
     rw [h01] at hl1; injection hl1 with hd1; subst hd1
-    exact DeclHasType.t_strlit (strShapeOk_to_decl (O_LIT_1_2.O_LIT_1_str_shape_sound O_END_TO_END.litProg_KCModel E h1))
+    unfold fn_str_any_shape_p at h1; dsimp only at h1
+    rcases eval_matchE_inv h1 with ⟨_, _, hm⟩
+    cases hm with
+    | conHit _ _ _ _ _ _ _ _ _ _ h32 =>
+      rcases eval_global_inv h32 with ⟨vs, d, hvs, hl, _, hb⟩
+      have h0 : lookupProg prog "str-shape-32?" = some fn_str_shape_32_p := rfl
+      rw [h0] at hl; injection hl with hd; subst hd
+      rcases evalList_1_inv hvs with ⟨e1, rfl, he1⟩; cases eval_var_eq he1 rfl
+      exact DeclHasType.t_strlit32 (eval_str_shape_32_to_decl hb)
+    | conMiss _ _ _ _ _ _ _ _ hm2 =>
+      cases hm2 with
+      | conHit _ _ _ _ _ _ _ _ _ _ h31 =>
+        rcases eval_global_inv h31 with ⟨vs, d, hvs, hl, _, hb⟩
+        have h0 : lookupProg prog "str-shape?" = some fn_str_shape_p := rfl
+        rw [h0] at hl; injection hl with hd; subst hd
+        rcases evalList_1_inv hvs with ⟨e1, rfl, he1⟩; cases eval_var_eq he1 rfl
+        exact DeclHasType.t_strlit (strShapeOk_to_decl (O_LIT_1_2.O_LIT_1_str_shape_sound O_END_TO_END.litProg_KCModel E hb))
+      | conMiss _ _ _ _ _ _ _ _ hm3 => cases hm3
+  byteArrayShapeSound := by
+    intro E Δ Γ bs bt d1 d2 hl1 _ h1 hl2 _ h2
+    have h01 : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+    have h02 : lookupProg prog "byte-array-type" = some fn_byte_array_type := rfl
+    rw [h01] at hl1; injection hl1 with hd1; subst hd1
+    rw [h02] at hl2; injection hl2 with hd2; subst hd2
+    have hbt := eval_byte_array_type_val h2; subst hbt
+    exact DeclHasType.t_bytearraylit (eval_byte_array_shape_to_decl h1)
+  byteArrayProjSound := by
+    intro E Δ Γ bs r d1 d2 hl1 _ h1 hl2 _ h2
+    have h01 : lookupProg prog "byte-array-shape?" = some fn_byte_array_shape_p := rfl
+    have h02 : lookupProg prog "byte-array-data-expand" = some fn_byte_array_data_expand := rfl
+    rw [h01] at hl1; injection hl1 with hd1; subst hd1
+    rw [h02] at hl2; injection hl2 with hd2; subst hd2
+    rcases eval_byte_array_data_expand_eq h2 with ⟨bsL, rfl, rfl⟩
+    exact DeclDefEq.c_red (DeclReduces.r_proj_bytearray (eval_byte_array_shape_to_decl h1))
+  str32ProjSound := by
+    intro E Δ Γ cs bs d1 d2 hl1 _ h1 hl2 _ h2
+    have h01 : lookupProg prog "str-shape-32?" = some fn_str_shape_32_p := rfl
+    have h02 : lookupProg prog "utf8-encode" = some fn_utf8_encode := rfl
+    rw [h01] at hl1; injection hl1 with hd1; subst hd1
+    rw [h02] at hl2; injection hl2 with hd2; subst hd2
+    rcases eval_utf8_encode_eq h2 with ⟨csL, rfl, rfl⟩
+    exact DeclDefEq.c_red (DeclReduces.r_proj_str32 (eval_str_shape_32_to_decl h1))
 
 private theorem ensure_sort_infer_concrete {E Δ : Val} {Γ : CtxData} {ty u : Val}
     (hs : SafeVal (mkScope E Δ Γ)) (hty : SafeVal ty)
@@ -6653,7 +8792,7 @@ theorem O_END_TO_END_concrete_kernel_sound :
     refine ⟨hfresh, hup, htyc, hvalc, hhint, ⟨ectx, hprem, ?_⟩, ⟨t', hval, axval, okval, he', ht'avl, ht'l, ht'o⟩⟩
     intro Γ hctx hect; subst hctx
     have hscope : SafeVal (mkScope (O_ENV_1.encodeEnv t m) us Γ) :=
-      SafeVal.con "Scope" _ (by decide) (by decide) (fun v hv => by
+      SafeVal.con "Scope" _ (by decide) (by decide) (by decide) (fun v hv => by
         cases hv with
         | head => exact nonNegVal_to_safeVal hE
         | tail _ h1 => cases h1 with

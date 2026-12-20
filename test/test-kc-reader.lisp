@@ -207,7 +207,7 @@ the reader reads the same lines first."
    (list (list "RD-1" :malformed ""))
    (mapcar (lambda (v) (list "RD-2" :unsupported
                              (rd-file '() :header (format nil "{\"meta\":{\"format\":{\"version\":~S}}}" v))))
-           '("3.0.0" "4.1.0" "2.1.0" "3.1" "3" "3.a.0" "3.1.0.0" "3..0" "3.1." "" "3.0" "03.0.1" "3.-1.0"))
+           '("3.0.0" "3.3.0" "3.3.7" "4.1.0" "2.1.0" "3.1" "3" "3.a.0" "3.1.0.0" "3..0" "3.1." "" "3.0" "03.0.1" "3.-1.0"))
    (mapcar (lambda (l) (list "RD-3" :malformed (rd-file (list l))))
            '("[1]" "" "\"x\"" "{" "{\"in\":3,\"str\":{\"pre\":0,\"str\":\"y\"}} x" "  " "null" "7"))
    (mapcar (lambda (l) (list "RD-4" :malformed (rd-file (list l))))
@@ -291,8 +291,10 @@ the reader reads the same lines first."
                   '("{\"inductive\":{\"types\":[],\"ctors\":[],\"recs\":[]}}")))
     (check-readers-agree (format nil "~S" (first lines)) (octets-of (rd-file lines))
                          :expect (if (search "-0" (first lines)) :malformed :ok)))
-  ;; RD-2 accepts 3.x with x ≥ 1; the other header fields are not examined.
-  (dolist (h '("{\"meta\":{\"format\":{\"version\":\"3.2.7\"},\"x\":[1,{}]}}"
+  ;; RD-2 accepts 3.1.p and 3.2.p; the other header fields are not examined.
+  (dolist (h '("{\"meta\":{\"format\":{\"version\":\"3.1.7\"},\"x\":[1,{}]}}"
+               "{\"meta\":{\"format\":{\"version\":\"3.2.0\"},\"x\":[1,{}]}}"
+               "{\"meta\":{\"format\":{\"version\":\"3.2.7\"},\"x\":[1,{}]}}"
                "{\"meta\":{\"format\":{\"version\":\"3.01.0\",\"y\":null}}}"))
     (check-readers-agree h (octets-of (rd-file '() :header h)) :expect :ok)))
 

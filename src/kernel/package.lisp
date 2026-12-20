@@ -41,6 +41,7 @@
    #:expr-size
    #:nat-lit #:nat-lit-p #:nat-lit-value #:mk-nat-lit
    #:str-lit #:str-lit-p #:str-lit-value #:mk-str-lit
+   #:byte-array-lit #:byte-array-lit-p #:byte-array-lit-value #:mk-byte-array-lit
    #:proj #:proj-p #:proj-struct-name #:proj-index #:proj-struct #:mk-proj
    ;; environment
    #:environment #:make-empty-environment #:env-lookup #:env-constants
@@ -50,8 +51,9 @@
    #:constant-axioms #:constant-hint #:env-size #:constant-extensions
    ;; literals (literal.lisp)
    #:*nat-extension* #:nat-shape-p #:str-shape-p #:bool-shape-p
-   #:nat-lit-expand #:str-lit-expand #:expr-dependencies #:natop-validated-p
-   #:find-natop #:natop-fuel-equations
+   #:byte-array-shape-p #:str-shape-32-p #:str-any-shape-p
+   #:nat-lit-expand #:str-lit-expand #:expr-dependencies #:expr-dependencies-in
+   #:natop-validated-p #:find-natop #:natop-fuel-equations
    ;; rules
    #:defrule #:*rule-registry* #:rule-info #:rule-info-name #:rule-info-kind
    #:rule-info-judgment #:rule-info-premises #:rule-info-spec
@@ -70,6 +72,10 @@
    #:constant-extra #:inductive-val #:inductive-val-p #:inductive-val-num-params
    #:inductive-val-num-indices #:inductive-val-all #:inductive-val-ctors
    #:inductive-val-is-rec #:inductive-val-is-reflexive #:inductive-val-result-level
+   #:inductive-val-flags
+   #:ind-flags #:ind-flags-p #:make-ind-flags
+   #:ind-flags-is-impredicative #:ind-flags-is-k #:ind-flags-has-projections
+   #:ind-flags-has-eta #:ind-flags-has-large-elim
    #:constructor-val #:constructor-val-p #:constructor-val-induct #:constructor-val-cidx
    #:constructor-val-num-params #:constructor-val-num-fields
    #:recursor-val #:recursor-val-p #:recursor-val-induct #:recursor-val-all

@@ -97,6 +97,7 @@ theorem lookup_projectable_p       : lookupProg prog "projectable?" = some fn_pr
 theorem lookup_structure_like_p    : lookupProg prog "structure-like?" = some fn_structure_like_p := rfl
 theorem lookup_ctor_num_fields     : lookupProg prog "ctor-num-fields" = some fn_ctor_num_fields := rfl
 theorem lookup_inductive_prop_p    : lookupProg prog "inductive-prop?" = some fn_inductive_prop_p := rfl
+theorem lookup_inductive_v32_p     : lookupProg prog "inductive-v32?" = some fn_inductive_v32_p := rfl
 theorem lookup_head_step           : lookupProg prog "head-step" = some fn_head_step := rfl
 theorem lookup_beta_step           : lookupProg prog "beta-step" = some fn_beta_step := rfl
 theorem lookup_whnf_core           : lookupProg prog "whnf-core" = some fn_whnf_core := rfl
@@ -110,6 +111,7 @@ theorem lookup_rec_level_subst     : lookupProg prog "rec-level-subst" = some fn
 theorem lookup_find_rule           : lookupProg prog "find-rule" = some fn_find_rule := rfl
 theorem lookup_constructor_app_p   : lookupProg prog "constructor-app?" = some fn_constructor_app_p := rfl
 theorem lookup_k_major             : lookupProg prog "k-major" = some fn_k_major := rfl
+theorem lookup_eta_prop_major      : lookupProg prog "eta-prop-major" = some fn_eta_prop_major := rfl
 theorem lookup_eta_major           : lookupProg prog "eta-major" = some fn_eta_major := rfl
 theorem lookup_struct_prop_p       : lookupProg prog "struct-prop?" = some fn_struct_prop_p := rfl
 theorem lookup_eta_expand          : lookupProg prog "eta-expand" = some fn_eta_expand := rfl
@@ -143,9 +145,14 @@ theorem lookup_same_const_equiv_p  : lookupProg prog "same-const-equiv?" = some 
 theorem lookup_structural          : lookupProg prog "structural" = some fn_structural := rfl
 theorem lookup_structural_rest     : lookupProg prog "structural-rest" = some fn_structural_rest := rfl
 theorem lookup_eta_p               : lookupProg prog "eta?" = some fn_eta_p := rfl
+theorem lookup_eta_rec_p           : lookupProg prog "eta-rec?" = some fn_eta_rec_p := rfl
+theorem lookup_eta_rec_expand_p    : lookupProg prog "eta-rec-expand?" = some fn_eta_rec_expand_p := rfl
 theorem lookup_eta_struct_p        : lookupProg prog "eta-struct?" = some fn_eta_struct_p := rfl
+theorem lookup_eta_struct_partial_p : lookupProg prog "eta-struct-partial?" = some fn_eta_struct_partial_p := rfl
 theorem lookup_projs_defeq_p       : lookupProg prog "projs-defeq?" = some fn_projs_defeq_p := rfl
 theorem lookup_unit_like_p         : lookupProg prog "unit-like?" = some fn_unit_like_p := rfl
+theorem lookup_unit_like_type_p    : lookupProg prog "unit-like-type?" = some fn_unit_like_type_p := rfl
+theorem lookup_unit_like_fields_p  : lookupProg prog "unit-like-fields?" = some fn_unit_like_fields_p := rfl
 theorem lookup_infer               : lookupProg prog "infer" = some fn_infer := rfl
 theorem lookup_infer_in            : lookupProg prog "infer-in" = some fn_infer_in := rfl
 theorem lookup_ensure_sort         : lookupProg prog "ensure-sort" = some fn_ensure_sort := rfl
@@ -165,12 +172,18 @@ theorem lookup_proj_args           : lookupProg prog "proj-args" = some fn_proj_
 theorem lookup_proj_fields         : lookupProg prog "proj-fields" = some fn_proj_fields := rfl
 
 -- External literal.kc functions are absent from KCCoreSlice.
-theorem lookup_nat_step_none       : lookupProg prog "nat-step" = none := rfl
-theorem lookup_nat_lit_expand_none : lookupProg prog "nat-lit-expand" = none := rfl
-theorem lookup_str_lit_expand_none : lookupProg prog "str-lit-expand" = none := rfl
-theorem lookup_literal_defeq_none  : lookupProg prog "literal-defeq" = none := rfl
-theorem lookup_nat_shape_p_none    : lookupProg prog "nat-shape?" = none := rfl
-theorem lookup_str_shape_p_none    : lookupProg prog "str-shape?" = none := rfl
+theorem lookup_nat_step_none            : lookupProg prog "nat-step" = none := rfl
+theorem lookup_nat_lit_expand_none      : lookupProg prog "nat-lit-expand" = none := rfl
+theorem lookup_str_lit_expand_none      : lookupProg prog "str-lit-expand" = none := rfl
+theorem lookup_literal_defeq_none       : lookupProg prog "literal-defeq" = none := rfl
+theorem lookup_nat_shape_p_none         : lookupProg prog "nat-shape?" = none := rfl
+theorem lookup_str_shape_p_none         : lookupProg prog "str-shape?" = none := rfl
+theorem lookup_str_any_shape_p_none     : lookupProg prog "str-any-shape?" = none := rfl
+theorem lookup_str_shape_32_p_none      : lookupProg prog "str-shape-32?" = none := rfl
+theorem lookup_byte_array_shape_p_none  : lookupProg prog "byte-array-shape?" = none := rfl
+theorem lookup_byte_array_type_none     : lookupProg prog "byte-array-type" = none := rfl
+theorem lookup_byte_array_data_expand_none : lookupProg prog "byte-array-data-expand" = none := rfl
+theorem lookup_utf8_encode_none         : lookupProg prog "utf8-encode" = none := rfl
 
 end Lookups
 
@@ -1017,6 +1030,109 @@ inductive ProjFieldsRel (p : Prog)
           Eval p [("a", u), ("b", Val.con "Zero" [])] fn_level_equiv.body (Result.val (Val.con "True" []))) →
       ProjFieldsRel p HasType DefEq E Δ Γ sn x isProp j i r d
 
+/-- Inductive Π-eta spine relation for `eta-rec-expand?` (format 3.2.0, Lean PR #15374):
+    peels matching Π-binders from `rty` and `oty`, applying `f` and `g` to fresh `FVar`s
+    until they become definitionally equal. -/
+inductive PiEtaRel (p : Prog) (DefEq : Val → Val → CtxData → Val → Val → Prop)
+    (E Δ : Val) : CtxData → Val → Val → Val → Val → Prop where
+  | base {Γ : CtxData} {rty oty f g : Val} :
+      DefEq E Δ Γ f g →
+      PiEtaRel p DefEq E Δ Γ rty oty f g
+  | step {Γ : CtxData} {rty oty f g df bf dg bg obf obg : Val} :
+      DefEq E Δ Γ rty (Val.con "Pi" [df, bf]) →
+      DefEq E Δ Γ oty (Val.con "Pi" [dg, bg]) →
+      DefEq E Δ Γ df dg →
+      Eval p [("body", bf), ("k", Val.int Γ.depth)] fn_open_body.body (Result.val obf) →
+      Eval p [("body", bg), ("k", Val.int Γ.depth)] fn_open_body.body (Result.val obg) →
+      PiEtaRel p DefEq E Δ (Γ.push (Val.con "LocalDecl" [df])) obf obg
+        (Val.con "App" [f, Val.con "FVar" [Val.int Γ.depth]])
+        (Val.con "App" [g, Val.con "FVar" [Val.int Γ.depth]]) →
+      PiEtaRel p DefEq E Δ Γ rty oty f g
+
+/-- Inductive partial structure-constructor eta relation for `eta-struct-partial?`
+    (format 3.2.0, Lean PR #15373): peels Π-binders of a partially applied constructor
+    `c.{ls} targs` until fully applied (`targs.length = np + nf`), then equates each
+    projection of `x` with the corresponding field argument. -/
+inductive EtaStructPartialRel (p : Prog) (DefEq : Val → Val → CtxData → Val → Val → Prop)
+    (E Δ sname c ls : Val) (np nf : Int) : CtxData → Val → Val → List Val → Prop where
+  | zero {Γ : CtxData} {ty x : Val} {targs : List Val} :
+      (targs.length : Int) = np + nf →
+      (∀ (j : Nat) (b : Val), (dropList np targs)[j]? = some b →
+        DefEq E Δ Γ (Val.con "Proj" [sname, Val.int (j : Int), x]) b) →
+      EtaStructPartialRel p DefEq E Δ sname c ls np nf Γ ty x targs
+  | step {Γ : CtxData} {ty d b ob x : Val} {targs : List Val} :
+      (targs.length : Int) < np + nf →
+      DefEq E Δ Γ ty (Val.con "Pi" [d, b]) →
+      Eval p [("body", b), ("k", Val.int Γ.depth)] fn_open_body.body (Result.val ob) →
+      EtaStructPartialRel p DefEq E Δ sname c ls np nf (Γ.push (Val.con "LocalDecl" [d])) ob
+        (Val.con "App" [x, Val.con "FVar" [Val.int Γ.depth]])
+        (targs ++ [Val.con "FVar" [Val.int Γ.depth]]) →
+      EtaStructPartialRel p DefEq E Δ sname c ls np nf Γ ty x targs
+
+mutual
+  /-- Inductive generalized unit-like type relation for `unit-like-type?`
+      (format 3.2.0, Lean PR #15372/#16896). -/
+  inductive UnitLikeTypeRel (p : Prog)
+      (HasType : Val → Val → CtxData → Val → Val → Prop)
+      (DefEq : Val → Val → CtxData → Val → Val → Prop)
+      (E Δ : Val) : CtxData → Val → Prop where
+    | pi {Γ : CtxData} {ty d b ob : Val} :
+        DefEq E Δ Γ ty (Val.con "Pi" [d, b]) →
+        Eval p [("body", b), ("k", Val.int Γ.depth)] fn_open_body.body (Result.val ob) →
+        UnitLikeTypeRel p HasType DefEq E Δ (Γ.push (Val.con "LocalDecl" [d])) ob →
+        UnitLikeTypeRel p HasType DefEq E Δ Γ ty
+    | structZero {Γ : CtxData} {ty w n ls ind cinfo : Val} {targs : List Val} :
+        DefEq E Δ Γ ty w →
+        w = applyArgs (Val.con "Const" [n, ls]) targs →
+        Eval p [("env", E), ("name", n)] fn_structure_like_p.body
+          (Result.val (Val.con "Some" [Val.con "MkPair" [ind, cinfo]])) →
+        Eval p [("c", cinfo)] fn_ctor_num_fields.body (Result.val (Val.int 0)) →
+        UnitLikeTypeRel p HasType DefEq E Δ Γ ty
+    | structFields {Γ : CtxData} {ty w n ls cinfo cus ctype subst ctyInst r0 : Val}
+        {p0 nf : Int} {nidx all ctors isRec flags lvl : Val} {args lsL cusL : List Val} :
+        DefEq E Δ Γ ty w →
+        w = applyArgs (Val.con "Const" [n, ls]) args →
+        Eval p [("env", E), ("name", n)] fn_structure_like_p.body
+          (Result.val (Val.con "Some" [Val.con "MkPair"
+            [Val.con "InductiveK" [Val.int p0, nidx, all, ctors, isRec, flags, lvl], cinfo]])) →
+        Eval p [("c", cinfo)] fn_ctor_num_fields.body (Result.val (Val.int nf)) →
+        (args.length : Int) = p0 →
+        Eval p [("c", cinfo)] fn_constant_uparams.body (Result.val cus) →
+        ls = encodeValList lsL → cus = encodeValList cusL → lsL.length = cusL.length →
+        Eval p [("c", cinfo)] fn_constant_type.body (Result.val ctype) →
+        Eval p [("xs", cus), ("ys", ls)] fn_zip_pairs.body (Result.val subst) →
+        Eval p [("e", ctype), ("subst", subst)] fn_instantiate_levels.body (Result.val ctyInst) →
+        ProjArgsRel p DefEq E Δ Γ ctyInst args r0 →
+        UnitLikeFieldsRel p HasType DefEq E Δ Γ 0 nf r0 →
+        UnitLikeTypeRel p HasType DefEq E Δ Γ ty
+
+  /-- Inductive field telescope check for `unit-like-fields?` (format 3.2.0). -/
+  inductive UnitLikeFieldsRel (p : Prog)
+      (HasType : Val → Val → CtxData → Val → Val → Prop)
+      (DefEq : Val → Val → CtxData → Val → Val → Prop)
+      (E Δ : Val) : CtxData → Int → Int → Val → Prop where
+    | done {Γ : CtxData} {j nf : Int} {r : Val} :
+        ¬ (j < nf) →
+        UnitLikeFieldsRel p HasType DefEq E Δ Γ j nf r
+    | stepProp {Γ : CtxData} {j nf : Int} {r d b td u ob : Val} :
+        j < nf →
+        DefEq E Δ Γ r (Val.con "Pi" [d, b]) →
+        HasType E Δ Γ d td →
+        DefEq E Δ Γ td (Val.con "Sort" [u]) →
+        Eval p [("a", u), ("b", Val.con "Zero" [])] fn_level_equiv.body
+          (Result.val (Val.con "True" [])) →
+        Eval p [("body", b), ("k", Val.int Γ.depth)] fn_open_body.body (Result.val ob) →
+        UnitLikeFieldsRel p HasType DefEq E Δ (Γ.push (Val.con "LocalDecl" [d])) (j + 1) nf ob →
+        UnitLikeFieldsRel p HasType DefEq E Δ Γ j nf r
+    | stepUnit {Γ : CtxData} {j nf : Int} {r d b ob : Val} :
+        j < nf →
+        DefEq E Δ Γ r (Val.con "Pi" [d, b]) →
+        UnitLikeTypeRel p HasType DefEq E Δ Γ d →
+        Eval p [("body", b), ("k", Val.int Γ.depth)] fn_open_body.body (Result.val ob) →
+        UnitLikeFieldsRel p HasType DefEq E Δ (Γ.push (Val.con "LocalDecl" [d])) (j + 1) nf ob →
+        UnitLikeFieldsRel p HasType DefEq E Δ Γ j nf r
+end
+
 /-- Mathematical type-theory judgment interface (`SPECIFICATION.md §4–§6`,
     `doc/proofs/O-CORE.md`). Every inference, conversion, and reduction rule of
     Lean 4's kernel is represented explicitly. -/
@@ -1087,7 +1203,10 @@ structure TypeTheory (p : Prog) where
       DefEq E Δ Γ mt mtype →
       mtype = applyArgs (Val.con "Const" [induct, ls']) ps →
       (ps.length : Int) = p0 →
-      Eval p [("s", mkScope E Δ Γ), ("ty", mtype)] fn_struct_prop_p.body (Result.val (Val.con "False" [])) →
+      (Eval p [("k", Val.con "InductiveK" [Val.int p0, nidx, all, ctors, isRec, isRefl, lvl])]
+          fn_inductive_v32_p.body (Result.val (Val.con "True" [])) ∨
+       Eval p [("s", mkScope E Δ Γ), ("ty", mtype)]
+          fn_struct_prop_p.body (Result.val (Val.con "False" []))) →
       Eval p [("c", cinfo)] fn_constant_name.body (Result.val cname) →
       Eval p [("c", cinfo)] fn_ctor_num_fields.body (Result.val (Val.int nf)) →
       Eval p [("sname", induct), ("i", Val.int 0), ("n", Val.int nf), ("e", major)]
@@ -1177,7 +1296,10 @@ structure TypeTheory (p : Prog) where
       Eval p [("env", E), ("name", sname)] fn_structure_like_p.body (Result.val (Val.con "Some" [pair])) →
       (args.length : Int) = np + nf →
       HasType E Δ Γ t tt → DefEq E Δ Γ tt ty →
-      Eval p [("s", mkScope E Δ Γ), ("ty", ty)] fn_struct_prop_p.body (Result.val (Val.con "False" [])) →
+      ((∃ ind cinfo, pair = Val.con "MkPair" [ind, cinfo] ∧
+          Eval p [("k", ind)] fn_inductive_v32_p.body (Result.val (Val.con "True" []))) ∨
+       Eval p [("s", mkScope E Δ Γ), ("ty", ty)]
+          fn_struct_prop_p.body (Result.val (Val.con "False" []))) →
       HasType E Δ Γ x tx → DefEq E Δ Γ tx ty →
       (∀ (j : Nat) (b : Val), (dropList np args)[j]? = some b →
         DefEq E Δ Γ (Val.con "Proj" [sname, Val.int (j : Int), x]) b) →
@@ -1189,6 +1311,28 @@ structure TypeTheory (p : Prog) where
         (Result.val (Val.con "Some" [Val.con "MkPair" [ind, cinfo]])) →
       Eval p [("c", cinfo)] fn_ctor_num_fields.body (Result.val (Val.int 0)) →
       HasType E Δ Γ b tb → DefEq E Δ Γ ta tb →
+      DefEq E Δ Γ a b
+  c_eta_pi : ∀ {E Δ : Val} {Γ : CtxData} {f g ft gt : Val},
+      HasType E Δ Γ f ft →
+      HasType E Δ Γ g gt →
+      PiEtaRel p DefEq E Δ Γ ft gt f g →
+      DefEq E Δ Γ f g
+  c_eta_struct_partial : ∀ {E Δ : Val} {Γ : CtxData} {x t c ls sname cidx pair ty tx : Val}
+      {np nf : Int} {args : List Val},
+      t = applyArgs (Val.con "Const" [c, ls]) args →
+      Eval p [("env", E), ("name", c)] fn_lookup_kind.body
+        (Result.val (Val.con "Some" [Val.con "CtorK" [sname, cidx, Val.int np, Val.int nf]])) →
+      Eval p [("env", E), ("name", sname)] fn_structure_like_p.body (Result.val (Val.con "Some" [pair])) →
+      (args.length : Int) < np + nf →
+      HasType E Δ Γ t ty →
+      HasType E Δ Γ x tx → DefEq E Δ Γ tx ty →
+      EtaStructPartialRel p DefEq E Δ sname c ls np nf Γ ty x args →
+      DefEq E Δ Γ x t
+  c_unit_like : ∀ {E Δ : Val} {Γ : CtxData} {a b ta tb : Val},
+      HasType E Δ Γ a ta →
+      UnitLikeTypeRel p HasType DefEq E Δ Γ ta →
+      HasType E Δ Γ b tb →
+      DefEq E Δ Γ ta tb →
       DefEq E Δ Γ a b
 
   -- Typing rules (SPEC §4)
@@ -1301,6 +1445,7 @@ structure CoreProg (p : Prog) (TT : TypeTheory p) (WFVal : Val → Prop) : Prop 
   l_structure_like_p    : lookupProg p "structure-like?" = some fn_structure_like_p
   l_ctor_num_fields     : lookupProg p "ctor-num-fields" = some fn_ctor_num_fields
   l_inductive_prop_p    : lookupProg p "inductive-prop?" = some fn_inductive_prop_p
+  l_inductive_v32_p     : lookupProg p "inductive-v32?" = some fn_inductive_v32_p
   l_head_step           : lookupProg p "head-step" = some fn_head_step
   l_beta_step           : lookupProg p "beta-step" = some fn_beta_step
   l_whnf_core           : lookupProg p "whnf-core" = some fn_whnf_core
@@ -1314,6 +1459,7 @@ structure CoreProg (p : Prog) (TT : TypeTheory p) (WFVal : Val → Prop) : Prop 
   l_find_rule           : lookupProg p "find-rule" = some fn_find_rule
   l_constructor_app_p   : lookupProg p "constructor-app?" = some fn_constructor_app_p
   l_k_major             : lookupProg p "k-major" = some fn_k_major
+  l_eta_prop_major      : lookupProg p "eta-prop-major" = some fn_eta_prop_major
   l_eta_major           : lookupProg p "eta-major" = some fn_eta_major
   l_struct_prop_p       : lookupProg p "struct-prop?" = some fn_struct_prop_p
   l_eta_expand          : lookupProg p "eta-expand" = some fn_eta_expand
@@ -1347,9 +1493,14 @@ structure CoreProg (p : Prog) (TT : TypeTheory p) (WFVal : Val → Prop) : Prop 
   l_structural          : lookupProg p "structural" = some fn_structural
   l_structural_rest     : lookupProg p "structural-rest" = some fn_structural_rest
   l_eta_p               : lookupProg p "eta?" = some fn_eta_p
+  l_eta_rec_p           : lookupProg p "eta-rec?" = some fn_eta_rec_p
+  l_eta_rec_expand_p    : lookupProg p "eta-rec-expand?" = some fn_eta_rec_expand_p
   l_eta_struct_p        : lookupProg p "eta-struct?" = some fn_eta_struct_p
+  l_eta_struct_partial_p : lookupProg p "eta-struct-partial?" = some fn_eta_struct_partial_p
   l_projs_defeq_p       : lookupProg p "projs-defeq?" = some fn_projs_defeq_p
   l_unit_like_p         : lookupProg p "unit-like?" = some fn_unit_like_p
+  l_unit_like_type_p    : lookupProg p "unit-like-type?" = some fn_unit_like_type_p
+  l_unit_like_fields_p  : lookupProg p "unit-like-fields?" = some fn_unit_like_fields_p
   l_infer               : lookupProg p "infer" = some fn_infer
   l_infer_in            : lookupProg p "infer-in" = some fn_infer_in
   l_ensure_sort         : lookupProg p "ensure-sort" = some fn_ensure_sort
@@ -1370,7 +1521,7 @@ structure CoreProg (p : Prog) (TT : TypeTheory p) (WFVal : Val → Prop) : Prop 
   -- Value well-formedness invariant (e.g. `ENC-1` non-negative `NatLit` / `StrLit`
   -- preservation, or `fun _ => True` for abstract instantiations).
   wf_int : ∀ n, WFVal (Val.int n)
-  wf_con : ∀ tag args, tag ≠ "NatLit" → tag ≠ "StrLit" →
+  wf_con : ∀ tag args, tag ≠ "NatLit" → tag ≠ "StrLit" → tag ≠ "ByteArrayLit" →
       (∀ v ∈ args, WFVal v) → WFVal (Val.con tag args)
   wf_con_mem : ∀ {tag args v}, WFVal (Val.con tag args) → v ∈ args → WFVal v
   wf_eval : ∀ {n g d args r},
@@ -1443,7 +1594,7 @@ structure CoreProg (p : Prog) (TT : TypeTheory p) (WFVal : Val → Prop) : Prop 
       Eval p [] d2.body (Result.val nt) →
       TT.HasType E Δ Γ (Val.con "NatLit" [n]) nt
   strShapeSound : ∀ {E Δ Γ cs d1},
-      lookupProg p "str-shape?" = some d1 →
+      lookupProg p "str-any-shape?" = some d1 →
       d1.params.length = 1 →
       Eval p (List.zip d1.params [E]) d1.body (Result.val (Val.con "True" [])) →
       TT.HasType E Δ Γ (Val.con "StrLit" [cs])
@@ -1452,6 +1603,33 @@ structure CoreProg (p : Prog) (TT : TypeTheory p) (WFVal : Val → Prop) : Prop 
           Val.con "Cons" [Val.int 114, Val.con "Cons" [Val.int 105,
           Val.con "Cons" [Val.int 110, Val.con "Cons" [Val.int 103,
           Val.con "Nil" []]]]]]]], Val.con "Nil" []])
+  byteArrayShapeSound : ∀ {E Δ Γ bs bt d1 d2},
+      lookupProg p "byte-array-shape?" = some d1 →
+      d1.params.length = 1 →
+      Eval p (List.zip d1.params [E]) d1.body (Result.val (Val.con "True" [])) →
+      lookupProg p "byte-array-type" = some d2 →
+      d2.params.length = 0 →
+      Eval p [] d2.body (Result.val bt) →
+      TT.HasType E Δ Γ (Val.con "ByteArrayLit" [bs]) bt
+  byteArrayProjSound : ∀ {E Δ Γ bs r d1 d2},
+      lookupProg p "byte-array-shape?" = some d1 →
+      d1.params.length = 1 →
+      Eval p (List.zip d1.params [E]) d1.body (Result.val (Val.con "True" [])) →
+      lookupProg p "byte-array-data-expand" = some d2 →
+      d2.params.length = 1 →
+      Eval p (List.zip d2.params [bs]) d2.body (Result.val r) →
+      TT.DefEq E Δ Γ
+        (Val.con "Proj" [DeclTT.declNameByteArray, Val.int 0, Val.con "ByteArrayLit" [bs]]) r
+  str32ProjSound : ∀ {E Δ Γ cs bs d1 d2},
+      lookupProg p "str-shape-32?" = some d1 →
+      d1.params.length = 1 →
+      Eval p (List.zip d1.params [E]) d1.body (Result.val (Val.con "True" [])) →
+      lookupProg p "utf8-encode" = some d2 →
+      d2.params.length = 1 →
+      Eval p (List.zip d2.params [cs]) d2.body (Result.val bs) →
+      TT.DefEq E Δ Γ
+        (Val.con "Proj" [DeclTT.declNameString, Val.int 0, Val.con "StrLit" [cs]])
+        (Val.con "ByteArrayLit" [bs])
 
 /-- `Lean4Lisp.Kernel.prog` (KCCoreSlice) satisfies `CoreProg` for every `TT`. -/
 theorem coreProg_KCCoreSlice (TT : TypeTheory prog) : CoreProg prog TT (fun _ => True) where
@@ -1498,6 +1676,7 @@ theorem coreProg_KCCoreSlice (TT : TypeTheory prog) : CoreProg prog TT (fun _ =>
   l_structure_like_p    := lookup_structure_like_p
   l_ctor_num_fields     := lookup_ctor_num_fields
   l_inductive_prop_p    := lookup_inductive_prop_p
+  l_inductive_v32_p     := lookup_inductive_v32_p
   l_head_step           := lookup_head_step
   l_beta_step           := lookup_beta_step
   l_whnf_core           := lookup_whnf_core
@@ -1511,6 +1690,7 @@ theorem coreProg_KCCoreSlice (TT : TypeTheory prog) : CoreProg prog TT (fun _ =>
   l_find_rule           := lookup_find_rule
   l_constructor_app_p   := lookup_constructor_app_p
   l_k_major             := lookup_k_major
+  l_eta_prop_major      := lookup_eta_prop_major
   l_eta_major           := lookup_eta_major
   l_struct_prop_p       := lookup_struct_prop_p
   l_eta_expand          := lookup_eta_expand
@@ -1544,9 +1724,14 @@ theorem coreProg_KCCoreSlice (TT : TypeTheory prog) : CoreProg prog TT (fun _ =>
   l_structural          := lookup_structural
   l_structural_rest     := lookup_structural_rest
   l_eta_p               := lookup_eta_p
+  l_eta_rec_p           := lookup_eta_rec_p
+  l_eta_rec_expand_p    := lookup_eta_rec_expand_p
   l_eta_struct_p        := lookup_eta_struct_p
+  l_eta_struct_partial_p := lookup_eta_struct_partial_p
   l_projs_defeq_p       := lookup_projs_defeq_p
   l_unit_like_p         := lookup_unit_like_p
+  l_unit_like_type_p    := lookup_unit_like_type_p
+  l_unit_like_fields_p  := lookup_unit_like_fields_p
   l_infer               := lookup_infer
   l_infer_in            := lookup_infer_in
   l_ensure_sort         := lookup_ensure_sort
@@ -1565,7 +1750,7 @@ theorem coreProg_KCCoreSlice (TT : TypeTheory prog) : CoreProg prog TT (fun _ =>
   l_proj_args           := lookup_proj_args
   l_proj_fields         := lookup_proj_fields
   wf_int                := fun _ => trivial
-  wf_con                := fun _ _ _ _ _ => trivial
+  wf_con                := fun _ _ _ _ _ _ => trivial
   wf_con_mem            := fun _ _ => trivial
   wf_eval               := fun _ _ _ _ => trivial
   wf_nat_lit_expand     := fun _ _ _ _ _ => trivial
@@ -1575,7 +1760,10 @@ theorem coreProg_KCCoreSlice (TT : TypeTheory prog) : CoreProg prog TT (fun _ =>
   strLitExpandSound     := fun h => by rw [lookup_str_lit_expand_none] at h; cases h
   literalDefeqSound     := fun h => by rw [lookup_literal_defeq_none] at h; cases h
   natShapeSound         := fun h => by rw [lookup_nat_shape_p_none] at h; cases h
-  strShapeSound         := fun h => by rw [lookup_str_shape_p_none] at h; cases h
+  strShapeSound         := fun h => by rw [lookup_str_any_shape_p_none] at h; cases h
+  byteArrayShapeSound   := fun h => by rw [lookup_byte_array_shape_p_none] at h; cases h
+  byteArrayProjSound    := fun h => by rw [lookup_byte_array_shape_p_none] at h; cases h
+  str32ProjSound        := fun h => by rw [lookup_str_shape_32_p_none] at h; cases h
 
 /-! ### 5. List helpers, application spines, and O-STR-1 (`context.kc`, `expr.kc`) -/
 
@@ -2451,24 +2639,27 @@ private theorem wf_args3 {WFVal : Val → Prop}
   | tail _ hv1 => cases hv1 with | head => exact hb | tail _ hv2 => cases hv2 with | head => exact hc | tail _ h0 => cases h0
 
 private theorem wf_con0 {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
-    {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") : WFVal (Val.con tag []) :=
-  hp.wf_con tag [] h1 h2 (fun _ h => by cases h)
+    {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") (h3 : tag ≠ "ByteArrayLit" := by decide) :
+    WFVal (Val.con tag []) :=
+  hp.wf_con tag [] h1 h2 h3 (fun _ h => by cases h)
 
 private theorem wf_con1 {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
-    {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") {a : Val} (ha : WFVal a) :
+    {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") {a : Val} (ha : WFVal a)
+    (h3 : tag ≠ "ByteArrayLit" := by decide) :
     WFVal (Val.con tag [a]) :=
-  hp.wf_con tag [a] h1 h2 (wf_args1 ha)
+  hp.wf_con tag [a] h1 h2 h3 (wf_args1 ha)
 
 private theorem wf_con2 {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
-    {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") {a b : Val} (ha : WFVal a) (hb : WFVal b) :
+    {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") {a b : Val} (ha : WFVal a) (hb : WFVal b)
+    (h3 : tag ≠ "ByteArrayLit" := by decide) :
     WFVal (Val.con tag [a, b]) :=
-  hp.wf_con tag [a, b] h1 h2 (wf_args2 ha hb)
+  hp.wf_con tag [a, b] h1 h2 h3 (wf_args2 ha hb)
 
 private theorem wf_con3 {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {tag : String} (h1 : tag ≠ "NatLit") (h2 : tag ≠ "StrLit") {a b c : Val}
-    (ha : WFVal a) (hb : WFVal b) (hc : WFVal c) :
+    (ha : WFVal a) (hb : WFVal b) (hc : WFVal c) (h3 : tag ≠ "ByteArrayLit" := by decide) :
     WFVal (Val.con tag [a, b, c]) :=
-  hp.wf_con tag [a, b, c] h1 h2 (wf_args3 ha hb hc)
+  hp.wf_con tag [a, b, c] h1 h2 h3 (wf_args3 ha hb hc)
 
 private theorem wf_mem0 {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {tag : String} {a : Val} {rest : List Val} (h : WFVal (Val.con tag (a :: rest))) : WFVal a :=
@@ -2566,6 +2757,67 @@ structure CoreSound {p : Prog} (TT : TypeTheory p) (WFVal : Val → Prop) (n : N
 
 /-! #### 6a. Reduction soundness (`kernel/reduce.kc`, O-RED-1) -/
 
+private theorem evalN_declEncodeIntList {p : Prog} :
+    ∀ {n : Nat} {env : Env} {cs : List Int} {v : Val},
+      EvalN p n env (cs.foldr (fun c acc => Expr.con "Cons" [Expr.int c, acc]) (Expr.con "Nil" [])) (Result.val v) →
+      v = DeclTT.declEncodeIntList cs
+  | _, _, [], _, h => by
+      rcases evalN_con_inv h with ⟨_, _, vs, hvs, hr⟩
+      rw [evalListN_nil_inv hvs] at hr; injection hr
+  | _, _, c :: rest, _, h => by
+      rcases evalN_con_inv h with ⟨_, _, vs, hvs, hr⟩
+      rcases evalListN_2_inv hvs with ⟨_, _, _, _, v1, v2, rfl, h1, h2⟩
+      have h1' := evalN_int_inv h1; injection h1' with h1''; subst h1''
+      have h2' := evalN_declEncodeIntList h2; subst h2'
+      injection hr
+
+private theorem evalN_structure_like_wf {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n : Nat} {E name pair : Val}
+    (hE : WFVal E) (hname : WFVal name)
+    (h : EvalN p n [("env", E), ("name", name)] fn_structure_like_p.body (Result.val (Val.con "Some" [pair]))) :
+    WFVal pair := by
+  unfold fn_structure_like_p at h; dsimp only at h
+  rcases evalN_matchE_inv h with ⟨_, _, vp, hvp, hmp⟩
+  rcases evalN_global_inv hvp with ⟨_, _, pvs, pd, hpvs, hplook, _, hpbody⟩
+  rw [hp.l_projectable_p] at hplook; injection hplook with hpd'; subst hpd'
+  rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+  cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl
+  have hwf_vp : WFVal vp := hp.wf_eval hp.l_projectable_p (by simp) (wf_args2 hE hname) hpbody
+  cases hmp with
+  | conHit _ _ _ _ _ _ _ pvargs _ peq plen hpair =>
+    rcases vargs_1 plen with ⟨pr, rfl⟩; subst peq
+    rcases evalN_matchE_inv hpair with ⟨_, _, vpr, hvpr, hmpr⟩
+    cases evalN_var_eq hvpr rfl
+    cases hmpr with
+    | conHit _ _ _ _ _ _ _ mkvargs _ mkeq mklen hmk =>
+      rcases vargs_2 mklen with ⟨k0, ci0, rfl⟩; subst mkeq
+      rcases evalN_matchE_inv hmk with ⟨_, _, vk0, hvk0, hmk0⟩
+      cases evalN_var_eq hvk0 rfl
+      cases hmk0 with
+      | conHit _ _ _ _ _ _ _ ivargs _ ieq ilen hlet =>
+        rcases vargs_7 ilen with ⟨_, _, _, _, _, _, _, rfl⟩; subst ieq
+        rcases evalN_letE_inv hlet with ⟨_, _, _, _, hif⟩
+        rcases evalN_matchE_inv hif with ⟨_, _, _, _, hmif⟩
+        cases hmif with
+        | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+          rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+        | conMiss _ _ _ _ _ _ _ _ _ hmif2 =>
+          cases hmif2 with
+          | conHit _ _ _ _ _ _ _ _ _ _ _ hsome =>
+            rcases evalN_con_inv hsome with ⟨_, _, svs, hsvs, hsr⟩
+            rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩
+            cases evalN_var_eq hs1 rfl
+            injection hsr with hsr'; injection hsr' with _ hsr''; injection hsr'' with hsr'''; subst hsr'''
+            exact wf_mem0 hp hwf_vp
+          | conMiss _ _ _ _ _ _ _ _ _ hmif3 => exact absurd hmif3 matchClauseN_nil_false
+      | conMiss _ _ _ _ _ _ _ _ _ hmk02 => exact absurd hmk02 matchClauseN_nil_false
+    | conMiss _ _ _ _ _ _ _ _ _ hmpr2 => exact absurd hmpr2 matchClauseN_nil_false
+  | conMiss _ _ _ _ _ _ _ _ _ hmp2 =>
+    cases hmp2 with
+    | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+      rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+    | conMiss _ _ _ _ _ _ _ _ _ hmp3 => exact absurd hmp3 matchClauseN_nil_false
+
 private theorem evalN_whnf_expanded_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
     {E Δ : Val} {Γ : CtxData} {e w : Val}
@@ -2573,46 +2825,56 @@ private theorem evalN_whnf_expanded_sound {p : Prog} {TT : TypeTheory p} {WFVal 
     (h : EvalN p m [("s", mkScope E Δ Γ), ("e", e)] fn_whnf_expanded.body (Result.val w)) :
     TT.DefEq E Δ Γ e w := by
   unfold fn_whnf_expanded at h; dsimp only at h
-  rcases evalN_letE_inv h with ⟨m1, hm1, w0, hw0, hbody⟩
+  rcases evalN_letE_inv h with ⟨m0, hm0, envV, henvV, hletw⟩
+  rcases evalN_global_inv henvV with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
+  rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
+  rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
+  cases evalN_scope_env_inv hsbody
+  rcases evalN_letE_inv hletw with ⟨m1, hm1, w0, hw0, hbody⟩
   rcases evalN_global_inv hw0 with ⟨m2, hm2, gvs, gd, hgvs, hglook, _, hgbody⟩
   rw [hp.l_whnf] at hglook; injection hglook with hgd; subst hgd
   rcases evalListN_2_inv hgvs with ⟨_, _, _, _, gs, ge, rfl, hgs, hge⟩
   cases evalN_var_eq hgs rfl; cases evalN_var_eq hge rfl
-  have hdew0 : TT.DefEq E Δ Γ e w0 := ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm2 hm1) hm) hs he hgbody
+  have hm1lt : m1 < n := Nat.lt_of_lt_of_le (Nat.lt_trans hm1 hm0) hm
+  have hdew0 : TT.DefEq E Δ Γ e w0 := ih.whnf (Nat.lt_trans hm2 hm1lt) hs he hgbody
   have hwf_w0 : WFVal w0 := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hs he) hgbody
   rcases evalN_matchE_inv hbody with ⟨m3, hm3, vw, hvw, hmw⟩
   cases evalN_var_eq hvw rfl
   cases hmw with
   | conHit m4 _ _ _ _ _ _ vargs _ heq hlen hstr =>
     rcases vargs_1 hlen with ⟨cs, rfl⟩; subst heq
-    rcases evalN_matchE_inv hstr with ⟨m5, hm5, vx, hvx, hmx⟩
-    rcases evalN_global_inv hvx with ⟨m6, hm6, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
-    rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
-    rcases evalN_global_inv hx1 with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
-    rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
-    rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
-    cases evalN_scope_env_inv hsbody
-    cases evalN_var_eq hx2 rfl
-    cases hmx with
-    | conHit m7 _ _ _ _ _ _ xvargs _ xeq xlen hwhnf =>
-      rcases vargs_1 xlen with ⟨ex, rfl⟩; subst xeq
-      have hlit : TT.DefEq E Δ Γ (Val.con "StrLit" [cs]) ex :=
-        hp.strLitExpandSound hxlook hxlen (evalN_to_eval hxbody)
-      have hwf_ex : WFVal ex := hp.wf_str_lit_expand hxlook hxlen (wf_mem0 hp hs) hwf_w0 hxbody
-      rcases evalN_global_inv hwhnf with ⟨m8, hm8, wvs, wd, hwvs, hwlook, _, hwbody⟩
-      rw [hp.l_whnf] at hwlook; injection hwlook with hwd; subst hwd
-      rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, we, rfl, hws, hwe⟩
-      cases evalN_var_eq hws rfl; cases evalN_var_eq hwe rfl
-      have hm8lt : m8 < n :=
-        Nat.lt_of_lt_of_le
-          (Nat.lt_trans hm8 (Nat.lt_trans (Nat.lt_succ_self _)
-            (Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hm1))))) hm
-      exact TT.defeq_trans hdew0 (TT.defeq_trans hlit (ih.whnf hm8lt hs hwf_ex hwbody))
-    | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
-      cases hmx2 with
+    rcases evalN_matchE_inv hstr with ⟨m4', hm4', _, _, hmv32⟩
+    cases hmv32 with
+    | conHit m4'' _ _ _ _ _ _ _ _ _ _ hstr2 =>
+      rcases evalN_matchE_inv hstr2 with ⟨m5, hm5, vx, hvx, hmx⟩
+      rcases evalN_global_inv hvx with ⟨m6, hm6, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
+      rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
+      cases evalN_var_eq hx1 rfl; cases evalN_var_eq hx2 rfl
+      cases hmx with
+      | conHit m7 _ _ _ _ _ _ xvargs _ xeq xlen hwhnf =>
+        rcases vargs_1 xlen with ⟨ex, rfl⟩; subst xeq
+        have hlit : TT.DefEq E Δ Γ (Val.con "StrLit" [cs]) ex :=
+          hp.strLitExpandSound hxlook hxlen (evalN_to_eval hxbody)
+        have hwf_ex : WFVal ex := hp.wf_str_lit_expand hxlook hxlen (wf_mem0 hp hs) hwf_w0 hxbody
+        rcases evalN_global_inv hwhnf with ⟨m8, hm8, wvs, wd, hwvs, hwlook, _, hwbody⟩
+        rw [hp.l_whnf] at hwlook; injection hwlook with hwd; subst hwd
+        rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, we, rfl, hws, hwe⟩
+        cases evalN_var_eq hws rfl; cases evalN_var_eq hwe rfl
+        have hm8lt : m8 < n :=
+          Nat.lt_trans hm8 (Nat.lt_trans (Nat.lt_succ_self _)
+            (Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self _)
+              (Nat.lt_trans hm4' (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hm1lt))))))
+        exact TT.defeq_trans hdew0 (TT.defeq_trans hlit (ih.whnf hm8lt hs hwf_ex hwbody))
+      | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
+        cases hmx2 with
+        | conHit _ _ _ _ _ _ _ _ _ _ _ hret =>
+          cases evalN_var_eq hret rfl; exact hdew0
+        | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
+    | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+      cases hmv32' with
       | conHit _ _ _ _ _ _ _ _ _ _ _ hret =>
         cases evalN_var_eq hret rfl; exact hdew0
-      | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
+      | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => exact absurd hmv32'' matchClauseN_nil_false
   | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
     rcases matchClauseN_default_inv hmw2 with ⟨_, _, hret⟩
     cases evalN_var_eq hret rfl; exact hdew0
@@ -2654,25 +2916,42 @@ private theorem applyArgs_inj {xs ys : List Val} {h1 h2 : Val}
   rcases applyArgs_inj_rev xs.reverse ys.reverse h1 h2 hn1 hn2 heq' with ⟨hh, hr⟩
   exact ⟨hh, by simpa using congrArg List.reverse hr⟩
 
-private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
-    {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
-    {E Δ : Val} {Γ : CtxData} {sn i x r : Val}
-    (hs : WFVal (mkScope E Δ Γ)) (hx : WFVal x)
-    (h : EvalN p m [("s", mkScope E Δ Γ), ("sn", sn), ("i", i), ("x", x)]
-      fn_proj_step.body (Result.val (Val.con "Some" [r]))) :
+private theorem evalN_proj_step_ctor {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {m : Nat} {env : Env} {wvar : String} {E Δ : Val} {Γ : CtxData} {sn i x w r : Val}
+    (hwvar : wvar = "w" ∨ wvar = "w0")
+    (henv : lookupEnv env "env" = some E)
+    (hsn : lookupEnv env "sn" = some sn)
+    (hi : lookupEnv env "i" = some i)
+    (hwv : lookupEnv env wvar = some w)
+    (hxw : TT.DefEq E Δ Γ x w)
+    (h : EvalN p m env
+      (Expr.matchE (Expr.global "app-head" [Expr.var wvar])
+        [Clause.con "Const" ["c", "ls"]
+           (Expr.matchE (Expr.global "lookup-kind" [Expr.var "env", Expr.var "c"])
+             [Clause.con "Some" ["k"]
+                (Expr.matchE (Expr.var "k")
+                  [Clause.con "CtorK" ["induct", "cidx", "np", "nf"]
+                     (Expr.letE "args" (Expr.global "app-args" [Expr.var wvar])
+                       (Expr.matchE
+                         (Expr.matchE (Expr.prim "equal" [Expr.var "induct", Expr.var "sn"])
+                           [Clause.con "True" []
+                              (Expr.matchE (Expr.prim "=" [Expr.global "length" [Expr.var "args"],
+                                                            Expr.prim "+" [Expr.var "np", Expr.var "nf"]])
+                                [Clause.con "True" [] (Expr.prim "<" [Expr.var "i", Expr.var "nf"]),
+                                 Clause.con "False" [] (Expr.con "False" [])]),
+                            Clause.con "False" [] (Expr.con "False" [])])
+                         [Clause.con "True" []
+                            (Expr.con "Some" [Expr.global "nth" [Expr.var "args", Expr.prim "+" [Expr.var "np", Expr.var "i"]]]),
+                          Clause.con "False" [] (Expr.con "None" [])])),
+                   Clause.default (Expr.con "None" [])]),
+              Clause.con "None" [] (Expr.con "None" [])]),
+         Clause.default (Expr.con "None" [])])
+      (Result.val (Val.con "Some" [r]))) :
     TT.DefEq E Δ Γ (Val.con "Proj" [sn, i, x]) r := by
-  unfold fn_proj_step at h; dsimp only at h
-  rcases evalN_letE_inv h with ⟨m1, hm1, w, hw, hbody⟩
-  rcases evalN_global_inv hw with ⟨m2, hm2, wvs, wd, hwvs, hwlook, _, hwbody⟩
-  rw [hp.l_whnf_expanded] at hwlook; injection hwlook with hwd; subst hwd
-  rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, wx, rfl, hws, hwx⟩
-  cases evalN_var_eq hws rfl; cases evalN_var_eq hwx rfl
-  have hxw : TT.DefEq E Δ Γ x w :=
-    evalN_whnf_expanded_sound hp ih (Nat.le_of_lt (Nat.lt_of_lt_of_le (Nat.lt_trans hm2 hm1) hm)) hs hx hwbody
-  rcases evalN_matchE_inv hbody with ⟨_, _, vh, hvh, hmh⟩
+  rcases evalN_matchE_inv h with ⟨_, _, vh, hvh, hmh⟩
   rcases evalN_global_inv hvh with ⟨_, _, hvs, hd, hhvs, hhlook, _, hhbody⟩
   rw [hp.l_app_head] at hhlook; injection hhlook with hhd; subst hhd
-  rcases evalListN_1_inv hhvs with ⟨_, _, hv1, rfl, hhv1⟩; cases evalN_var_eq hhv1 rfl
+  rcases evalListN_1_inv hhvs with ⟨_, _, hv1, rfl, hhv1⟩; cases evalN_var_eq hhv1 hwv
   cases hmh with
   | conHit _ _ _ _ _ _ _ vargs _ heq hlen hconst =>
     rcases vargs_2 hlen with ⟨c, ls, rfl⟩; subst heq
@@ -2680,10 +2959,9 @@ private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
     rcases evalN_global_inv hvk with ⟨_, _, kvs, kd, hkvs, hklook, _, hkbody⟩
     rw [hp.l_lookup_kind] at hklook; injection hklook with hkd; subst hkd
     rcases evalListN_2_inv hkvs with ⟨_, _, _, _, k1, k2, rfl, hk1, hk2⟩
-    rcases evalN_global_inv hk1 with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
-    rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
-    rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
-    cases evalN_scope_env_inv hsbody; cases evalN_var_eq hk2 rfl
+    have hk1_eq : k1 = E := evalN_var_eq hk1 (by simp [lookupEnv, henv])
+    subst k1
+    cases evalN_var_eq hk2 rfl
     cases hmk with
     | conHit _ _ _ _ _ _ _ kvargs _ keq klen hsome =>
       rcases vargs_1 klen with ⟨k, rfl⟩; subst keq
@@ -2695,7 +2973,10 @@ private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
         rcases evalN_letE_inv hctor with ⟨_, _, argsV, hargsV, hif⟩
         rcases evalN_global_inv hargsV with ⟨_, _, avs, ad, havs, halook, _, habody⟩
         rw [hp.l_app_args] at halook; injection halook with had; subst had
-        rcases evalListN_1_inv havs with ⟨_, _, a1, rfl, ha1⟩; cases evalN_var_eq ha1 rfl
+        rcases evalListN_1_inv havs with ⟨_, _, a1, rfl, ha1⟩
+        have ha1_eq : a1 = w := by
+          rcases hwvar with rfl | rfl <;> exact evalN_var_eq ha1 (by simp [lookupEnv, hwv])
+        subst ha1_eq
         rcases evalN_app_args_inv hp habody with ⟨hdw, wargs, rfl, hw_eq, hnotapp⟩
         have hhd_eq : Val.con "Const" [c, ls] = hdw := by
           rw [hw_eq] at hhbody; exact evalN_app_head_unique hp hnotapp hhbody
@@ -2706,7 +2987,9 @@ private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
           rw [vargs_0 blen] at beq; subst beq
           rcases evalN_and_true_inv hvc with ⟨_, _, _, _, heq_ind, hand2⟩
           rcases evalN_equal_true_inv heq_ind with ⟨_, _, _, _, u1, u2, hu1, hu2, hu_eq⟩
-          cases evalN_var_eq hu1 rfl; cases evalN_var_eq hu2 rfl; subst hu_eq
+          cases evalN_var_eq hu1 rfl
+          have hu2_eq : u2 = sn := evalN_var_eq hu2 (by simp [lookupEnv, hsn])
+          subst hu2_eq; subst hu_eq
           rcases evalN_and_true_inv hand2 with ⟨_, _, _, _, hleneq, hilt⟩
           rcases evalN_int_eq_true_inv hleneq with ⟨_, _, _, _, l1, l2, hl1, hl2, hl_eq⟩
           rcases evalN_global_inv hl1 with ⟨_, _, lvs, ld, hlvs, hllook, _, hlbody⟩
@@ -2718,7 +3001,8 @@ private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
           cases evalN_var_eq hnp rfl; cases evalN_var_eq hnf rfl
           injection hadd with hl2_eq; cases hl2_eq
           rcases evalN_int_lt_inv hilt with ⟨_, _, _, _, iI, nf', hi1, hnf1, hlt_eq⟩
-          cases evalN_var_eq hi1 rfl
+          have hi1_eq : Val.int iI = i := evalN_var_eq hi1 (by simp [lookupEnv, hi])
+          subst hi1_eq
           have hnf1' := evalN_var_eq hnf1 rfl; injection hnf1' with hnf1''; cases hnf1''
           have hi_lt : iI < nf := by
             by_cases hlt : iI < nf
@@ -2733,7 +3017,8 @@ private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
           cases evalN_var_eq hn1 rfl
           rcases evalN_int_add_inv hn2 with ⟨_, _, _, _, np', iI', hnp', hi', hadd2⟩
           have hnp'' := evalN_var_eq hnp' rfl; injection hnp'' with hnp'''; cases hnp'''
-          have hi'' := evalN_var_eq hi' rfl; injection hi'' with hi'''; cases hi'''
+          have hi'' : Val.int iI' = Val.int iI := evalN_var_eq hi' (by simp [lookupEnv, hi])
+          injection hi'' with hi'''; cases hi'''
           subst hadd2
           rcases evalN_nth_inv hp hnbody with ⟨hnpi_ge, hget⟩
           have hstep : TT.Reduces E Δ Γ
@@ -2757,6 +3042,152 @@ private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
   | conMiss _ _ _ _ _ _ _ _ _ hmh2 =>
     rcases matchClauseN_default_inv hmh2 with ⟨_, _, hnone⟩
     rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+
+private theorem evalN_proj_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
+    {E Δ : Val} {Γ : CtxData} {sn i x r : Val}
+    (hs : WFVal (mkScope E Δ Γ)) (hx : WFVal x)
+    (h : EvalN p m [("s", mkScope E Δ Γ), ("sn", sn), ("i", i), ("x", x)]
+      fn_proj_step.body (Result.val (Val.con "Some" [r]))) :
+    TT.DefEq E Δ Γ (Val.con "Proj" [sn, i, x]) r := by
+  unfold fn_proj_step at h; dsimp only at h
+  rcases evalN_letE_inv h with ⟨m0, hm0, envV, henvV, hletw0⟩
+  rcases evalN_global_inv henvV with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
+  rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
+  rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
+  cases evalN_scope_env_inv hsbody
+  rcases evalN_letE_inv hletw0 with ⟨m1, hm1, w0, hw0, hbody⟩
+  rcases evalN_global_inv hw0 with ⟨m2, hm2, wvs, wd, hwvs, hwlook, _, hwbody⟩
+  rw [hp.l_whnf] at hwlook; injection hwlook with hwd; subst hwd
+  rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, wx, rfl, hws, hwx⟩
+  cases evalN_var_eq hws rfl; cases evalN_var_eq hwx rfl
+  have hm1lt : m1 < n := Nat.lt_of_lt_of_le (Nat.lt_trans hm1 hm0) hm
+  have hxw0 : TT.DefEq E Δ Γ x w0 := ih.whnf (Nat.lt_trans hm2 hm1lt) hs hx hwbody
+  have hwf_w0 : WFVal w0 := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hs hx) hwbody
+  rcases evalN_matchE_inv hbody with ⟨m3, hm3, vw0, hvw0, hmw0⟩
+  cases evalN_var_eq hvw0 rfl
+  cases hmw0 with
+  | conHit _ _ _ _ _ _ _ bvargs _ beq blen hba => -- ByteArrayLit bs
+    rcases vargs_1 blen with ⟨bs, rfl⟩; subst beq
+    rcases evalN_matchE_inv hba with ⟨_, _, vc, hvc, hmc⟩
+    cases hmc with
+    | conHit _ _ _ _ _ _ _ tvargs _ teq tlen hsome =>
+      rw [vargs_0 tlen] at teq; subst teq
+      rcases evalN_and_true_inv hvc with ⟨_, _, _, _, heq_sn, hand2⟩
+      rcases evalN_equal_true_inv heq_sn with ⟨_, _, _, _, u1, u2, hu1, hu2, hu_eq⟩
+      cases evalN_var_eq hu1 rfl
+      rcases evalN_con_inv hu2 with ⟨_, _, strvs, hstrvs, hstrr⟩
+      rcases evalListN_2_inv hstrvs with ⟨_, _, _, _, anv, csv, rfl, hanv, hcsv⟩
+      rcases evalN_con_inv hanv with ⟨_, _, a0vs, ha0vs, ha0r⟩
+      rw [evalListN_nil_inv ha0vs] at ha0r; injection ha0r with ha0r'; subst ha0r'
+      have hcsv' : csv = DeclTT.declEncodeIntList [66, 121, 116, 101, 65, 114, 114, 97, 121] :=
+        evalN_declEncodeIntList hcsv
+      subst hcsv'; injection hstrr with hstrr'; subst hstrr'; subst hu_eq
+      rcases evalN_and_true_inv hand2 with ⟨_, _, _, _, hi0, hsh⟩
+      rcases evalN_int_eq_true_inv hi0 with ⟨_, _, _, _, iv, zv, hiv, hzv, hiz⟩
+      cases evalN_var_eq hiv rfl
+      have hzv' := evalN_int_inv hzv; injection hzv' with hzv''; injection hzv'' with hzv'''; subst hzv'''
+      cases hiz
+      rcases evalN_global_inv hsh with ⟨_, _, shvs, shd, hshvs, hshlook, hshlen, hshbody⟩
+      rcases evalListN_1_inv hshvs with ⟨_, _, sh1, rfl, hsh1⟩; cases evalN_var_eq hsh1 rfl
+      rcases evalN_con_inv hsome with ⟨_, _, svs2, hsvs2, hsr2⟩
+      rcases evalListN_1_inv hsvs2 with ⟨_, _, r', rfl, hr'⟩
+      injection hsr2 with hsr2'; injection hsr2' with _ hsr2''; injection hsr2'' with hsr2'''; subst hsr2'''
+      rcases evalN_global_inv hr' with ⟨_, _, bvs, bd, hbvs, hblook, hblen, hbbody⟩
+      rcases evalListN_1_inv hbvs with ⟨_, _, b1, rfl, hb1⟩; cases evalN_var_eq hb1 rfl
+      have hstep : TT.DefEq E Δ Γ
+          (Val.con "Proj" [DeclTT.declNameByteArray, Val.int 0, Val.con "ByteArrayLit" [bs]]) r :=
+        hp.byteArrayProjSound hshlook hshlen (evalN_to_eval hshbody)
+          hblook hblen (evalN_to_eval hbbody)
+      exact TT.defeq_trans (TT.c_proj hxw0) hstep
+    | conMiss _ _ _ _ _ _ _ _ _ hmc2 =>
+      cases hmc2 with
+      | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+        rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+      | conMiss _ _ _ _ _ _ _ _ _ hmc3 => exact absurd hmc3 matchClauseN_nil_false
+  | conMiss _ _ _ _ _ _ _ _ _ hmw02 =>
+    cases hmw02 with
+    | conHit m4 _ _ _ _ _ _ svargs _ seq slen hstr => -- StrLit cs
+      rcases vargs_1 slen with ⟨cs, rfl⟩; subst seq
+      rcases evalN_matchE_inv hstr with ⟨m5, hm5, _, _, hmv32⟩
+      cases hmv32 with
+      | conHit _ _ _ _ _ _ _ _ _ _ _ hv32t =>
+        rcases evalN_matchE_inv hv32t with ⟨_, _, vc, hvc, hmc⟩
+        cases hmc with
+        | conHit _ _ _ _ _ _ _ tvargs _ teq tlen hsome =>
+          rw [vargs_0 tlen] at teq; subst teq
+          rcases evalN_and_true_inv hvc with ⟨_, _, _, _, heq_sn, hand2⟩
+          rcases evalN_equal_true_inv heq_sn with ⟨_, _, _, _, u1, u2, hu1, hu2, hu_eq⟩
+          cases evalN_var_eq hu1 rfl
+          rcases evalN_con_inv hu2 with ⟨_, _, strvs, hstrvs, hstrr⟩
+          rcases evalListN_2_inv hstrvs with ⟨_, _, _, _, anv, csv, rfl, hanv, hcsv⟩
+          rcases evalN_con_inv hanv with ⟨_, _, a0vs, ha0vs, ha0r⟩
+          rw [evalListN_nil_inv ha0vs] at ha0r; injection ha0r with ha0r'; subst ha0r'
+          have hcsv' : csv = DeclTT.declEncodeIntList [83, 116, 114, 105, 110, 103] :=
+            evalN_declEncodeIntList hcsv
+          subst hcsv'; injection hstrr with hstrr'; subst hstrr'; subst hu_eq
+          rcases evalN_and_true_inv hand2 with ⟨_, _, _, _, hi0, hsh⟩
+          rcases evalN_int_eq_true_inv hi0 with ⟨_, _, _, _, iv, zv, hiv, hzv, hiz⟩
+          cases evalN_var_eq hiv rfl
+          have hzv' := evalN_int_inv hzv; injection hzv' with hzv''; injection hzv'' with hzv'''; subst hzv'''
+          cases hiz
+          rcases evalN_global_inv hsh with ⟨_, _, shvs, shd, hshvs, hshlook, hshlen, hshbody⟩
+          rcases evalListN_1_inv hshvs with ⟨_, _, sh1, rfl, hsh1⟩; cases evalN_var_eq hsh1 rfl
+          rcases evalN_con_inv hsome with ⟨_, _, svs2, hsvs2, hsr2⟩
+          rcases evalListN_1_inv hsvs2 with ⟨_, _, r', rfl, hr'⟩
+          injection hsr2 with hsr2'; injection hsr2' with _ hsr2''; injection hsr2'' with hsr2'''; subst hsr2'''
+          rcases evalN_con_inv hr' with ⟨_, _, uvs, huvs, hur⟩
+          rcases evalListN_1_inv huvs with ⟨_, _, bs, rfl, hbs⟩
+          injection hur with hur'; subst hur'
+          rcases evalN_global_inv hbs with ⟨_, _, evs, ed, hevs, helook, helen, hebody⟩
+          rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
+          have hstep : TT.DefEq E Δ Γ
+              (Val.con "Proj" [DeclTT.declNameString, Val.int 0, Val.con "StrLit" [cs]])
+              (Val.con "ByteArrayLit" [bs]) :=
+            hp.str32ProjSound hshlook hshlen (evalN_to_eval hshbody)
+              helook helen (evalN_to_eval hebody)
+          exact TT.defeq_trans (TT.c_proj hxw0) hstep
+        | conMiss _ _ _ _ _ _ _ _ _ hmc2 =>
+          cases hmc2 with
+          | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+            rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+          | conMiss _ _ _ _ _ _ _ _ _ hmc3 => exact absurd hmc3 matchClauseN_nil_false
+      | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+        cases hmv32' with
+        | conHit m6 _ _ _ _ _ _ _ _ _ _ hletw =>
+          rcases evalN_letE_inv hletw with ⟨m7, hm7, w, hw, hctor⟩
+          have hw0w : TT.DefEq E Δ Γ (Val.con "StrLit" [cs]) w := by
+            rcases evalN_matchE_inv hw with ⟨m8, hm8, vx, hvx, hmx⟩
+            rcases evalN_global_inv hvx with ⟨_, _, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
+            rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
+            cases evalN_var_eq hx1 rfl; cases evalN_var_eq hx2 rfl
+            cases hmx with
+            | conHit m9 _ _ _ _ _ _ xvargs _ xeq xlen hwhnf =>
+              rcases vargs_1 xlen with ⟨ex, rfl⟩; subst xeq
+              have hlit : TT.DefEq E Δ Γ (Val.con "StrLit" [cs]) ex :=
+                hp.strLitExpandSound hxlook hxlen (evalN_to_eval hxbody)
+              have hwf_ex : WFVal ex := hp.wf_str_lit_expand hxlook hxlen (wf_mem0 hp hs) hwf_w0 hxbody
+              rcases evalN_global_inv hwhnf with ⟨m10, hm10, wvs2, wd2, hwvs2, hwlook2, _, hwbody2⟩
+              rw [hp.l_whnf] at hwlook2; injection hwlook2 with hwd2; subst hwd2
+              rcases evalListN_2_inv hwvs2 with ⟨_, _, _, _, ws2, we2, rfl, hws2, hwe2⟩
+              cases evalN_var_eq hws2 rfl; cases evalN_var_eq hwe2 rfl
+              have hm10lt : m10 < n :=
+                Nat.lt_trans hm10 (Nat.lt_trans (Nat.lt_succ_self _)
+                  (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self _)
+                    (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm5
+                      (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
+                        (Nat.lt_trans hm3 hm1lt)))))))))
+              exact TT.defeq_trans hlit (ih.whnf hm10lt hs hwf_ex hwbody2)
+            | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
+              cases hmx2 with
+              | conHit _ _ _ _ _ _ _ _ _ _ _ hret =>
+                cases evalN_var_eq hret rfl; exact TT.defeq_refl
+              | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
+          exact evalN_proj_step_ctor hp (Or.inl rfl) rfl rfl rfl rfl (TT.defeq_trans hxw0 hw0w) hctor
+        | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => exact absurd hmv32'' matchClauseN_nil_false
+    | conMiss _ _ _ _ _ _ _ _ _ hmw03 =>
+      rcases matchClauseN_default_inv hmw03 with ⟨_, _, hctor⟩
+      exact evalN_proj_step_ctor hp (Or.inr rfl) rfl rfl rfl rfl hxw0 hctor
 
 private theorem evalN_k_major_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
@@ -2937,6 +3368,203 @@ private theorem evalN_k_major_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val 
     rcases matchClauseN_default_inv hmh2 with ⟨_, _, hret⟩
     cases evalN_var_eq hret rfl; exact TT.defeq_refl
 
+private theorem evalN_eta_expand_inv {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n : Nat} {mtype cinfo induct major r nm ls' : Val} {ps : List Val}
+    (hmt_app : mtype = applyArgs (Val.con "Const" [nm, ls']) ps)
+    (h : EvalN p n [("ty", mtype), ("cinfo", cinfo), ("sname", induct), ("e", major)]
+      fn_eta_expand.body (Result.val r)) :
+    ∃ (cname : Val) (nfI : Int) (projs : List Val),
+      Eval p [("c", cinfo)] fn_constant_name.body (Result.val cname) ∧
+      Eval p [("c", cinfo)] fn_ctor_num_fields.body (Result.val (Val.int nfI)) ∧
+      Eval p [("sname", induct), ("i", Val.int 0), ("n", Val.int nfI), ("e", major)]
+        fn_proj_list.body (Result.val (encodeValList projs)) ∧
+      r = applyArgs (applyArgs (Val.con "Const" [cname, ls']) ps) projs := by
+  unfold fn_eta_expand at h; dsimp only at h
+  rcases evalN_matchE_inv h with ⟨_, _, eh, heh, hmeh⟩
+  rcases evalN_global_inv heh with ⟨_, _, ehvs, ehd, hehvs, hehlook, _, hehbody⟩
+  rw [hp.l_app_head] at hehlook; injection hehlook with hehd; subst hehd
+  rcases evalListN_1_inv hehvs with ⟨_, _, eh1, rfl, heh1⟩; cases evalN_var_eq heh1 rfl
+  rw [hmt_app] at hehbody
+  have hnotapp : ∀ f a, Val.con "Const" [nm, ls'] ≠ Val.con "App" [f, a] := fun _ _ hc => by simp at hc
+  have heh_eq := evalN_app_head_unique hp hnotapp hehbody; subst heh_eq
+  rcases matchClauseN_con_hit rfl hmeh with ⟨_, _, happ1⟩
+  rcases evalN_global_inv happ1 with ⟨_, _, ap1vs, ap1d, hap1vs, hap1look, _, hap1body⟩
+  rw [hp.l_apply_args] at hap1look; injection hap1look with hap1d'; subst hap1d'
+  rcases evalListN_2_inv hap1vs with ⟨_, _, _, _, ap1_1, ap1_2, rfl, hap1_1, hap1_2⟩
+  rcases evalN_global_inv hap1_1 with ⟨_, _, ap2vs, ap2d, hap2vs, hap2look, _, hap2body⟩
+  rw [hp.l_apply_args] at hap2look; injection hap2look with hap2d'; subst hap2d'
+  rcases evalListN_2_inv hap2vs with ⟨_, _, _, _, ap2_1, ap2_2, rfl, hap2_1, hap2_2⟩
+  rcases evalN_con_inv hap2_1 with ⟨_, _, cnvs, hcnvs, hcnr⟩
+  rcases evalListN_2_inv hcnvs with ⟨_, _, _, _, cn1, cn2, rfl, hcn1, hcn2⟩
+  cases evalN_var_eq hcn2 rfl
+  rcases evalN_global_inv hcn1 with ⟨_, _, cnmvs, cnmd, hcnmvs, hcnmlook, _, hcnmbody⟩
+  rw [hp.l_constant_name] at hcnmlook; injection hcnmlook with hcnmd'; subst hcnmd'
+  rcases evalListN_1_inv hcnmvs with ⟨_, _, cnm1, rfl, hcnm1⟩; cases evalN_var_eq hcnm1 rfl
+  injection hcnr with hcnr'; subst hcnr'
+  rcases evalN_global_inv hap2_2 with ⟨_, _, aa2vs, aa2d, haa2vs, haa2look, _, haa2body⟩
+  rw [hp.l_app_args] at haa2look; injection haa2look with haa2d'; subst haa2d'
+  rcases evalListN_1_inv haa2vs with ⟨_, _, aa2_1, rfl, haa2_1⟩; cases evalN_var_eq haa2_1 rfl
+  rcases evalN_app_args_inv hp haa2body with ⟨hd2, ps2, rfl, hmt_app2, hnotapp2⟩
+  have hps2_eq : ps2 = ps :=
+    (applyArgs_inj hnotapp2 hnotapp (by rw [← hmt_app2, hmt_app])).2
+  subst hps2_eq
+  have hap2_eq := evalN_apply_args_inv hp hap2body; subst hap2_eq
+  rcases evalN_global_inv hap1_2 with ⟨_, _, plvs, pld, hplvs, hpllook, _, hplbody⟩
+  rw [hp.l_proj_list] at hpllook; injection hpllook with hpld'; subst hpld'
+  rcases evalListN_4_inv hplvs with ⟨_, _, _, _, _, _, _, _, pl1, pl2, pl3, pl4, rfl, hpl1, hpl2, hpl3, hpl4⟩
+  cases evalN_var_eq hpl1 rfl; cases evalN_var_eq hpl4 rfl
+  have hpl2' := evalN_int_inv hpl2; injection hpl2' with hpl2''; subst hpl2''
+  rcases evalN_global_inv hpl3 with ⟨_, _, nfvs, nfd, hnfvs, hnflook, _, hnfbody⟩
+  rw [hp.l_ctor_num_fields] at hnflook; injection hnflook with hnfd'; subst hnfd'
+  rcases evalListN_1_inv hnfvs with ⟨_, _, nf1, rfl, hnf1⟩; cases evalN_var_eq hnf1 rfl
+  have hpl3_int : ∃ nfI : Int, pl3 = Val.int nfI := by
+    unfold fn_proj_list at hplbody; dsimp only at hplbody
+    rcases evalN_matchE_inv hplbody with ⟨_, _, vc', hvc', _⟩
+    rcases evalN_int_lt_inv hvc' with ⟨_, _, _, _, _, b', _, hb', _⟩
+    exact ⟨b', (evalN_var_eq hb' rfl).symm⟩
+  rcases hpl3_int with ⟨nfI, rfl⟩
+  rcases evalN_proj_list_inv hp hplbody with ⟨projs, rfl⟩
+  have hap1_eq := evalN_apply_args_inv hp hap1body; subst hap1_eq
+  exact ⟨cn1, nfI, projs, evalN_to_eval hcnmbody, evalN_to_eval hnfbody, evalN_to_eval hplbody, rfl⟩
+
+private theorem evalN_eta_prop_major_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
+    {E Δ : Val} {Γ : CtxData} {induct major em : Val}
+    (hs : WFVal (mkScope E Δ Γ)) (hinduct : WFVal induct) (hmaj : WFVal major)
+    (h : EvalN p m [("s", mkScope E Δ Γ), ("induct", induct), ("major", major)]
+      fn_eta_prop_major.body (Result.val (Val.con "Some" [em]))) :
+    TT.DefEq E Δ Γ major em ∧ WFVal em := by
+  unfold fn_eta_prop_major at h; dsimp only at h
+  rcases evalN_matchE_inv h with ⟨m1, hm1, _, _, hmc⟩
+  cases hmc with
+  | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+    rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+  | conMiss _ _ _ _ _ _ _ _ _ hmc2 =>
+    cases hmc2 with
+    | conHit m2 _ _ _ _ _ _ _ _ _ _ hbody =>
+      rcases evalN_matchE_inv hbody with ⟨m3, hm3, vsl, hvsl, hmsl⟩
+      rcases evalN_global_inv hvsl with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
+      rw [hp.l_structure_like_p] at hslook; injection hslook with hsd; subst hsd
+      rcases evalListN_2_inv hsvs with ⟨_, _, _, _, s1, s2, rfl, hs1, hs2⟩
+      rcases evalN_global_inv hs1 with ⟨_, _, evs, ed, hevs, helook, _, hebody⟩
+      rw [hp.l_scope_env] at helook; injection helook with hed; subst hed
+      rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
+      cases evalN_scope_env_inv hebody; cases evalN_var_eq hs2 rfl
+      cases hmsl with
+      | conHit m4 _ _ _ _ _ _ pvargs _ peq plen hpair =>
+        rcases vargs_1 plen with ⟨pair, rfl⟩; subst peq
+        have hwf_pair : WFVal pair := evalN_structure_like_wf hp (wf_mem0 hp hs) hinduct hsbody
+        rcases evalN_matchE_inv hpair with ⟨m5, hm5, vp, hvp, hmp⟩
+        cases evalN_var_eq hvp rfl
+        cases hmp with
+        | conHit m6 _ _ _ _ _ _ mkvargs _ mkeq mklen hv32m =>
+          rcases vargs_2 mklen with ⟨ind, cinfo, rfl⟩; subst mkeq
+          have hwf_cinfo : WFVal cinfo := wf_mem1 hp hwf_pair
+          rcases evalN_matchE_inv hv32m with ⟨m6', hm6', vv32, hvv32, hmv32⟩
+          rcases evalN_global_inv hvv32 with ⟨_, _, v32vs, v32d, hv32vs, hv32look, _, hv32body⟩
+          rw [hp.l_inductive_v32_p] at hv32look; injection hv32look with hv32d'; subst hv32d'
+          rcases evalListN_1_inv hv32vs with ⟨_, _, v32_1, rfl, hv32_1⟩; cases evalN_var_eq hv32_1 rfl
+          cases hmv32 with
+          | conHit m6'' _ _ _ _ _ _ bv32 _ bv32eq bv32len hind =>
+            rw [vargs_0 bv32len] at bv32eq; subst bv32eq
+            rcases evalN_matchE_inv hind with ⟨m7, hm7, vi, hvi, hmi⟩
+            cases evalN_var_eq hvi rfl
+            cases hmi with
+            | conHit m8 _ _ _ _ _ _ ivargs _ ieq ilen hlet =>
+              rcases vargs_7 ilen with ⟨p0v, nidx, all, ctors, isRec, isRefl, lvl, rfl⟩; subst ieq
+              rcases evalN_letE_inv hlet with ⟨m9, hm9, mtype, hmtype, hmt_match⟩
+              rcases evalN_global_inv hmtype with ⟨m10, hm10, wvs, wd, hwvs, hwlook, _, hwbody⟩
+              rw [hp.l_whnf] at hwlook; injection hwlook with hwd; subst hwd
+              rcases evalListN_2_inv hwvs with ⟨_, m11, _, hm11, ws, wmt, rfl, hws, hwmt⟩
+              cases evalN_var_eq hws rfl
+              rcases evalN_global_inv hwmt with ⟨m12, hm12, ivs, id0, hivs, hilook, _, hibody⟩
+              rw [hp.l_infer] at hilook; injection hilook with hid0; subst hid0
+              rcases evalListN_2_inv hivs with ⟨_, _, _, _, is0, im0, rfl, his0, him0⟩
+              cases evalN_var_eq his0 rfl; cases evalN_var_eq him0 rfl
+              have hm9lt : m9 < n :=
+                Nat.lt_of_lt_of_le
+                  (Nat.lt_trans hm9 (Nat.lt_trans (Nat.lt_succ_self _)
+                    (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self _)
+                      (Nat.lt_trans hm6' (Nat.lt_trans (Nat.lt_succ_self _)
+                        (Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self _)
+                          (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _)
+                            (Nat.lt_trans (Nat.lt_succ_self _) hm1))))))))))) hm
+              have hm_ty : TT.HasType E Δ Γ major wmt :=
+                ih.infer (Nat.lt_trans hm12 (Nat.lt_trans hm11 (Nat.lt_trans hm10 hm9lt))) hs hmaj hibody
+              have hwf_wmt : WFVal wmt := hp.wf_eval hp.l_infer (by simp) (wf_args2 hs hmaj) hibody
+              have hmt_eq : TT.DefEq E Δ Γ wmt mtype :=
+                ih.whnf (Nat.lt_trans hm10 hm9lt) hs hwf_wmt hwbody
+              have hwf_mtype : WFVal mtype := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hs hwf_wmt) hwbody
+              rcases evalN_matchE_inv hmt_match with ⟨_, _, vh, hvh, hmh⟩
+              rcases evalN_global_inv hvh with ⟨_, _, hvs, hd, hhvs, hhlook, _, hhbody⟩
+              rw [hp.l_app_head] at hhlook; injection hhlook with hhd; subst hhd
+              rcases evalListN_1_inv hhvs with ⟨_, _, hv1, rfl, hhv1⟩; cases evalN_var_eq hhv1 rfl
+              cases hmh with
+              | conHit _ _ _ _ _ _ _ cvargs _ ceq clen hif =>
+                rcases vargs_2 clen with ⟨nm, ls', rfl⟩; subst ceq
+                rcases evalN_matchE_inv hif with ⟨_, _, vc, hvc, hmc'⟩
+                cases hmc' with
+                | conHit _ _ _ _ _ _ _ bvargs _ beq blen hsome =>
+                  rw [vargs_0 blen] at beq; subst beq
+                  rcases evalN_and_true_inv hvc with ⟨_, _, _, _, heq_nm, hand2⟩
+                  rcases evalN_equal_true_inv heq_nm with ⟨_, _, _, _, u1, u2, hu1, hu2, hu_eq⟩
+                  cases evalN_var_eq hu1 rfl; cases evalN_var_eq hu2 rfl; subst hu_eq
+                  rcases evalN_and_true_inv hand2 with ⟨_, _, _, _, hleneq, _⟩
+                  rcases evalN_int_eq_true_inv hleneq with ⟨_, _, _, _, l1, p0, hl1, hp0, hl_eq⟩
+                  rcases evalN_global_inv hl1 with ⟨_, _, lvs, ld, hlvs, hllook, _, hlbody⟩
+                  rw [hp.l_length] at hllook; injection hllook with hld; subst hld
+                  rcases evalListN_1_inv hlvs with ⟨_, _, lv1, rfl, hlv1⟩
+                  rcases evalN_global_inv hlv1 with ⟨_, _, avs, ad, havs, halook, _, habody⟩
+                  rw [hp.l_app_args] at halook; injection halook with had; subst had
+                  rcases evalListN_1_inv havs with ⟨_, _, a1, rfl, ha1⟩; cases evalN_var_eq ha1 rfl
+                  rcases evalN_app_args_inv hp habody with ⟨hd_mt, ps, rfl, hmt_app, hnotapp⟩
+                  have hhd_eq : Val.con "Const" [nm, ls'] = hd_mt := by
+                    rw [hmt_app] at hhbody; exact evalN_app_head_unique hp hnotapp hhbody
+                  subst hhd_eq
+                  rcases evalN_length_inv hp hlbody with ⟨ps', hps_eq, hlen_val⟩
+                  cases encodeValList_inj hps_eq; injection hlen_val with hl1_eq; cases hl1_eq
+                  cases evalN_var_eq hp0 rfl
+                  rcases evalN_con_inv hsome with ⟨_, _, svs2, hsvs2, hsr2⟩
+                  rcases evalListN_1_inv hsvs2 with ⟨_, _, em', rfl, hem'⟩
+                  injection hsr2 with hsr2'; injection hsr2' with _ hsr2''; injection hsr2'' with hsr2'''; subst hsr2'''
+                  rcases evalN_global_inv hem' with ⟨_, _, exvs, exd, hexvs, hexlook, _, hexbody⟩
+                  rw [hp.l_eta_expand] at hexlook; injection hexlook with hexd; subst hexd
+                  rcases evalListN_4_inv hexvs with ⟨_, _, _, _, _, _, _, _, ex1, ex2, ex3, ex4, rfl, hex1, hex2, hex3, hex4⟩
+                  cases evalN_var_eq hex1 rfl; cases evalN_var_eq hex2 rfl
+                  cases evalN_var_eq hex3 rfl; cases evalN_var_eq hex4 rfl
+                  have hwf_em : WFVal em := hp.wf_eval hp.l_eta_expand (by simp) (fun v hv => by
+                    cases hv with
+                    | head => exact hwf_mtype
+                    | tail _ hv1 => cases hv1 with
+                      | head => exact hwf_cinfo
+                      | tail _ hv2 => cases hv2 with
+                        | head => exact hinduct
+                        | tail _ hv3 => cases hv3 with | head => exact hmaj | tail _ h0 => cases h0) hexbody
+                  rcases evalN_eta_expand_inv hp hmt_app hexbody with ⟨cname, nfI, projs, hcnm, hnf, hpl, rfl⟩
+                  exact ⟨TT.r_iota_eta (evalN_to_eval hsbody) hm_ty hmt_eq hmt_app hl_eq
+                    (Or.inl (evalN_to_eval hv32body)) hcnm hnf hpl, hwf_em⟩
+                | conMiss _ _ _ _ _ _ _ _ _ hmc2' =>
+                  cases hmc2' with
+                  | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+                    rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+                  | conMiss _ _ _ _ _ _ _ _ _ hmc3' => exact absurd hmc3' matchClauseN_nil_false
+              | conMiss _ _ _ _ _ _ _ _ _ hmh2 =>
+                rcases matchClauseN_default_inv hmh2 with ⟨_, _, hnone⟩
+                rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+            | conMiss _ _ _ _ _ _ _ _ _ hmi2 => exact absurd hmi2 matchClauseN_nil_false
+          | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+            cases hmv32' with
+            | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+              rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+            | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => exact absurd hmv32'' matchClauseN_nil_false
+        | conMiss _ _ _ _ _ _ _ _ _ hmp2 => exact absurd hmp2 matchClauseN_nil_false
+      | conMiss _ _ _ _ _ _ _ _ _ hmsl2 =>
+        cases hmsl2 with
+        | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+          rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+        | conMiss _ _ _ _ _ _ _ _ _ hmsl3 => exact absurd hmsl3 matchClauseN_nil_false
+    | conMiss _ _ _ _ _ _ _ _ _ hmc3 => exact absurd hmc3 matchClauseN_nil_false
+
 private theorem evalN_eta_major_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
     {E Δ : Val} {Γ : CtxData} {induct major r : Val}
@@ -3008,7 +3636,7 @@ private theorem evalN_eta_major_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
                 rcases evalN_and_true_inv hvc with ⟨_, _, _, _, heq_nm, hand2⟩
                 rcases evalN_equal_true_inv heq_nm with ⟨_, _, _, _, u1, u2, hu1, hu2, hu_eq⟩
                 cases evalN_var_eq hu1 rfl; cases evalN_var_eq hu2 rfl; subst hu_eq
-                rcases evalN_and_true_inv hand2 with ⟨_, _, _, _, hleneq, hnotsp⟩
+                rcases evalN_and_true_inv hand2 with ⟨_, _, _, _, hleneq, hv32or⟩
                 rcases evalN_int_eq_true_inv hleneq with ⟨_, _, _, _, l1, p0, hl1, hp0, hl_eq⟩
                 rcases evalN_global_inv hl1 with ⟨_, _, lvs, ld, hlvs, hllook, _, hlbody⟩
                 rw [hp.l_length] at hllook; injection hllook with hld; subst hld
@@ -3023,73 +3651,37 @@ private theorem evalN_eta_major_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
                 rcases evalN_length_inv hp hlbody with ⟨ps', hps_eq, hlen_val⟩
                 cases encodeValList_inj hps_eq; injection hlen_val with hl1_eq; cases hl1_eq
                 cases evalN_var_eq hp0 rfl
-                rcases evalN_global_inv hnotsp with ⟨_, _, nvs, nd, hnvs, hnlook, _, hnbody⟩
-                rw [hp.l_not] at hnlook; injection hnlook with hnd; subst hnd
-                rcases evalListN_1_inv hnvs with ⟨_, _, vsp, rfl, hvsp⟩
-                have hvsp_f : vsp = Val.con "False" [] := by
-                  rcases evalN_not_inv hnbody with ⟨_, hc⟩ | ⟨hf, _⟩
-                  · simp at hc
-                  · exact hf
-                subst hvsp_f
-                rcases evalN_global_inv hvsp with ⟨_, _, spvs, spd, hspvs, hsplook, _, hspbody⟩
-                rw [hp.l_struct_prop_p] at hsplook; injection hsplook with hspd; subst hspd
-                rcases evalListN_2_inv hspvs with ⟨_, _, _, _, sp1, sp2, rfl, hsp1, hsp2⟩
-                cases evalN_var_eq hsp1 rfl; cases evalN_var_eq hsp2 rfl
-                -- Unfold eta-expand
+                have hv32_or_sp :
+                    Eval p [("k", Val.con "InductiveK" [Val.int p0, nidx, all, ctors, isRec, isRefl, lvl])]
+                      fn_inductive_v32_p.body (Result.val (Val.con "True" [])) ∨
+                    Eval p [("s", mkScope E Δ Γ), ("ty", mtype)]
+                      fn_struct_prop_p.body (Result.val (Val.con "False" [])) := by
+                  rcases evalN_or_true_inv hv32or with ⟨_, _, hv32⟩ | ⟨_, _, _, _, _, hnotsp⟩
+                  · rcases evalN_global_inv hv32 with ⟨_, _, v32vs, v32d, hv32vs, hv32look, _, hv32body⟩
+                    rw [hp.l_inductive_v32_p] at hv32look; injection hv32look with hv32d'; subst hv32d'
+                    rcases evalListN_1_inv hv32vs with ⟨_, _, v32_1, rfl, hv32_1⟩; cases evalN_var_eq hv32_1 rfl
+                    exact Or.inl (evalN_to_eval hv32body)
+                  · rcases evalN_global_inv hnotsp with ⟨_, _, nvs, nd, hnvs, hnlook, _, hnbody⟩
+                    rw [hp.l_not] at hnlook; injection hnlook with hnd; subst hnd
+                    rcases evalListN_1_inv hnvs with ⟨_, _, vsp, rfl, hvsp⟩
+                    have hvsp_f : vsp = Val.con "False" [] := by
+                      rcases evalN_not_inv hnbody with ⟨_, hc⟩ | ⟨hf, _⟩
+                      · simp at hc
+                      · exact hf
+                    subst hvsp_f
+                    rcases evalN_global_inv hvsp with ⟨_, _, spvs, spd, hspvs, hsplook, _, hspbody⟩
+                    rw [hp.l_struct_prop_p] at hsplook; injection hsplook with hspd; subst hspd
+                    rcases evalListN_2_inv hspvs with ⟨_, _, _, _, sp1, sp2, rfl, hsp1, hsp2⟩
+                    cases evalN_var_eq hsp1 rfl; cases evalN_var_eq hsp2 rfl
+                    exact Or.inr (evalN_to_eval hspbody)
                 rcases evalN_global_inv hexp with ⟨_, _, exvs, exd, hexvs, hexlook, _, hexbody⟩
                 rw [hp.l_eta_expand] at hexlook; injection hexlook with hexd; subst hexd
                 rcases evalListN_4_inv hexvs with ⟨_, _, _, _, _, _, _, _, ex1, ex2, ex3, ex4, rfl, hex1, hex2, hex3, hex4⟩
                 cases evalN_var_eq hex1 rfl; cases evalN_var_eq hex2 rfl
                 cases evalN_var_eq hex3 rfl; cases evalN_var_eq hex4 rfl
-                unfold fn_eta_expand at hexbody; dsimp only at hexbody
-                rcases evalN_matchE_inv hexbody with ⟨_, _, eh, heh, hmeh⟩
-                rcases evalN_global_inv heh with ⟨_, _, ehvs, ehd, hehvs, hehlook, _, hehbody⟩
-                rw [hp.l_app_head] at hehlook; injection hehlook with hehd; subst hehd
-                rcases evalListN_1_inv hehvs with ⟨_, _, eh1, rfl, heh1⟩; cases evalN_var_eq heh1 rfl
-                rw [hmt_app] at hehbody
-                have heh_eq := evalN_app_head_unique hp hnotapp hehbody; subst heh_eq
-                rcases matchClauseN_con_hit rfl hmeh with ⟨_, _, happ1⟩
-                rcases evalN_global_inv happ1 with ⟨_, _, ap1vs, ap1d, hap1vs, hap1look, _, hap1body⟩
-                rw [hp.l_apply_args] at hap1look; injection hap1look with hap1d'; subst hap1d'
-                rcases evalListN_2_inv hap1vs with ⟨_, _, _, _, ap1_1, ap1_2, rfl, hap1_1, hap1_2⟩
-                rcases evalN_global_inv hap1_1 with ⟨_, _, ap2vs, ap2d, hap2vs, hap2look, _, hap2body⟩
-                rw [hp.l_apply_args] at hap2look; injection hap2look with hap2d'; subst hap2d'
-                rcases evalListN_2_inv hap2vs with ⟨_, _, _, _, ap2_1, ap2_2, rfl, hap2_1, hap2_2⟩
-                rcases evalN_con_inv hap2_1 with ⟨_, _, cnvs, hcnvs, hcnr⟩
-                rcases evalListN_2_inv hcnvs with ⟨_, _, _, _, cn1, cn2, rfl, hcn1, hcn2⟩
-                cases evalN_var_eq hcn2 rfl
-                rcases evalN_global_inv hcn1 with ⟨_, _, cnmvs, cnmd, hcnmvs, hcnmlook, _, hcnmbody⟩
-                rw [hp.l_constant_name] at hcnmlook; injection hcnmlook with hcnmd'; subst hcnmd'
-                rcases evalListN_1_inv hcnmvs with ⟨_, _, cnm1, rfl, hcnm1⟩; cases evalN_var_eq hcnm1 rfl
-                injection hcnr with hcnr'; subst hcnr'
-                rcases evalN_global_inv hap2_2 with ⟨_, _, aa2vs, aa2d, haa2vs, haa2look, _, haa2body⟩
-                rw [hp.l_app_args] at haa2look; injection haa2look with haa2d'; subst haa2d'
-                rcases evalListN_1_inv haa2vs with ⟨_, _, aa2_1, rfl, haa2_1⟩; cases evalN_var_eq haa2_1 rfl
-                rcases evalN_app_args_inv hp haa2body with ⟨hd2, ps2, rfl, hmt_app2, hnotapp2⟩
-                have hps2_eq : ps2 = ps :=
-                  (applyArgs_inj hnotapp2 hnotapp (by rw [← hmt_app2, hmt_app])).2
-                subst hps2_eq
-                have hap2_eq := evalN_apply_args_inv hp hap2body; subst hap2_eq
-                rcases evalN_global_inv hap1_2 with ⟨_, _, plvs, pld, hplvs, hpllook, _, hplbody⟩
-                rw [hp.l_proj_list] at hpllook; injection hpllook with hpld'; subst hpld'
-                rcases evalListN_4_inv hplvs with ⟨_, _, _, _, _, _, _, _, pl1, pl2, pl3, pl4, rfl, hpl1, hpl2, hpl3, hpl4⟩
-                cases evalN_var_eq hpl1 rfl; cases evalN_var_eq hpl4 rfl
-                have hpl2' := evalN_int_inv hpl2; injection hpl2' with hpl2''; subst hpl2''
-                rcases evalN_global_inv hpl3 with ⟨_, _, nfvs, nfd, hnfvs, hnflook, _, hnfbody⟩
-                rw [hp.l_ctor_num_fields] at hnflook; injection hnflook with hnfd'; subst hnfd'
-                rcases evalListN_1_inv hnfvs with ⟨_, _, nf1, rfl, hnf1⟩; cases evalN_var_eq hnf1 rfl
-                -- pl3 must be Val.int nf since proj_list compares i < n
-                have hpl3_int : ∃ nfI : Int, pl3 = Val.int nfI := by
-                  unfold fn_proj_list at hplbody; dsimp only at hplbody
-                  rcases evalN_matchE_inv hplbody with ⟨_, _, vc', hvc', _⟩
-                  rcases evalN_int_lt_inv hvc' with ⟨_, _, _, _, _, b', _, hb', _⟩
-                  exact ⟨b', (evalN_var_eq hb' rfl).symm⟩
-                rcases hpl3_int with ⟨nfI, rfl⟩
-                rcases evalN_proj_list_inv hp hplbody with ⟨projs, rfl⟩
-                have hap1_eq := evalN_apply_args_inv hp hap1body; subst hap1_eq
+                rcases evalN_eta_expand_inv hp hmt_app hexbody with ⟨cname, nfI, projs, hcnm, hnf, hpl, rfl⟩
                 exact TT.r_iota_eta (evalN_to_eval hsbody) hm_ty hmt_eq hmt_app hl_eq
-                  (evalN_to_eval hspbody) (evalN_to_eval hcnmbody) (evalN_to_eval hnfbody)
-                  (evalN_to_eval hplbody)
+                  hv32_or_sp hcnm hnf hpl
               | conMiss _ _ _ _ _ _ _ _ _ hmc2' =>
                 cases hmc2' with
                 | conHit _ _ _ _ _ _ _ _ _ _ _ hret =>
@@ -3228,7 +3820,8 @@ private theorem evalN_iota_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
     {E Δ : Val} {Γ : CtxData} {c ls induct rules kflag r : Val}
     {np nidx nmot nmin : Int} {args : List Val}
-    (hs : WFVal (mkScope E Δ Γ)) (hinduct : WFVal induct) (hargs_wf : ∀ a ∈ args, WFVal a)
+    (hs : WFVal (mkScope E Δ Γ)) (hc : WFVal c) (hls : WFVal ls)
+    (hinduct : WFVal induct) (hrules : WFVal rules) (hargs_wf : ∀ a ∈ args, WFVal a)
     (hlk : Eval p [("env", E), ("name", c)] fn_lookup_kind.body
       (Result.val (Val.con "Some" [Val.con "RecK"
         [induct, Val.int np, Val.int nidx, Val.int nmot, Val.int nmin, rules, kflag]])))
@@ -3239,7 +3832,7 @@ private theorem evalN_iota_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
        ("pre", Val.int (np + (nmot + nmin))),
        ("rules", rules), ("kflag", kflag)]
       fn_iota_step.body (Result.val (Val.con "Some" [r]))) :
-    TT.DefEq E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args) r := by
+    TT.DefEq E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args) r ∧ WFVal r := by
   unfold fn_iota_step at h; dsimp only at h
   rcases evalN_matchE_inv h with ⟨m1, hm1, vc, hvc, hmc⟩
   cases hmc with
@@ -3310,80 +3903,112 @@ private theorem evalN_iota_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
         cases hmkf2 with
         | conHit _ _ _ _ _ _ _ _ _ _ _ hret => cases evalN_var_eq hret rfl; exact hwf_maj0
         | conMiss _ _ _ _ _ _ _ _ _ hmkf3 => exact absurd hmkf3 matchClauseN_nil_false
-    -- w = whnf-expanded s mk
-    rcases evalN_letE_inv hlet3 with ⟨m5, hm5, w, hw, hlet4⟩
-    rcases evalN_global_inv hw with ⟨m5', hm5', wvs, wd, hwvs, hwlook, _, hwbody⟩
-    rw [hp.l_whnf_expanded] at hwlook; injection hwlook with hwd; subst hwd
-    rcases evalListN_2_inv hwvs with ⟨_, _, _, _, w1, w2, rfl, hw1, hw2⟩
-    cases evalN_var_eq hw1 rfl; cases evalN_var_eq hw2 rfl
-    have hmk_w : TT.DefEq E Δ Γ mk w :=
-      evalN_whnf_expanded_sound hp ih
-        (Nat.le_of_lt (Nat.lt_trans hm5' (Nat.lt_trans hm5 (Nat.lt_trans hm4 hm3lt)))) hs hwf_mk hwbody
-    have hwf_w : WFVal w := hp.wf_eval hp.l_whnf_expanded (by simp) (wf_args2 hs hwf_mk) hwbody
-    -- m0 = match w ((NatLit n) ...) (_ w)
-    rcases evalN_letE_inv hlet4 with ⟨m6, hm6, m0, hm0, hlet5⟩
-    have hw_m0 : TT.DefEq E Δ Γ w m0 := by
-      rcases evalN_matchE_inv hm0 with ⟨_, _, vw, hvw, hmw⟩
-      cases evalN_var_eq hvw rfl
-      cases hmw with
-      | conHit _ _ _ _ _ _ _ nvargs _ neq nlen hnat =>
-        rcases vargs_1 nlen with ⟨nv, rfl⟩; subst neq
-        rcases evalN_matchE_inv hnat with ⟨_, _, vx, hvx, hmx⟩
-        rcases evalN_global_inv hvx with ⟨_, _, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
-        rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
-        rcases evalN_global_inv hx1 with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
-        rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
-        rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
-        cases evalN_scope_env_inv hsbody; cases evalN_var_eq hx2 rfl
-        cases hmx with
-        | conHit _ _ _ _ _ _ _ evargs _ eeq elen hret =>
-          rcases vargs_1 elen with ⟨ev, rfl⟩; subst eeq
-          cases evalN_var_eq hret rfl
-          exact hp.natLitExpandSound hxlook hxlen hwf_w (evalN_to_eval hxbody)
-        | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
-          cases hmx2 with
-          | conHit _ _ _ _ _ _ _ _ _ _ _ hret =>
-            cases evalN_var_eq hret rfl; exact TT.defeq_refl
-          | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
-      | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
-        rcases matchClauseN_default_inv hmw2 with ⟨_, _, hret⟩
-        cases evalN_var_eq hret rfl; exact TT.defeq_refl
-    have hwf_m0 : WFVal m0 := by
-      rcases evalN_matchE_inv hm0 with ⟨_, _, vw, hvw, hmw⟩; cases evalN_var_eq hvw rfl
-      cases hmw with
-      | conHit _ _ _ _ _ _ _ nvargs _ neq nlen hnat =>
-        rcases vargs_1 nlen with ⟨nv, rfl⟩; subst neq
-        rcases evalN_matchE_inv hnat with ⟨_, _, vx, hvx, hmx⟩
-        rcases evalN_global_inv hvx with ⟨_, _, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
-        rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
-        rcases evalN_global_inv hx1 with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
-        rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
-        rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
-        cases evalN_scope_env_inv hsbody; cases evalN_var_eq hx2 rfl
-        cases hmx with
-        | conHit _ _ _ _ _ _ _ evargs _ eeq elen hret =>
-          rcases vargs_1 elen with ⟨ev, rfl⟩; subst eeq
-          cases evalN_var_eq hret rfl
-          exact hp.wf_nat_lit_expand hxlook hxlen (wf_mem0 hp hs) hwf_w hxbody
-        | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
-          cases hmx2 with
-          | conHit _ _ _ _ _ _ _ _ _ _ _ hret => cases evalN_var_eq hret rfl; exact hwf_w
-          | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
-      | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
-        rcases matchClauseN_default_inv hmw2 with ⟨_, _, hret⟩
-        cases evalN_var_eq hret rfl; exact hwf_w
-    -- major = eta-major s induct m0
-    rcases evalN_letE_inv hlet5 with ⟨m7, hm7, major, hmajor, hmatch_hd⟩
-    rcases evalN_global_inv hmajor with ⟨m7', hm7', emvs, emd, hemvs, hemlook, _, hembody⟩
-    rw [hp.l_eta_major] at hemlook; injection hemlook with hemd; subst hemd
-    rcases evalListN_3_inv hemvs with ⟨_, _, _, _, _, _, em1, em2, em3, rfl, hem1, hem2, hem3⟩
-    cases evalN_var_eq hem1 rfl; cases evalN_var_eq hem2 rfl; cases evalN_var_eq hem3 rfl
-    have hm0_maj : TT.DefEq E Δ Γ m0 major :=
-      evalN_eta_major_sound hp ih
-        (Nat.le_of_lt (Nat.lt_trans hm7' (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 (Nat.lt_trans hm4 hm3lt))))))
-        hs hwf_m0 hembody
-    have hmaj_eq : TT.DefEq E Δ Γ maj0 major :=
-      TT.defeq_trans hmaj_mk (TT.defeq_trans hmk_w (TT.defeq_trans hw_m0 hm0_maj))
+    -- major = match (if kflag then None else eta-prop-major s induct mk) ...
+    rcases evalN_letE_inv hlet3 with ⟨m5, hm5, major, hmajor, hmatch_hd⟩
+    have hm5lt : m5 < n := Nat.lt_trans hm5 (Nat.lt_trans hm4 hm3lt)
+    have hmk_maj_and_wf : TT.DefEq E Δ Γ mk major ∧ WFVal major := by
+      rcases evalN_matchE_inv hmajor with ⟨m5', hm5', vep, hvep, hmep⟩
+      cases hmep with
+      | conHit _ _ _ _ _ _ _ evargs _ eeq elen hret =>
+        rcases vargs_1 elen with ⟨em, rfl⟩; subst eeq
+        cases evalN_var_eq hret rfl
+        rcases evalN_matchE_inv hvep with ⟨m5'', hm5'', _, _, hmkf2⟩
+        cases hmkf2 with
+        | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
+          rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
+        | conMiss _ _ _ _ _ _ _ _ _ hmkf2' =>
+          cases hmkf2' with
+          | conHit m5''' _ _ _ _ _ _ _ _ _ _ hepm =>
+            rcases evalN_global_inv hepm with ⟨m5'''', hm5'''', epvs, epd, hepvs, heplook, _, hepbody⟩
+            rw [hp.l_eta_prop_major] at heplook; injection heplook with hepd'; subst hepd'
+            rcases evalListN_3_inv hepvs with ⟨_, _, _, _, _, _, ep1, ep2, ep3, rfl, hep1, hep2, hep3⟩
+            cases evalN_var_eq hep1 rfl; cases evalN_var_eq hep2 rfl; cases evalN_var_eq hep3 rfl
+            exact evalN_eta_prop_major_sound hp ih
+              (Nat.le_of_lt (Nat.lt_trans hm5'''' (Nat.lt_trans (Nat.lt_succ_self _)
+                (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm5'' (Nat.lt_trans hm5' hm5lt))))))
+              hs hinduct hwf_mk hepbody
+          | conMiss _ _ _ _ _ _ _ _ _ hmkf2'' => exact absurd hmkf2'' matchClauseN_nil_false
+      | conMiss _ _ _ _ _ _ _ _ _ hmep2 =>
+        cases hmep2 with
+        | conHit m5'' _ _ _ _ _ _ _ _ _ _ hletw =>
+          have hm5''lt : m5'' < n :=
+            Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm5' hm5lt))
+          -- w = whnf-expanded s mk
+          rcases evalN_letE_inv hletw with ⟨m6, hm6, w, hw, hletm0⟩
+          rcases evalN_global_inv hw with ⟨m6', hm6', wvs, wd, hwvs, hwlook, _, hwbody⟩
+          rw [hp.l_whnf_expanded] at hwlook; injection hwlook with hwd; subst hwd
+          rcases evalListN_2_inv hwvs with ⟨_, _, _, _, w1, w2, rfl, hw1, hw2⟩
+          cases evalN_var_eq hw1 rfl; cases evalN_var_eq hw2 rfl
+          have hmk_w : TT.DefEq E Δ Γ mk w :=
+            evalN_whnf_expanded_sound hp ih
+              (Nat.le_of_lt (Nat.lt_trans hm6' (Nat.lt_trans hm6 hm5''lt))) hs hwf_mk hwbody
+          have hwf_w : WFVal w := hp.wf_eval hp.l_whnf_expanded (by simp) (wf_args2 hs hwf_mk) hwbody
+          -- m0 = match w ((NatLit n) ...) (_ w)
+          rcases evalN_letE_inv hletm0 with ⟨m7, hm7, m0, hm0, hetam⟩
+          have hw_m0 : TT.DefEq E Δ Γ w m0 := by
+            rcases evalN_matchE_inv hm0 with ⟨_, _, vw, hvw, hmw⟩
+            cases evalN_var_eq hvw rfl
+            cases hmw with
+            | conHit _ _ _ _ _ _ _ nvargs _ neq nlen hnat =>
+              rcases vargs_1 nlen with ⟨nv, rfl⟩; subst neq
+              rcases evalN_matchE_inv hnat with ⟨_, _, vx, hvx, hmx⟩
+              rcases evalN_global_inv hvx with ⟨_, _, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
+              rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
+              rcases evalN_global_inv hx1 with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
+              rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
+              rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
+              cases evalN_scope_env_inv hsbody; cases evalN_var_eq hx2 rfl
+              cases hmx with
+              | conHit _ _ _ _ _ _ _ evargs _ eeq elen hret =>
+                rcases vargs_1 elen with ⟨ev, rfl⟩; subst eeq
+                cases evalN_var_eq hret rfl
+                exact hp.natLitExpandSound hxlook hxlen hwf_w (evalN_to_eval hxbody)
+              | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
+                cases hmx2 with
+                | conHit _ _ _ _ _ _ _ _ _ _ _ hret =>
+                  cases evalN_var_eq hret rfl; exact TT.defeq_refl
+                | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
+            | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
+              rcases matchClauseN_default_inv hmw2 with ⟨_, _, hret⟩
+              cases evalN_var_eq hret rfl; exact TT.defeq_refl
+          have hwf_m0 : WFVal m0 := by
+            rcases evalN_matchE_inv hm0 with ⟨_, _, vw, hvw, hmw⟩; cases evalN_var_eq hvw rfl
+            cases hmw with
+            | conHit _ _ _ _ _ _ _ nvargs _ neq nlen hnat =>
+              rcases vargs_1 nlen with ⟨nv, rfl⟩; subst neq
+              rcases evalN_matchE_inv hnat with ⟨_, _, vx, hvx, hmx⟩
+              rcases evalN_global_inv hvx with ⟨_, _, xvs, xd, hxvs, hxlook, hxlen, hxbody⟩
+              rcases evalListN_2_inv hxvs with ⟨_, _, _, _, x1, x2, rfl, hx1, hx2⟩
+              rcases evalN_global_inv hx1 with ⟨_, _, svs, sd, hsvs, hslook, _, hsbody⟩
+              rw [hp.l_scope_env] at hslook; injection hslook with hsd; subst hsd
+              rcases evalListN_1_inv hsvs with ⟨_, _, s1, rfl, hs1⟩; cases evalN_var_eq hs1 rfl
+              cases evalN_scope_env_inv hsbody; cases evalN_var_eq hx2 rfl
+              cases hmx with
+              | conHit _ _ _ _ _ _ _ evargs _ eeq elen hret =>
+                rcases vargs_1 elen with ⟨ev, rfl⟩; subst eeq
+                cases evalN_var_eq hret rfl
+                exact hp.wf_nat_lit_expand hxlook hxlen (wf_mem0 hp hs) hwf_w hxbody
+              | conMiss _ _ _ _ _ _ _ _ _ hmx2 =>
+                cases hmx2 with
+                | conHit _ _ _ _ _ _ _ _ _ _ _ hret => cases evalN_var_eq hret rfl; exact hwf_w
+                | conMiss _ _ _ _ _ _ _ _ _ hmx3 => exact absurd hmx3 matchClauseN_nil_false
+            | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
+              rcases matchClauseN_default_inv hmw2 with ⟨_, _, hret⟩
+              cases evalN_var_eq hret rfl; exact hwf_w
+          rcases evalN_global_inv hetam with ⟨m7', hm7', emvs, emd, hemvs, hemlook, _, hembody⟩
+          rw [hp.l_eta_major] at hemlook; injection hemlook with hemd; subst hemd
+          rcases evalListN_3_inv hemvs with ⟨_, _, _, _, _, _, em1, em2, em3, rfl, hem1, hem2, hem3⟩
+          cases evalN_var_eq hem1 rfl; cases evalN_var_eq hem2 rfl; cases evalN_var_eq hem3 rfl
+          have hm0_maj : TT.DefEq E Δ Γ m0 major :=
+            evalN_eta_major_sound hp ih
+              (Nat.le_of_lt (Nat.lt_trans hm7' (Nat.lt_trans hm7 (Nat.lt_trans hm6 hm5''lt))))
+              hs hwf_m0 hembody
+          have hwf_maj : WFVal major :=
+            hp.wf_eval hp.l_eta_major (by simp) (wf_args3 hs hinduct hwf_m0) hembody
+          exact ⟨TT.defeq_trans hmk_w (TT.defeq_trans hw_m0 hm0_maj), hwf_maj⟩
+        | conMiss _ _ _ _ _ _ _ _ _ hmep3 => exact absurd hmep3 matchClauseN_nil_false
+    rcases hmk_maj_and_wf with ⟨hmk_maj, hwf_major⟩
+    have hmaj_eq : TT.DefEq E Δ Γ maj0 major := TT.defeq_trans hmaj_mk hmk_maj
     -- match (app-head major)
     rcases evalN_matchE_inv hmatch_hd with ⟨_, _, vh, hvh, hmh⟩
     rcases evalN_global_inv hvh with ⟨_, _, hvs, hd, hhvs, hhlook, _, hhbody⟩
@@ -3532,9 +4157,26 @@ private theorem evalN_iota_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
             have ha1_eq := evalN_apply_args_inv hp ha1body; subst ha1_eq
             have ha2_eq := evalN_apply_args_inv hp ha2body; subst ha2_eq
             have ha3_eq := evalN_apply_args_inv hp ha3body; subst ha3_eq
-            exact TT.defeq_of_reduces
+            have hwf_maj_args : ∀ a ∈ margs, WFVal a := (wf_applyArgs_inv hp (hmaj_app ▸ hwf_major)).2
+            have hwf_cn : WFVal cn := wf_mem0 hp (wf_applyArgs_inv hp (hmaj_app ▸ hwf_major)).1
+            have hwf_rule : WFVal (Val.con "Some" [Val.con "Rule" [cn, Val.int nf, rhs]]) :=
+              hp.wf_eval hp.l_find_rule (by simp) (wf_args2 hwf_cn hrules) hrbody
+            have hwf_rhs : WFVal rhs := wf_mem2 hp (wf_mem0 hp hwf_rule)
+            have hwf_rls : WFVal il2 :=
+              hp.wf_eval hp.l_rec_level_subst (by simp) (wf_args3 hs hc hls) hrlsbody
+            have hwf_rhsInst : WFVal a1_1 :=
+              hp.wf_eval hp.l_instantiate_levels (by simp) (wf_args2 hwf_rhs hwf_rls) hilbody
+            have hwf_res : WFVal (applyArgs
+                (applyArgs (applyArgs a1_1 (takeList (np + (nmot + nmin)) args)) (dropList cnp margs))
+                (dropList (np + (nmot + (nmin + nidx)) + 1) args)) :=
+              wf_applyArgs hp
+                (wf_applyArgs hp
+                  (wf_applyArgs hp hwf_rhsInst (wf_takeList hargs_wf))
+                  (wf_dropList hwf_maj_args))
+                (wf_dropList hargs_wf)
+            exact ⟨TT.defeq_of_reduces
               (TT.r_iota hlk hmi_ge hmi_lt hget_m hmaj_eq (evalN_to_eval hrbody)
-                (evalN_to_eval hcpbody) hlen_eq (evalN_to_eval hrlsbody) (evalN_to_eval hilbody))
+                (evalN_to_eval hcpbody) hlen_eq (evalN_to_eval hrlsbody) (evalN_to_eval hilbody)), hwf_res⟩
           | conMiss _ _ _ _ _ _ _ _ _ hml2 =>
             cases hml2 with
             | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
@@ -3564,7 +4206,7 @@ private theorem evalN_quot_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
     (hqp : (q = Val.con "QLift" [] ∧ pos = 5) ∨ (q = Val.con "QInd" [] ∧ pos = 4))
     (h : EvalN p m [("s", mkScope E Δ Γ), ("args", encodeValList args), ("pos", Val.int pos)]
       fn_quot_step.body (Result.val (Val.con "Some" [r]))) :
-    TT.DefEq E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args) r := by
+    TT.DefEq E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args) r ∧ WFVal r := by
   unfold fn_quot_step at h; dsimp only at h
   rcases evalN_matchE_inv h with ⟨m1, hm1, vc, hvc, hmc⟩
   cases hmc with
@@ -3675,8 +4317,15 @@ private theorem evalN_quot_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
               have hpos_nn : ¬ (pos + 1 < 0) := by rcases hqp with ⟨_, rfl⟩ | ⟨_, rfl⟩ <;> omega
               simp only [dropList, hpos_nn, ite_false] at hd_eq; subst hd_eq
               have hap_eq := evalN_apply_args_inv hp hapbody; subst hap_eq
-              exact TT.defeq_of_reduces
-                (TT.r_quot hlk hqp hpos_lt hget_m hget_f hm_mk (evalN_to_eval hkbody) hmargs3 hget_a)
+              have hwf_mk : WFVal (applyArgs (Val.con "Const" [qc, qls]) margs) :=
+                hmk_app ▸ hp.wf_eval hp.l_whnf (by simp) (wf_args2 hs hwf_wm) hwbody
+              have hwf_f : WFVal fv := hargs_wf fv (List.mem_of_getElem? hget_f)
+              have hwf_a : WFVal av := (wf_applyArgs_inv hp hwf_mk).2 av (List.mem_of_getElem? hget_a)
+              have hwf_res : WFVal (applyArgs (Val.con "App" [fv, av]) (args.drop (pos + 1).toNat)) :=
+                wf_applyArgs hp (wf_con2 hp (by decide) (by decide) hwf_f hwf_a)
+                  (fun v hv => hargs_wf v (List.mem_of_mem_drop hv))
+              exact ⟨TT.defeq_of_reduces
+                (TT.r_quot hlk hqp hpos_lt hget_m hget_f hm_mk (evalN_to_eval hkbody) hmargs3 hget_a), hwf_res⟩
             | conMiss _ _ _ _ _ _ _ _ _ hm3'' =>
               cases hm3'' with
               | conHit _ _ _ _ _ _ _ _ _ _ _ hnone =>
@@ -3705,10 +4354,10 @@ private theorem evalN_quot_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
 private theorem evalN_const_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
     {E Δ : Val} {Γ : CtxData} {e c ls r : Val} {args : List Val}
-    (hs : WFVal (mkScope E Δ Γ)) (hc : WFVal c) (hargs_wf : ∀ a ∈ args, WFVal a)
+    (hs : WFVal (mkScope E Δ Γ)) (hc : WFVal c) (hls : WFVal ls) (hargs_wf : ∀ a ∈ args, WFVal a)
     (h : EvalN p m [("s", mkScope E Δ Γ), ("e", e), ("c", c), ("ls", ls), ("args", encodeValList args)]
       fn_const_step.body (Result.val (Val.con "Some" [r]))) :
-    TT.DefEq E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args) r := by
+    TT.DefEq E Δ Γ (applyArgs (Val.con "Const" [c, ls]) args) r ∧ WFVal r := by
   unfold fn_const_step at h; dsimp only at h
   rcases evalN_matchE_inv h with ⟨m1, hm1, vk, hvk, hmk⟩
   rcases evalN_global_inv hvk with ⟨_, _, kvs, kd, hkvs, hklook, _, hkbody⟩
@@ -3760,7 +4409,8 @@ private theorem evalN_const_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : V
             (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _) hm1)))) hm)
       have hwf_lk := hp.wf_eval hp.l_lookup_kind (by simp) (wf_args2 (wf_mem0 hp hs) hc) hkbody
       have hwf_ind : WFVal induct := wf_mem0 hp (wf_mem0 hp hwf_lk)
-      exact evalN_iota_step_sound hp ih hm5lt hs hwf_ind hargs_wf (evalN_to_eval hkbody) hibody
+      have hwf_rules : WFVal rules := hp.wf_con_mem (wf_mem0 hp hwf_lk) (by simp)
+      exact evalN_iota_step_sound hp ih hm5lt hs hc hls hwf_ind hwf_rules hargs_wf (evalN_to_eval hkbody) hibody
     | conMiss _ _ _ _ _ _ _ _ _ hmk2 =>
       cases hmk2 with
       | conHit m4 _ _ _ _ _ _ qvargs _ qeq qlen hq =>
@@ -4114,7 +4764,7 @@ private theorem evalN_head_step_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
               have he' := he; rw [he_eq] at he'
               rcases wf_applyArgs_inv hp he' with ⟨hwf_hd, hwf_args⟩
               rw [he_eq]
-              exact evalN_const_step_sound hp ih hm7le hs (wf_mem0 hp hwf_hd) hwf_args hcbody
+              exact (evalN_const_step_sound hp ih hm7le hs (wf_mem0 hp hwf_hd) (wf_mem1 hp hwf_hd) hwf_args hcbody).1
           | conMiss _ _ _ _ _ _ _ _ _ hmf6 =>
             rcases matchClauseN_default_inv hmf6 with ⟨_, _, hnone⟩
             rcases evalN_con_inv hnone with ⟨_, _, _, _, hr⟩; simp at hr
@@ -4632,6 +5282,477 @@ private theorem evalN_projs_defeq_sound {p : Prog} {TT : TypeTheory p} {WFVal : 
         have hidx : i + ((j' + 1 : Nat) : Int) = i + 1 + (j' : Int) := by omega
         rw [hidx]; exact hres
 
+private theorem evalN_proj_pi_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
+    {E Δ : Val} {Γ : CtxData} {ty r : Val}
+    (hws : WFVal (mkScope E Δ Γ)) (hwty : WFVal ty)
+    (h : EvalN p m [("s", mkScope E Δ Γ), ("ty", ty)] fn_proj_pi.body (Result.val r)) :
+    ∃ d b, r = Val.con "Pi" [d, b] ∧ TT.DefEq E Δ Γ ty (Val.con "Pi" [d, b]) := by
+  unfold fn_proj_pi at h; dsimp only at h
+  rcases evalN_letE_inv h with ⟨m1, hm1, w, hw, hmatch⟩
+  rcases evalN_global_inv hw with ⟨m2, hm2, wvs, wd, hwvs, hwlook, _, hwbody⟩
+  rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
+  rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, wty, rfl, hws', hwty'⟩
+  cases evalN_var_eq hws' rfl; cases evalN_var_eq hwty' rfl
+  rcases evalN_matchE_inv hmatch with ⟨_, _, vw, hvw, hmw⟩
+  cases evalN_var_eq hvw rfl
+  cases hmw with
+  | conHit _ _ _ _ _ _ _ pvargs _ peq plen hret =>
+    rcases vargs_2 plen with ⟨d, b, rfl⟩; subst peq
+    cases evalN_var_eq hret rfl
+    exact ⟨d, b, rfl, ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm2 hm1) hm) hws hwty hwbody⟩
+  | conMiss _ _ _ _ _ _ _ _ _ hmw2 => exact absurd hmw2 matchClauseN_nil_false
+
+private theorem evalN_proj_args_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n : Nat} (ih : CoreSound TT WFVal n) :
+    ∀ {m : Nat}, m ≤ n → ∀ {E Δ : Val} {Γ : CtxData} {ctype res : Val} {args : List Val},
+      WFVal (mkScope E Δ Γ) → WFVal ctype → (∀ a ∈ args, WFVal a) →
+      EvalN p m [("s", mkScope E Δ Γ), ("ctype", ctype), ("args", encodeValList args)]
+        fn_proj_args.body (Result.val res) →
+      ProjArgsRel p TT.DefEq E Δ Γ ctype args res := by
+  intro m
+  induction m using Nat.strongRecOn with
+  | ind m ihm =>
+    intro hm E Δ Γ ctype res args hws hwct hwargs h
+    unfold fn_proj_args at h; dsimp only at h
+    rcases evalN_matchE_inv h with ⟨m1, hm1, va, hva, hma⟩
+    cases evalN_var_eq hva rfl
+    cases args with
+    | nil =>
+      rcases matchClauseN_con_hit rfl hma with ⟨_, _, hret⟩
+      cases evalN_var_eq hret rfl
+      exact ProjArgsRel.nil ctype
+    | cons a rest =>
+      rcases matchClauseN_con_miss (by decide) hma with ⟨m2, hm2, hma2⟩
+      rcases matchClauseN_con_hit rfl hma2 with ⟨m3, hm3, hmpi_e⟩
+      rcases evalN_matchE_inv hmpi_e with ⟨m4, hm4, vpi, hvpi, hmpi⟩
+      rcases evalN_global_inv hvpi with ⟨m5, hm5, pvs, pd, hpvs, hplook, _, hpbody⟩
+      rw [hp.l_proj_pi] at hplook; injection hplook with hpd'; subst hpd'
+      rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+      cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl
+      have hm5lt : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1)))
+      rcases evalN_proj_pi_sound hp ih (Nat.le_of_lt (Nat.lt_of_lt_of_le hm5lt hm)) hws hwct hpbody
+        with ⟨d, b, rfl, hpi_de⟩
+      have hpi_wf : WFVal (Val.con "Pi" [d, b]) := hp.wf_eval hp.l_proj_pi (by simp) (wf_args2 hws hwct) hpbody
+      have hb_wf : WFVal b := wf_mem1 hp hpi_wf
+      have ha_wf : WFVal a := hwargs a (List.mem_cons_self ..)
+      have hrest_wf : ∀ v ∈ rest, WFVal v := fun v hv => hwargs v (List.mem_cons_of_mem _ hv)
+      rcases matchClauseN_con_hit rfl hmpi with ⟨m6, hm6, hrec⟩
+      rcases evalN_global_inv hrec with ⟨m7, hm7, rvs, rd, hrvs, hrlook, _, hrbody⟩
+      rw [hp.l_proj_args] at hrlook; injection hrlook with hrd'; subst hrd'
+      rcases evalListN_3_inv hrvs with ⟨_, _, _, _, _, _, r1, r2, r3, rfl, hr1, hr2, hr3⟩
+      cases evalN_var_eq hr1 rfl; cases evalN_var_eq hr3 rfl
+      rcases evalN_global_inv hr2 with ⟨_, _, ivs, id0, hivs, hilook, _, hibody⟩
+      rw [hp.l_instantiate] at hilook; injection hilook with hid0'; subst hid0'
+      rcases evalListN_2_inv hivs with ⟨_, _, _, _, i1, i2, rfl, hi1, hi2⟩
+      cases evalN_var_eq hi1 rfl; cases evalN_var_eq hi2 rfl
+      have hr2_wf : WFVal r2 := hp.wf_eval hp.l_instantiate (by simp) (wf_args2 hb_wf ha_wf) hibody
+      have hm7lt : m7 < m :=
+        Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1))))
+      have hrest := ihm m7 hm7lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm7lt hm)) hws hr2_wf hrest_wf hrbody
+      exact ProjArgsRel.cons hpi_de (evalN_to_eval hibody) hrest
+
+private theorem evalN_eta_rec_expand_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n : Nat} (ih : CoreSound TT WFVal n) :
+    ∀ {m : Nat}, m ≤ n → ∀ {E Δ : Val} {Γ : CtxData} {c ls rem rty oty r other : Val} {rargs : List Val},
+      WFVal (mkScope E Δ Γ) → WFVal c → WFVal ls → WFVal rty → WFVal oty → WFVal r → WFVal other →
+      r = applyArgs (Val.con "Const" [c, ls]) rargs →
+      EvalN p m
+        [("s", mkScope E Δ Γ), ("c", c), ("ls", ls), ("rem", rem),
+         ("rty", rty), ("oty", oty), ("r", r), ("other", other)]
+        fn_eta_rec_expand_p.body (Result.val (Val.con "True" [])) →
+      PiEtaRel p TT.DefEq E Δ Γ rty oty r other := by
+  intro m
+  induction m using Nat.strongRecOn with
+  | ind m ihm =>
+    intro hm E Δ Γ c ls rem rty oty r other rargs hws hwc hwls hwrty hwoty hwr hwo hr_eq h
+    unfold fn_eta_rec_expand_p at h; dsimp only at h
+    rcases evalN_matchE_inv h with ⟨m1, hm1, vc, hvc, hmc⟩
+    cases hmc with
+    | conHit m2 _ _ _ _ _ _ _ _ _ _ hbase => -- rem = 0
+      rcases evalN_matchE_inv hbase with ⟨m3, hm3, vcs, hvcs, hmcs⟩
+      rcases evalN_global_inv hvcs with ⟨m4, hm4, csvs, csd, hcsvs, hcslook, _, hcsbody⟩
+      rw [hp.l_const_step] at hcslook; injection hcslook with hcsd'; subst hcsd'
+      rcases evalListN_5_inv hcsvs with ⟨_, _, _, _, _, _, _, _, _, _, cs1, cs2, cs3, cs4, cs5, rfl, hcs1, hcs2, hcs3, hcs4, hcs5⟩
+      cases evalN_var_eq hcs1 rfl; cases evalN_var_eq hcs2 rfl
+      cases evalN_var_eq hcs3 rfl; cases evalN_var_eq hcs4 rfl
+      rcases evalN_global_inv hcs5 with ⟨_, _, aavs, aad, haavs, haalook, _, haabody⟩
+      rw [hp.l_app_args] at haalook; injection haalook with haad'; subst haad'
+      rcases evalListN_1_inv haavs with ⟨_, _, aa1, rfl, haa1⟩; cases evalN_var_eq haa1 rfl
+      rcases evalN_app_args_inv hp haabody with ⟨hd_r, rargs', rfl, hr_eq', hnot_r⟩
+      have hr_inj := applyArgs_inj hnot_r (fun _ _ hc => by simp at hc) (hr_eq'.symm.trans hr_eq)
+      rcases hr_inj with ⟨hhdr, hrargs_eq⟩; subst hhdr; subst hrargs_eq
+      cases hmcs with
+      | conHit m5 _ _ _ _ _ _ svargs _ seq slen hde =>
+        rcases vargs_1 slen with ⟨rred, rfl⟩; subst seq
+        have hwf_rargs : ∀ a ∈ rargs', WFVal a := (wf_applyArgs_inv hp (hr_eq ▸ hwr)).2
+        have hm4le : m4 ≤ n :=
+          Nat.le_of_lt (Nat.lt_of_lt_of_le (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _) hm1))) hm)
+        rcases evalN_const_step_sound hp ih hm4le hws hwc hwls hwf_rargs hcsbody with ⟨hr_red, hwf_rred⟩
+        rcases evalN_global_inv hde with ⟨m6, hm6, dvs, dd, hdvs, hdlook, _, hdbody⟩
+        rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
+        rcases evalListN_3_inv hdvs with ⟨_, _, _, _, _, _, d1, d2, d3, rfl, hd1, hd2, hd3⟩
+        cases evalN_var_eq hd1 rfl; cases evalN_var_eq hd2 rfl; cases evalN_var_eq hd3 rfl
+        have hm6lt : m6 < n :=
+          Nat.lt_of_lt_of_le
+            (Nat.lt_trans hm6 (Nat.lt_trans (Nat.lt_succ_self _)
+              (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _) hm1)))) hm
+        have hred_o : TT.DefEq E Δ Γ rred other := ih.defeq hm6lt hws hwf_rred hwo hdbody
+        rw [hr_eq]
+        exact PiEtaRel.base (TT.defeq_trans hr_red hred_o)
+      | conMiss _ _ _ _ _ _ _ _ _ hmcs2 =>
+        cases hmcs2 with
+        | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+          rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+        | conMiss _ _ _ _ _ _ _ _ _ hmcs3 => exact absurd hmcs3 matchClauseN_nil_false
+    | conMiss _ _ _ _ _ _ _ _ _ hmc2 =>
+      cases hmc2 with
+      | conHit m2 _ _ _ _ _ _ _ _ _ _ hstep => -- rem ≠ 0
+        have hm2lt : m2 < m := Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm1)
+        rcases evalN_matchE_inv hstep with ⟨m3, hm3, vwr, hvwr, hmwr⟩
+        rcases evalN_global_inv hvwr with ⟨m4, hm4, wrvs, wrd, hwrvs, hwrlook, _, hwrbody⟩
+        rw [hp.l_whnf] at hwrlook; injection hwrlook with hwrd'; subst hwrd'
+        rcases evalListN_2_inv hwrvs with ⟨_, _, _, _, wr1, wr2, rfl, hwr1, hwr2⟩
+        cases evalN_var_eq hwr1 rfl; cases evalN_var_eq hwr2 rfl
+        cases hmwr with
+        | conHit m5 _ _ _ _ _ _ prvargs _ preq prlen hmo =>
+          rcases vargs_2 prlen with ⟨dr, br, rfl⟩; subst preq
+          have hrty_pi : TT.DefEq E Δ Γ rty (Val.con "Pi" [dr, br]) :=
+            ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm4 (Nat.lt_trans hm3 hm2lt)) hm) hws hwrty hwrbody
+          have hwr_wf : WFVal (Val.con "Pi" [dr, br]) :=
+            hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwrty) hwrbody
+          have hwdr : WFVal dr := wf_mem0 hp hwr_wf
+          have hwbr : WFVal br := wf_mem1 hp hwr_wf
+          rcases evalN_matchE_inv hmo with ⟨m6, hm6, vwo, hvwo, hmwo⟩
+          rcases evalN_global_inv hvwo with ⟨m7, hm7, wovs, wod, hwovs, hwolook, _, hwobody⟩
+          rw [hp.l_whnf] at hwolook; injection hwolook with hwod'; subst hwod'
+          rcases evalListN_2_inv hwovs with ⟨_, _, _, _, wo1, wo2, rfl, hwo1, hwo2⟩
+          cases evalN_var_eq hwo1 rfl; cases evalN_var_eq hwo2 rfl
+          cases hmwo with
+          | conHit m8 _ _ _ _ _ _ povargs _ poeq polen hand =>
+            rcases vargs_2 polen with ⟨do0, bo0, rfl⟩; subst poeq
+            have hoty_pi : TT.DefEq E Δ Γ oty (Val.con "Pi" [do0, bo0]) :=
+              ih.whnf (Nat.lt_of_lt_of_le
+                (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hm2lt)))) hm)
+                hws hwoty hwobody
+            have hwo_wf : WFVal (Val.con "Pi" [do0, bo0]) :=
+              hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwoty) hwobody
+            have hwdo : WFVal do0 := wf_mem0 hp hwo_wf
+            have hwbo : WFVal bo0 := wf_mem1 hp hwo_wf
+            rcases evalN_and_true_inv hand with ⟨m9, m10, hm9, hm10, hde_dom, hletk⟩
+            rcases evalN_global_inv hde_dom with ⟨m9', hm9', dvs, dd, hdvs, hdlook, _, hdbody⟩
+            rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
+            rcases evalListN_3_inv hdvs with ⟨_, _, _, _, _, _, d1, d2, d3, rfl, hd1, hd2, hd3⟩
+            cases evalN_var_eq hd1 rfl; cases evalN_var_eq hd2 rfl; cases evalN_var_eq hd3 rfl
+            have hm8lt : m8 < m :=
+              Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm6 (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 hm2lt)))
+            have hdom_eq : TT.DefEq E Δ Γ dr do0 :=
+              ih.defeq (Nat.lt_of_lt_of_le (Nat.lt_trans hm9' (Nat.lt_trans hm9 hm8lt)) hm) hws hwdr hwdo hdbody
+            -- let* ((k (scope-depth s)) (inner (scope-push s (LocalDecl dr))) (fv (FVar k)))
+            rcases evalN_letE_inv hletk with ⟨m11, hm11, kv, hkv, hlet_in⟩
+            rcases evalN_global_inv hkv with ⟨_, _, dkvs, dkd, hdkvs, hdklook, _, hdkbody⟩
+            rw [hp.l_scope_depth] at hdklook; injection hdklook with hdkd'; subst hdkd'
+            rcases evalListN_1_inv hdkvs with ⟨_, _, dk1, rfl, hdk1⟩; cases evalN_var_eq hdk1 rfl
+            cases evalN_scope_depth_inv hdkbody
+            rcases evalN_letE_inv hlet_in with ⟨m12, hm12, innerV, hinnerV, hlet_fv⟩
+            rcases evalN_global_inv hinnerV with ⟨_, _, pvs, pd, hpvs, hplook, _, hpbody⟩
+            rw [hp.l_scope_push] at hplook; injection hplook with hpd'; subst hpd'
+            rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+            cases evalN_var_eq hp1 rfl
+            rcases evalN_con_inv hp2 with ⟨_, _, ldvs, hldvs, hldr⟩
+            rcases evalListN_1_inv hldvs with ⟨_, _, ld1, rfl, hld1⟩; cases evalN_var_eq hld1 rfl
+            injection hldr with hldr'; subst hldr'
+            cases evalN_scope_push_inv hpbody
+            rcases evalN_letE_inv hlet_fv with ⟨m13, hm13, fvV, hfvV, hrec⟩
+            rcases evalN_con_inv hfvV with ⟨_, _, fvvs, hfvvs, hfvr⟩
+            rcases evalListN_1_inv hfvvs with ⟨_, _, fv1, rfl, hfv1⟩; cases evalN_var_eq hfv1 rfl
+            injection hfvr with hfvr'; subst hfvr'
+            rcases evalN_global_inv hrec with ⟨m14, hm14, rvs, rd, hrvs, hrlook, _, hrbody⟩
+            rw [hp.l_eta_rec_expand_p] at hrlook; injection hrlook with hrd'; subst hrd'
+            rcases evalListN_cons_inv hrvs with ⟨_, _, r1, rest1, rfl, hr1, hrest1⟩
+            rcases evalListN_7_inv hrest1 with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _,
+              r2, r3, r4, r5, r6, r7, r8, rfl, hr2, hr3, hr4, hr5, hr6, hr7, hr8⟩
+            cases evalN_var_eq hr1 rfl; cases evalN_var_eq hr2 rfl; cases evalN_var_eq hr3 rfl
+            rcases evalN_global_inv hr5 with ⟨_, _, ob1vs, ob1d, hob1vs, hob1look, _, hob1body⟩
+            rw [hp.l_open_body] at hob1look; injection hob1look with hob1d'; subst hob1d'
+            rcases evalListN_2_inv hob1vs with ⟨_, _, _, _, ob1_1, ob1_2, rfl, hob1_1, hob1_2⟩
+            cases evalN_var_eq hob1_1 rfl; cases evalN_var_eq hob1_2 rfl
+            rcases evalN_global_inv hr6 with ⟨_, _, ob2vs, ob2d, hob2vs, hob2look, _, hob2body⟩
+            rw [hp.l_open_body] at hob2look; injection hob2look with hob2d'; subst hob2d'
+            rcases evalListN_2_inv hob2vs with ⟨_, _, _, _, ob2_1, ob2_2, rfl, hob2_1, hob2_2⟩
+            cases evalN_var_eq hob2_1 rfl; cases evalN_var_eq hob2_2 rfl
+            rcases evalN_con_inv hr7 with ⟨_, _, arvs, harvs, harr⟩
+            rcases evalListN_2_inv harvs with ⟨_, _, _, _, ar1, ar2, rfl, har1, har2⟩
+            cases evalN_var_eq har1 rfl; cases evalN_var_eq har2 rfl
+            injection harr with harr'; subst harr'
+            rcases evalN_con_inv hr8 with ⟨_, _, aovs, haovs, haor⟩
+            rcases evalListN_2_inv haovs with ⟨_, _, _, _, ao1, ao2, rfl, hao1, hao2⟩
+            cases evalN_var_eq hao1 rfl; cases evalN_var_eq hao2 rfl
+            injection haor with haor'; subst haor'
+            have hwf_in : WFVal (mkScope E Δ (Γ.push (Val.con "LocalDecl" [dr]))) :=
+              wf_scope_push hp hws (wf_con1 hp (by decide) (by decide) hwdr)
+            have hwf_fv : WFVal (Val.con "FVar" [Val.int Γ.depth]) :=
+              wf_con1 hp (by decide) (by decide) (hp.wf_int Γ.depth)
+            have hwf_ob1 : WFVal r5 :=
+              hp.wf_eval hp.l_open_body (by simp) (wf_args2 hwbr (hp.wf_int Γ.depth)) hob1body
+            have hwf_ob2 : WFVal r6 :=
+              hp.wf_eval hp.l_open_body (by simp) (wf_args2 hwbo (hp.wf_int Γ.depth)) hob2body
+            have hwf_rfv : WFVal (Val.con "App" [r, Val.con "FVar" [Val.int Γ.depth]]) :=
+              wf_con2 hp (by decide) (by decide) hwr hwf_fv
+            have hwf_ofv : WFVal (Val.con "App" [other, Val.con "FVar" [Val.int Γ.depth]]) :=
+              wf_con2 hp (by decide) (by decide) hwo hwf_fv
+            have hrfv_eq : Val.con "App" [r, Val.con "FVar" [Val.int Γ.depth]] =
+                applyArgs (Val.con "Const" [c, ls]) (rargs ++ [Val.con "FVar" [Val.int Γ.depth]]) := by
+              rw [hr_eq]; simp [applyArgs_append, applyArgs]
+            have hm14lt : m14 < m :=
+              Nat.lt_trans hm14 (Nat.lt_trans hm13 (Nat.lt_trans hm12 (Nat.lt_trans hm11 (Nat.lt_trans hm10 hm8lt))))
+            have hrec_rel := ihm m14 hm14lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm14lt hm))
+              hwf_in hwc hwls hwf_ob1 hwf_ob2 hwf_rfv hwf_ofv hrfv_eq hrbody
+            exact PiEtaRel.step hrty_pi hoty_pi hdom_eq (evalN_to_eval hob1body) (evalN_to_eval hob2body) hrec_rel
+          | conMiss _ _ _ _ _ _ _ _ _ hmwo2 =>
+            rcases matchClauseN_default_inv hmwo2 with ⟨_, _, hfalse⟩
+            rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+        | conMiss _ _ _ _ _ _ _ _ _ hmwr2 =>
+          rcases matchClauseN_default_inv hmwr2 with ⟨_, _, hfalse⟩
+          rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+      | conMiss _ _ _ _ _ _ _ _ _ hmc3 => exact absurd hmc3 matchClauseN_nil_false
+
+private theorem evalN_eta_rec_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
+    {E Δ : Val} {Γ : CtxData} {r other : Val}
+    (hws : WFVal (mkScope E Δ Γ)) (hwr : WFVal r) (hwo : WFVal other)
+    (h : EvalN p m [("s", mkScope E Δ Γ), ("r", r), ("other", other)]
+      fn_eta_rec_p.body (Result.val (Val.con "True" []))) :
+    TT.DefEq E Δ Γ r other := by
+  unfold fn_eta_rec_p at h; dsimp only at h
+  rcases evalN_matchE_inv h with ⟨m1, hm1, vh, hvh, hmh⟩
+  rcases evalN_global_inv hvh with ⟨_, _, hvs, hd, hhvs, hhlook, _, hhbody⟩
+  rw [hp.l_app_head] at hhlook; injection hhlook with hhd'; subst hhd'
+  rcases evalListN_1_inv hhvs with ⟨_, _, h1, rfl, hh1⟩; cases evalN_var_eq hh1 rfl
+  rcases evalN_app_head_exists hp hhbody with ⟨rargs, hr_eq, _⟩
+  cases hmh with
+  | conHit m2 _ _ _ _ _ _ cvargs _ ceq clen hlk =>
+    rcases vargs_2 clen with ⟨c, ls, rfl⟩; subst ceq
+    rcases evalN_matchE_inv hlk with ⟨m3, hm3, _, _, hmk⟩
+    cases hmk with
+    | conHit m4 _ _ _ _ _ _ kvargs _ keq klen hsome =>
+      rcases vargs_1 klen with ⟨k, rfl⟩; subst keq
+      rcases evalN_matchE_inv hsome with ⟨m5, hm5, _, _, hmk'⟩
+      cases hmk' with
+      | conHit m6 _ _ _ _ _ _ rvargs _ req rlen hif1 =>
+        rcases vargs_7 rlen with ⟨induct, np, nidx, nmot, nmin, rules, kflag, rfl⟩; subst req
+        rcases evalN_matchE_inv hif1 with ⟨m7, hm7, _, _, hmif1⟩
+        cases hmif1 with
+        | conHit m8 _ _ _ _ _ _ _ _ _ _ hlk2 =>
+          rcases evalN_matchE_inv hlk2 with ⟨m9, hm9, _, _, hmik⟩
+          cases hmik with
+          | conHit m10 _ _ _ _ _ _ ikvargs _ ikeq iklen hif2 =>
+            rcases vargs_1 iklen with ⟨ik, rfl⟩; subst ikeq
+            rcases evalN_matchE_inv hif2 with ⟨m11, hm11, _, _, hmif2⟩
+            cases hmif2 with
+            | conHit m12 _ _ _ _ _ _ _ _ _ _ hlet_mi =>
+              rcases evalN_letE_inv hlet_mi with ⟨m13, hm13, miV, _, hlet_cur⟩
+              rcases evalN_letE_inv hlet_cur with ⟨m14, hm14, curV, _, hif3⟩
+              rcases evalN_matchE_inv hif3 with ⟨m15, hm15, _, _, hmif3⟩
+              cases hmif3 with
+              | conHit m16 _ _ _ _ _ _ _ _ _ _ hexp =>
+                rcases evalN_global_inv hexp with ⟨m17, hm17, evs, ed, hevs, helook, _, hebody⟩
+                rw [hp.l_eta_rec_expand_p] at helook; injection helook with hed'; subst hed'
+                rcases evalListN_cons_inv hevs with ⟨me_rest, hme_rest, e1, rest1, rfl, he1, hrest1⟩
+                rcases evalListN_7_inv hrest1 with ⟨_, _, _, me5, me6, _, _, _, _, _, hme5, hme6, _, _,
+                  e2, e3, e4, rty, oty, e7, e8, rfl, he2, he3, he4, hrty, hoty, he7, he8⟩
+                cases evalN_var_eq he1 rfl; cases evalN_var_eq he2 rfl; cases evalN_var_eq he3 rfl
+                cases evalN_var_eq he7 rfl; cases evalN_var_eq he8 rfl
+                have hm17lt : m17 < n :=
+                  Nat.lt_of_lt_of_le
+                    (Nat.lt_trans hm17 (Nat.lt_trans (Nat.lt_succ_self _)
+                      (Nat.lt_trans hm15 (Nat.lt_trans hm14 (Nat.lt_trans hm13
+                        (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm11
+                          (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm9
+                            (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm7
+                              (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm5
+                                (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3
+                                  (Nat.lt_trans (Nat.lt_succ_self _) hm1)))))))))))))))) hm
+                rcases evalN_global_inv hrty with ⟨mr, hmr, irvs, ird, hirvs, hirlook, _, hirbody⟩
+                rw [hp.l_infer] at hirlook; injection hirlook with hird'; subst hird'
+                rcases evalListN_2_inv hirvs with ⟨_, _, _, _, ir1, ir2, rfl, hir1, hir2⟩
+                cases evalN_var_eq hir1 rfl; cases evalN_var_eq hir2 rfl
+                rcases evalN_global_inv hoty with ⟨mo, hmo, iovs, iod, hiovs, hiolook, _, hiobody⟩
+                rw [hp.l_infer] at hiolook; injection hiolook with hiod'; subst hiod'
+                rcases evalListN_2_inv hiovs with ⟨_, _, _, _, io1, io2, rfl, hio1, hio2⟩
+                cases evalN_var_eq hio1 rfl; cases evalN_var_eq hio2 rfl
+                have hr_ty : TT.HasType E Δ Γ r rty :=
+                  ih.infer (Nat.lt_trans hmr (Nat.lt_trans hme5 (Nat.lt_trans hme_rest hm17lt))) hws hwr hirbody
+                have ho_ty : TT.HasType E Δ Γ other oty :=
+                  ih.infer (Nat.lt_trans hmo (Nat.lt_trans hme6 (Nat.lt_trans hme_rest hm17lt))) hws hwo hiobody
+                have hwf_rty : WFVal rty := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwr) hirbody
+                have hwf_oty : WFVal oty := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwo) hiobody
+                have hwf_hd : WFVal (Val.con "Const" [c, ls]) := (wf_applyArgs_inv hp (hr_eq ▸ hwr)).1
+                have hpi := evalN_eta_rec_expand_sound hp ih (Nat.le_of_lt hm17lt)
+                  hws (wf_mem0 hp hwf_hd) (wf_mem1 hp hwf_hd) hwf_rty hwf_oty hwr hwo hr_eq hebody
+                exact TT.c_eta_pi hr_ty ho_ty hpi
+              | conMiss _ _ _ _ _ _ _ _ _ hmif3' =>
+                cases hmif3' with
+                | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+                  rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+                | conMiss _ _ _ _ _ _ _ _ _ hmif3'' => exact absurd hmif3'' matchClauseN_nil_false
+            | conMiss _ _ _ _ _ _ _ _ _ hmif2' =>
+              cases hmif2' with
+              | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+                rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+              | conMiss _ _ _ _ _ _ _ _ _ hmif2'' => exact absurd hmif2'' matchClauseN_nil_false
+          | conMiss _ _ _ _ _ _ _ _ _ hmik2 =>
+            cases hmik2 with
+            | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+              rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+            | conMiss _ _ _ _ _ _ _ _ _ hmik3 => exact absurd hmik3 matchClauseN_nil_false
+        | conMiss _ _ _ _ _ _ _ _ _ hmif1' =>
+          cases hmif1' with
+          | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+            rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+          | conMiss _ _ _ _ _ _ _ _ _ hmif1'' => exact absurd hmif1'' matchClauseN_nil_false
+      | conMiss _ _ _ _ _ _ _ _ _ hmk2 =>
+        rcases matchClauseN_default_inv hmk2 with ⟨_, _, hfalse⟩
+        rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+    | conMiss _ _ _ _ _ _ _ _ _ hmk2 =>
+      cases hmk2 with
+      | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+        rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+      | conMiss _ _ _ _ _ _ _ _ _ hmk3 => exact absurd hmk3 matchClauseN_nil_false
+  | conMiss _ _ _ _ _ _ _ _ _ hmh2 =>
+    rcases matchClauseN_default_inv hmh2 with ⟨_, _, hfalse⟩
+    rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+
+private theorem evalN_eta_struct_partial_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n : Nat} (ih : CoreSound TT WFVal n) :
+    ∀ {m : Nat}, m ≤ n → ∀ {E Δ : Val} {Γ : CtxData} {sname c ls ty x : Val}
+      {np nf rem : Int} {targs : List Val},
+      WFVal (mkScope E Δ Γ) → WFVal sname → WFVal ty → WFVal x →
+      WFVal (applyArgs (Val.con "Const" [c, ls]) targs) →
+      0 ≤ rem → (targs.length : Int) + rem = np + nf →
+      EvalN p m
+        [("s", mkScope E Δ Γ), ("sname", sname), ("np", Val.int np), ("rem", Val.int rem),
+         ("ty", ty), ("x", x), ("t", applyArgs (Val.con "Const" [c, ls]) targs)]
+        fn_eta_struct_partial_p.body (Result.val (Val.con "True" [])) →
+      EtaStructPartialRel p TT.DefEq E Δ sname c ls np nf Γ ty x targs := by
+  intro m
+  induction m using Nat.strongRecOn with
+  | ind m ihm =>
+    intro hm E Δ Γ sname c ls ty x np nf rem targs hws hwsn hwty hwx hwt hrem_nn hlen_sum h
+    unfold fn_eta_struct_partial_p at h; dsimp only at h
+    rcases evalN_matchE_inv h with ⟨m1, hm1, vc, hvc, hmc⟩
+    rcases evalN_prim_inv hvc with ⟨_, _, pvs, hpvs, hprim⟩
+    rcases evalListN_2_inv hpvs with ⟨_, _, _, _, v1, v2, rfl, h1, h2⟩
+    cases evalN_var_eq h1 rfl
+    have hv2 := evalN_int_inv h2; injection hv2 with hv2'; subst hv2'
+    simp only [evalPrim, Result.val.injEq] at hprim; subst hprim
+    by_cases hrem0 : rem = 0
+    · subst hrem0
+      simp only [beq_self_eq_true, boolVal] at hmc
+      rcases matchClauseN_con_hit rfl hmc with ⟨m2, hm2, hprojs⟩
+      rcases evalN_global_inv hprojs with ⟨m3, hm3, prvs, prd, hprvs, hprlook, _, hprbody⟩
+      rw [hp.l_projs_defeq_p] at hprlook; injection hprlook with hprd'; subst hprd'
+      rcases evalListN_5_inv hprvs with ⟨_, _, _, _, _, _, _, _, _, _, p1, p2, p3, p4, p5, rfl, hp1, hp2, hp3, hp4, hp5⟩
+      cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl; cases evalN_var_eq hp4 rfl
+      have hp3' := evalN_int_inv hp3; injection hp3' with hp3''; subst hp3''
+      rcases evalN_global_inv hp5 with ⟨_, _, drvs, drd, hdrvs, hdrlook, _, hdrbody⟩
+      rw [hp.l_drop] at hdrlook; injection hdrlook with hdrd'; subst hdrd'
+      rcases evalListN_2_inv hdrvs with ⟨_, _, _, _, dr1, dr2, rfl, hdr1, hdr2⟩
+      cases evalN_var_eq hdr1 rfl
+      rcases evalN_global_inv hdr2 with ⟨_, _, aavs, aad, haavs, haalook, _, haabody⟩
+      rw [hp.l_app_args] at haalook; injection haalook with haad'; subst haad'
+      rcases evalListN_1_inv haavs with ⟨_, _, aa1, rfl, haa1⟩; cases evalN_var_eq haa1 rfl
+      rcases evalN_app_args_inv hp haabody with ⟨hd_t, targs', rfl, ht_eq', hnot_t⟩
+      have ht_inj := applyArgs_inj hnot_t (fun _ _ hc => by simp at hc) ht_eq'.symm
+      rcases ht_inj with ⟨_, rfl⟩
+      have hdr_eq := evalN_drop_inv hp hdrbody; subst hdr_eq
+      have hargs_wf : ∀ a ∈ targs', WFVal a := (wf_applyArgs_inv hp hwt).2
+      have hproj_all := evalN_projs_defeq_sound hp ih
+        (Nat.le_of_lt (Nat.lt_of_lt_of_le (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1)) hm))
+        hws hwsn hwx (wf_dropList hargs_wf) hprbody
+      refine EtaStructPartialRel.zero (by omega) ?_
+      intro j b hget; simpa using hproj_all j b hget
+    · have hbeq : (rem == 0) = false := beq_false_of_ne hrem0
+      simp only [hbeq, boolVal] at hmc
+      rcases matchClauseN_con_miss (by decide) hmc with ⟨m2, hm2, hmc2⟩
+      rcases matchClauseN_con_hit rfl hmc2 with ⟨m3, hm3, hstep⟩
+      have hm3lt : m3 < m := Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1)
+      rcases evalN_matchE_inv hstep with ⟨m4, hm4, vw, hvw, hmw⟩
+      rcases evalN_global_inv hvw with ⟨m5, hm5, wvs, wd, hwvs, hwlook, _, hwbody⟩
+      rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
+      rcases evalListN_2_inv hwvs with ⟨_, _, _, _, w1, w2, rfl, hw1, hw2⟩
+      cases evalN_var_eq hw1 rfl; cases evalN_var_eq hw2 rfl
+      cases hmw with
+      | conHit m6 _ _ _ _ _ _ pvargs _ peq plen hletk =>
+        rcases vargs_2 plen with ⟨d, b, rfl⟩; subst peq
+        have hty_pi : TT.DefEq E Δ Γ ty (Val.con "Pi" [d, b]) :=
+          ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm5 (Nat.lt_trans hm4 hm3lt)) hm) hws hwty hwbody
+        have hw_wf : WFVal (Val.con "Pi" [d, b]) := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwty) hwbody
+        have hwd : WFVal d := wf_mem0 hp hw_wf
+        have hwb : WFVal b := wf_mem1 hp hw_wf
+        rcases evalN_letE_inv hletk with ⟨m7, hm7, kv, hkv, hlet_in⟩
+        rcases evalN_global_inv hkv with ⟨_, _, dkvs, dkd, hdkvs, hdklook, _, hdkbody⟩
+        rw [hp.l_scope_depth] at hdklook; injection hdklook with hdkd'; subst hdkd'
+        rcases evalListN_1_inv hdkvs with ⟨_, _, dk1, rfl, hdk1⟩; cases evalN_var_eq hdk1 rfl
+        cases evalN_scope_depth_inv hdkbody
+        rcases evalN_letE_inv hlet_in with ⟨m8, hm8, innerV, hinnerV, hlet_fv⟩
+        rcases evalN_global_inv hinnerV with ⟨_, _, pvs, pd, hpvs, hplook, _, hpbody⟩
+        rw [hp.l_scope_push] at hplook; injection hplook with hpd'; subst hpd'
+        rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+        cases evalN_var_eq hp1 rfl
+        rcases evalN_con_inv hp2 with ⟨_, _, ldvs, hldvs, hldr⟩
+        rcases evalListN_1_inv hldvs with ⟨_, _, ld1, rfl, hld1⟩; cases evalN_var_eq hld1 rfl
+        injection hldr with hldr'; subst hldr'
+        cases evalN_scope_push_inv hpbody
+        rcases evalN_letE_inv hlet_fv with ⟨m9, hm9, fvV, hfvV, hrec⟩
+        rcases evalN_con_inv hfvV with ⟨_, _, fvvs, hfvvs, hfvr⟩
+        rcases evalListN_1_inv hfvvs with ⟨_, _, fv1, rfl, hfv1⟩; cases evalN_var_eq hfv1 rfl
+        injection hfvr with hfvr'; subst hfvr'
+        rcases evalN_global_inv hrec with ⟨m10, hm10, rvs, rd, hrvs, hrlook, _, hrbody⟩
+        rw [hp.l_eta_struct_partial_p] at hrlook; injection hrlook with hrd'; subst hrd'
+        rcases evalListN_7_inv hrvs with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _,
+          r1, r2, r3, r4, r5, r6, r7, rfl, hr1, hr2, hr3, hr4, hr5, hr6, hr7⟩
+        cases evalN_var_eq hr1 rfl; cases evalN_var_eq hr2 rfl; cases evalN_var_eq hr3 rfl
+        rcases evalN_int_sub_inv hr4 with ⟨_, _, _, _, s1, s2, hs1, hs2, hsub⟩
+        have hs1' := evalN_var_eq hs1 rfl; injection hs1' with hs1''; cases hs1''
+        have hs2' := evalN_int_inv hs2; injection hs2' with hs2''; injection hs2'' with hs2'''; cases hs2'''
+        subst hsub
+        rcases evalN_global_inv hr5 with ⟨_, _, obvs, obd, hobvs, hoblook, _, hobbody⟩
+        rw [hp.l_open_body] at hoblook; injection hoblook with hobd'; subst hobd'
+        rcases evalListN_2_inv hobvs with ⟨_, _, _, _, ob1, ob2, rfl, hob1, hob2⟩
+        cases evalN_var_eq hob1 rfl; cases evalN_var_eq hob2 rfl
+        rcases evalN_con_inv hr6 with ⟨_, _, axvs, haxvs, haxr⟩
+        rcases evalListN_2_inv haxvs with ⟨_, _, _, _, ax1, ax2, rfl, hax1, hax2⟩
+        cases evalN_var_eq hax1 rfl; cases evalN_var_eq hax2 rfl
+        injection haxr with haxr'; subst haxr'
+        rcases evalN_con_inv hr7 with ⟨_, _, atvs, hatvs, hatr⟩
+        rcases evalListN_2_inv hatvs with ⟨_, _, _, _, at1, at2, rfl, hat1, hat2⟩
+        cases evalN_var_eq hat1 rfl; cases evalN_var_eq hat2 rfl
+        injection hatr with hatr'; subst hatr'
+        have hwf_in : WFVal (mkScope E Δ (Γ.push (Val.con "LocalDecl" [d]))) :=
+          wf_scope_push hp hws (wf_con1 hp (by decide) (by decide) hwd)
+        have hwf_fv : WFVal (Val.con "FVar" [Val.int Γ.depth]) :=
+          wf_con1 hp (by decide) (by decide) (hp.wf_int Γ.depth)
+        have hwf_ob : WFVal r5 :=
+          hp.wf_eval hp.l_open_body (by simp) (wf_args2 hwb (hp.wf_int Γ.depth)) hobbody
+        have hwf_xfv : WFVal (Val.con "App" [x, Val.con "FVar" [Val.int Γ.depth]]) :=
+          wf_con2 hp (by decide) (by decide) hwx hwf_fv
+        have htfv_eq : Val.con "App" [applyArgs (Val.con "Const" [c, ls]) targs, Val.con "FVar" [Val.int Γ.depth]] =
+            applyArgs (Val.con "Const" [c, ls]) (targs ++ [Val.con "FVar" [Val.int Γ.depth]]) := by
+          simp [applyArgs_append, applyArgs]
+        have hwf_tfv : WFVal (applyArgs (Val.con "Const" [c, ls]) (targs ++ [Val.con "FVar" [Val.int Γ.depth]])) := by
+          rw [← htfv_eq]; exact wf_con2 hp (by decide) (by decide) hwt hwf_fv
+        rw [htfv_eq] at hrbody
+        have hm10lt : m10 < m :=
+          Nat.lt_trans hm10 (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7
+            (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm4 hm3lt)))))
+        have hrec_rel := ihm m10 hm10lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm10lt hm)) (nf := nf)
+          hwf_in hwsn hwf_ob hwf_xfv hwf_tfv (by omega) (by simp; omega) hrbody
+        exact EtaStructPartialRel.step (by omega) hty_pi (evalN_to_eval hobbody) hrec_rel
+      | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
+        rcases matchClauseN_default_inv hmw2 with ⟨_, _, hfalse⟩
+        rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+
 private theorem evalN_eta_struct_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
     {E Δ : Val} {Γ : CtxData} {x t : Val}
@@ -4663,7 +5784,7 @@ private theorem evalN_eta_struct_sound {p : Prog} {TT : TypeTheory p} {WFVal : V
       cases hmk' with
       | conHit m6 _ _ _ _ _ _ ctorvs _ ctoreq ctorlen hlet_args =>
         rcases vargs_4 ctorlen with ⟨sname, cidx, npv, nfv, rfl⟩; subst ctoreq
-        rcases evalN_letE_inv hlet_args with ⟨m7, hm7, argsV, hargsV, hsl⟩
+        rcases evalN_letE_inv hlet_args with ⟨m7, hm7, argsV, hargsV, hlet_cur⟩
         rcases evalN_global_inv hargsV with ⟨_, _, avs, ad, havs, halook, _, habody⟩
         rw [hp.l_app_args] at halook; injection halook with had'; subst had'
         rcases evalListN_1_inv havs with ⟨_, _, a1, rfl, ha1⟩; cases evalN_var_eq ha1 rfl
@@ -4671,6 +5792,15 @@ private theorem evalN_eta_struct_sound {p : Prog} {TT : TypeTheory p} {WFVal : V
         have hhd_t : Val.con "Const" [c, ls] = hd_t := by
           rw [ht_eq] at hhbody; exact evalN_app_head_unique hp hnot_t hhbody
         subst hhd_t
+        rcases evalN_letE_inv hlet_cur with ⟨m7a, hm7a, curV, hcurV, hlet_tot⟩
+        rcases evalN_global_inv hcurV with ⟨_, _, lvs, ld, hlvs, hllook, _, hlbody⟩
+        rw [hp.l_length] at hllook; injection hllook with hld'; subst hld'
+        rcases evalListN_1_inv hlvs with ⟨_, _, lv1, rfl, hlv1⟩; cases evalN_var_eq hlv1 rfl
+        rcases evalN_length_inv hp hlbody with ⟨args', ha_eq, hcur_eq⟩
+        cases encodeValList_inj ha_eq; subst hcur_eq
+        rcases evalN_letE_inv hlet_tot with ⟨m7b, hm7b, totV, htotV, hsl⟩
+        rcases evalN_int_add_inv htotV with ⟨_, _, _, _, np, nf, hnp, hnf, htot_eq⟩
+        cases evalN_var_eq hnp rfl; cases evalN_var_eq hnf rfl; subst htot_eq
         rcases evalN_matchE_inv hsl with ⟨m8, hm8, vsl, hvsl, hmsl⟩
         rcases evalN_global_inv hvsl with ⟨_, _, slvs, sld, hslvs, hsllook, _, hslbody⟩
         rw [hp.l_structure_like_p] at hsllook; injection hsllook with hsld'; subst hsld'
@@ -4679,87 +5809,220 @@ private theorem evalN_eta_struct_sound {p : Prog} {TT : TypeTheory p} {WFVal : V
         rw [hp.l_scope_env] at helook; injection helook with hed'; subst hed'
         rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
         cases evalN_scope_env_inv hebody; cases evalN_var_eq hsl2 rfl
+        have ⟨hhd_wf, hargs_wf⟩ := wf_applyArgs_inv hp (ht_eq ▸ hwt)
+        have hk_wf := hp.wf_eval hp.l_lookup_kind (by simp) (wf_args2 (wf_mem0 hp hws) (wf_mem0 hp hhd_wf)) hkbody
+        have hsname_wf : WFVal sname := wf_mem0 hp (wf_mem0 hp hk_wf)
+        have hm8lt : m8 < n :=
+          Nat.lt_of_lt_of_le
+            (Nat.lt_trans hm8 (Nat.lt_trans hm7b (Nat.lt_trans hm7a (Nat.lt_trans hm7
+              (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm5
+                (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3
+                  (Nat.lt_trans (Nat.lt_succ_self _) hm1))))))))) hm
         cases hmsl with
-        | conHit m9 _ _ _ _ _ _ pvargs _ peq plen hand1 =>
+        | conHit m9 _ _ _ _ _ _ pvargs _ peq plen hpair =>
           rcases vargs_1 plen with ⟨pair, rfl⟩; subst peq
-          rcases evalN_and_true_inv hand1 with ⟨_, m10, _, hm10, hleneq, hletty⟩
-          rcases evalN_int_eq_true_inv hleneq with ⟨_, _, _, _, l1, l2, hl1, hl2, hl_eq⟩
-          rcases evalN_global_inv hl1 with ⟨_, _, l1vs, l1d, hl1vs, hl1look, _, hl1body⟩
-          rw [hp.l_length] at hl1look; injection hl1look with hl1d'; subst hl1d'
-          rcases evalListN_1_inv hl1vs with ⟨_, _, lv1, rfl, hlv1⟩; cases evalN_var_eq hlv1 rfl
-          rcases evalN_length_inv hp hl1body with ⟨args', ha_eq, hl1_val⟩
-          cases encodeValList_inj ha_eq; injection hl1_val with hl1_eq; cases hl1_eq
-          rcases evalN_int_add_inv hl2 with ⟨_, _, _, _, np, nf, hnp, hnf, hadd⟩
-          cases evalN_var_eq hnp rfl; cases evalN_var_eq hnf rfl
-          injection hadd with hl2_eq; cases hl2_eq
-          rcases evalN_letE_inv hletty with ⟨m11, hm11, ty, hty, hand2⟩
-          have hm10lt : m10 < n :=
-            Nat.lt_of_lt_of_le
-              (Nat.lt_trans hm10 (Nat.lt_trans (Nat.lt_succ_self _)
-                (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self _)
-                  (Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self _)
-                    (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _) hm1))))))))) hm
-          rcases evalN_global_inv hty with ⟨m12, hm12, wvs, wd, hwvs, hwlook, _, hwbody⟩
-          rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
-          rcases evalListN_2_inv hwvs with ⟨_, m13, _, hm13, ws, wt, rfl, hws', hwt'⟩
-          cases evalN_var_eq hws' rfl
-          rcases evalN_global_inv hwt' with ⟨m14, hm14, ivs, id0, hivs, hilook, _, hibody⟩
-          rw [hp.l_infer] at hilook; injection hilook with hid0'; subst hid0'
-          rcases evalListN_2_inv hivs with ⟨_, _, _, _, is0, it0, rfl, his0, hit0⟩
-          cases evalN_var_eq his0 rfl; cases evalN_var_eq hit0 rfl
-          have ht_ty : TT.HasType E Δ Γ t wt :=
-            ih.infer (Nat.lt_trans hm14 (Nat.lt_trans hm13 (Nat.lt_trans hm12 (Nat.lt_trans hm11 hm10lt)))) hws hwt hibody
-          have hwt_wf : WFVal wt := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwt) hibody
-          have htt_eq : TT.DefEq E Δ Γ wt ty :=
-            ih.whnf (Nat.lt_trans hm12 (Nat.lt_trans hm11 hm10lt)) hws hwt_wf hwbody
-          have hty_wf : WFVal ty := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwt_wf) hwbody
-          rcases evalN_and_true_inv hand2 with ⟨_, m15, _, hm15, hnotsp, hand3⟩
-          rcases evalN_global_inv hnotsp with ⟨_, _, nvs, nd, hnvs, hnlook, _, hnbody⟩
-          rw [hp.l_not] at hnlook; injection hnlook with hnd'; subst hnd'
-          rcases evalListN_1_inv hnvs with ⟨_, _, vsp, rfl, hvsp⟩
-          have hvsp_f : vsp = Val.con "False" [] := by
-            rcases evalN_not_inv hnbody with ⟨_, hc⟩ | ⟨hf, _⟩
-            · simp at hc
-            · exact hf
-          subst hvsp_f
-          rcases evalN_global_inv hvsp with ⟨_, _, spvs, spd, hspvs, hsplook, _, hspbody⟩
-          rw [hp.l_struct_prop_p] at hsplook; injection hsplook with hspd'; subst hspd'
-          rcases evalListN_2_inv hspvs with ⟨_, _, _, _, sp1, sp2, rfl, hsp1, hsp2⟩
-          cases evalN_var_eq hsp1 rfl; cases evalN_var_eq hsp2 rfl
-          rcases evalN_and_true_inv hand3 with ⟨m16, m17, hm16, hm17, hde_x, hprojs⟩
-          rcases evalN_global_inv hde_x with ⟨m16', hm16', dvs, dd, hdvs, hdlook, _, hdbody⟩
-          rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
-          rcases evalListN_3_inv hdvs with ⟨_, m18, _, _, hm18, _, ds0, tx, dty, rfl, hds0, htx, hdty⟩
-          cases evalN_var_eq hds0 rfl; cases evalN_var_eq hdty rfl
-          rcases evalN_global_inv htx with ⟨m19, hm19, xvs, xd, hxvs, hxlook, _, hxbody⟩
-          rw [hp.l_infer] at hxlook; injection hxlook with hxd'; subst hxd'
-          rcases evalListN_2_inv hxvs with ⟨_, _, _, _, xs0, xx0, rfl, hxs0, hxx0⟩
-          cases evalN_var_eq hxs0 rfl; cases evalN_var_eq hxx0 rfl
-          have hm15lt : m15 < n := Nat.lt_trans hm15 (Nat.lt_trans hm11 hm10lt)
-          have hx_ty : TT.HasType E Δ Γ x tx :=
-            ih.infer (Nat.lt_trans hm19 (Nat.lt_trans hm18 (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm15lt)))) hws hwx hxbody
-          have htx_wf : WFVal tx := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwx) hxbody
-          have htx_eq : TT.DefEq E Δ Γ tx ty :=
-            ih.defeq (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm15lt)) hws htx_wf hty_wf hdbody
-          rcases evalN_global_inv hprojs with ⟨m17', hm17', prvs, prd, hprvs, hprlook, _, hprbody⟩
-          rw [hp.l_projs_defeq_p] at hprlook; injection hprlook with hprd'; subst hprd'
-          rcases evalListN_5_inv hprvs with ⟨_, _, _, _, _, _, _, _, _, _, p1, p2, p3, p4, p5, rfl, hp1, hp2, hp3, hp4, hp5⟩
-          cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl; cases evalN_var_eq hp4 rfl
-          have hp3' := evalN_int_inv hp3; injection hp3' with hp3''; subst hp3''
-          rcases evalN_global_inv hp5 with ⟨_, _, drvs, drd, hdrvs, hdrlook, _, hdrbody⟩
-          rw [hp.l_drop] at hdrlook; injection hdrlook with hdrd'; subst hdrd'
-          rcases evalListN_2_inv hdrvs with ⟨_, _, _, _, dr1, dr2, rfl, hdr1, hdr2⟩
-          cases evalN_var_eq hdr1 rfl; cases evalN_var_eq hdr2 rfl
-          have hdr_eq := evalN_drop_inv hp hdrbody; subst hdr_eq
-          have ⟨hhd_wf, hargs_wf⟩ := wf_applyArgs_inv hp (ht_eq ▸ hwt)
-          have hk_wf := hp.wf_eval hp.l_lookup_kind (by simp) (wf_args2 (wf_mem0 hp hws) (wf_mem0 hp hhd_wf)) hkbody
-          have hsname_wf : WFVal sname := wf_mem0 hp (wf_mem0 hp hk_wf)
-          have hproj_all := evalN_projs_defeq_sound hp ih
-            (Nat.le_of_lt (Nat.lt_trans hm17' (Nat.lt_trans hm17 hm15lt))) hws hsname_wf hwx (wf_dropList hargs_wf) hprbody
-          refine TT.c_eta_struct ht_eq (evalN_to_eval hkbody) (evalN_to_eval hslbody)
-            hl_eq ht_ty htt_eq (evalN_to_eval hspbody) hx_ty htx_eq ?_
-          intro j b hget
-          simpa using hproj_all j b hget
+          rcases evalN_matchE_inv hpair with ⟨m9a, hm9a, vp, hvp, hmp⟩
+          cases evalN_var_eq hvp rfl
+          cases hmp with
+          | conHit m9b _ _ _ _ _ _ mkvargs _ mkeq mklen hv32m =>
+            rcases vargs_2 mklen with ⟨ind, cinfo, rfl⟩; subst mkeq
+            rcases evalN_matchE_inv hv32m with ⟨m9c, hm9c, vv32, hvv32, hmv32⟩
+            rcases evalN_global_inv hvv32 with ⟨_, _, v32vs, v32d, hv32vs, hv32look, _, hv32body⟩
+            rw [hp.l_inductive_v32_p] at hv32look; injection hv32look with hv32d'; subst hv32d'
+            rcases evalListN_1_inv hv32vs with ⟨_, _, v32_1, rfl, hv32_1⟩; cases evalN_var_eq hv32_1 rfl
+            have hm9clt : m9c < n :=
+              Nat.lt_trans hm9c (Nat.lt_trans (Nat.lt_succ_self _)
+                (Nat.lt_trans hm9a (Nat.lt_trans (Nat.lt_succ_self _) hm8lt)))
+            cases hmv32 with
+            | conHit m10 _ _ _ _ _ _ bv32 _ bv32eq bv32len hcond => -- format 3.2.0
+              rw [vargs_0 bv32len] at bv32eq; subst bv32eq
+              rcases evalN_matchE_inv hcond with ⟨m10a, hm10a, veq_c, hveq_c, hmeq_c⟩
+              cases hmeq_c with
+              | conHit m10b _ _ _ _ _ _ beqv _ beqeq beqlen hletty => -- cur = total
+                rw [vargs_0 beqlen] at beqeq; subst beqeq
+                rcases evalN_int_eq_true_inv hveq_c with ⟨_, _, _, _, c1, c2, hc1, hc2, hl_eq⟩
+                have hc1' := evalN_var_eq hc1 rfl; injection hc1' with hc1''; cases hc1''
+                have hc2' := evalN_var_eq hc2 rfl; injection hc2' with hc2''; cases hc2''
+                rcases evalN_letE_inv hletty with ⟨m11, hm11, ty, hty, hand3⟩
+                have hm11lt : m11 < n :=
+                  Nat.lt_trans hm11 (Nat.lt_trans (Nat.lt_succ_self _)
+                    (Nat.lt_trans hm10a (Nat.lt_trans (Nat.lt_succ_self _) hm9clt)))
+                rcases evalN_global_inv hty with ⟨m12, hm12, wvs, wd, hwvs, hwlook, _, hwbody⟩
+                rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
+                rcases evalListN_2_inv hwvs with ⟨_, m13, _, hm13, ws, wt, rfl, hws', hwt'⟩
+                cases evalN_var_eq hws' rfl
+                rcases evalN_global_inv hwt' with ⟨m14, hm14, ivs, id0, hivs, hilook, _, hibody⟩
+                rw [hp.l_infer] at hilook; injection hilook with hid0'; subst hid0'
+                rcases evalListN_2_inv hivs with ⟨_, _, _, _, is0, it0, rfl, his0, hit0⟩
+                cases evalN_var_eq his0 rfl; cases evalN_var_eq hit0 rfl
+                have ht_ty : TT.HasType E Δ Γ t wt :=
+                  ih.infer (Nat.lt_trans hm14 (Nat.lt_trans hm13 (Nat.lt_trans hm12 hm11lt))) hws hwt hibody
+                have hwt_wf : WFVal wt := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwt) hibody
+                have htt_eq : TT.DefEq E Δ Γ wt ty :=
+                  ih.whnf (Nat.lt_trans hm12 hm11lt) hws hwt_wf hwbody
+                have hty_wf : WFVal ty := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwt_wf) hwbody
+                rcases evalN_and_true_inv hand3 with ⟨m16, m17, hm16, hm17, hde_x, hprojs⟩
+                rcases evalN_global_inv hde_x with ⟨m16', hm16', dvs, dd, hdvs, hdlook, _, hdbody⟩
+                rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
+                rcases evalListN_3_inv hdvs with ⟨_, m18, _, _, hm18, _, ds0, tx, dty, rfl, hds0, htx, hdty⟩
+                cases evalN_var_eq hds0 rfl; cases evalN_var_eq hdty rfl
+                rcases evalN_global_inv htx with ⟨m19, hm19, xvs, xd, hxvs, hxlook, _, hxbody⟩
+                rw [hp.l_infer] at hxlook; injection hxlook with hxd'; subst hxd'
+                rcases evalListN_2_inv hxvs with ⟨_, _, _, _, xs0, xx0, rfl, hxs0, hxx0⟩
+                cases evalN_var_eq hxs0 rfl; cases evalN_var_eq hxx0 rfl
+                have hx_ty : TT.HasType E Δ Γ x tx :=
+                  ih.infer (Nat.lt_trans hm19 (Nat.lt_trans hm18 (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm11lt)))) hws hwx hxbody
+                have htx_wf : WFVal tx := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwx) hxbody
+                have htx_eq : TT.DefEq E Δ Γ tx ty :=
+                  ih.defeq (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm11lt)) hws htx_wf hty_wf hdbody
+                rcases evalN_global_inv hprojs with ⟨m17', hm17', prvs, prd, hprvs, hprlook, _, hprbody⟩
+                rw [hp.l_projs_defeq_p] at hprlook; injection hprlook with hprd'; subst hprd'
+                rcases evalListN_5_inv hprvs with ⟨_, _, _, _, _, _, _, _, _, _, p1, p2, p3, p4, p5, rfl, hp1, hp2, hp3, hp4, hp5⟩
+                cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl; cases evalN_var_eq hp4 rfl
+                have hp3' := evalN_int_inv hp3; injection hp3' with hp3''; subst hp3''
+                rcases evalN_global_inv hp5 with ⟨_, _, drvs, drd, hdrvs, hdrlook, _, hdrbody⟩
+                rw [hp.l_drop] at hdrlook; injection hdrlook with hdrd'; subst hdrd'
+                rcases evalListN_2_inv hdrvs with ⟨_, _, _, _, dr1, dr2, rfl, hdr1, hdr2⟩
+                cases evalN_var_eq hdr1 rfl; cases evalN_var_eq hdr2 rfl
+                have hdr_eq := evalN_drop_inv hp hdrbody; subst hdr_eq
+                have hproj_all := evalN_projs_defeq_sound hp ih
+                  (Nat.le_of_lt (Nat.lt_trans hm17' (Nat.lt_trans hm17 hm11lt))) hws hsname_wf hwx (wf_dropList hargs_wf) hprbody
+                refine TT.c_eta_struct ht_eq (evalN_to_eval hkbody) (evalN_to_eval hslbody)
+                  hl_eq ht_ty htt_eq (Or.inl ⟨ind, cinfo, rfl, evalN_to_eval hv32body⟩) hx_ty htx_eq ?_
+                intro j b hget; simpa using hproj_all j b hget
+              | conMiss _ _ _ _ _ _ _ _ _ hmeq_c2 =>
+                cases hmeq_c2 with
+                | conHit m10b _ _ _ _ _ _ _ _ _ _ hcond2 =>
+                  rcases evalN_matchE_inv hcond2 with ⟨m10c, hm10c, vlt_c, hvlt_c, hmlt_c⟩
+                  cases hmlt_c with
+                  | conHit m10d _ _ _ _ _ _ bltv _ blteq bltlen hletty => -- cur < total (partial!)
+                    rw [vargs_0 bltlen] at blteq; subst blteq
+                    rcases evalN_int_lt_inv hvlt_c with ⟨_, _, _, _, c1, c2, hc1, hc2, hlt_eq⟩
+                    have hc1' := evalN_var_eq hc1 rfl; injection hc1' with hc1''; cases hc1''
+                    have hc2' := evalN_var_eq hc2 rfl; injection hc2' with hc2''; cases hc2''
+                    have hcur_lt : (args.length : Int) < np + nf := by
+                      by_cases hlt : (args.length : Int) < np + nf
+                      · exact hlt
+                      · simp [hlt, boolVal] at hlt_eq
+                    rcases evalN_letE_inv hletty with ⟨m11, hm11, ty, hty, hand3⟩
+                    have hm11lt : m11 < n :=
+                      Nat.lt_trans hm11 (Nat.lt_trans (Nat.lt_succ_self _)
+                        (Nat.lt_trans hm10c (Nat.lt_trans (Nat.lt_succ_self _)
+                          (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm10a
+                            (Nat.lt_trans (Nat.lt_succ_self _) hm9clt))))))
+                    rcases evalN_global_inv hty with ⟨m12, hm12, ivs, id0, hivs, hilook, _, hibody⟩
+                    rw [hp.l_infer] at hilook; injection hilook with hid0'; subst hid0'
+                    rcases evalListN_2_inv hivs with ⟨_, _, _, _, is0, it0, rfl, his0, hit0⟩
+                    cases evalN_var_eq his0 rfl; cases evalN_var_eq hit0 rfl
+                    have ht_ty : TT.HasType E Δ Γ t ty :=
+                      ih.infer (Nat.lt_trans hm12 hm11lt) hws hwt hibody
+                    have hty_wf : WFVal ty := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwt) hibody
+                    rcases evalN_and_true_inv hand3 with ⟨m16, m17, hm16, hm17, hde_x, hpart⟩
+                    rcases evalN_global_inv hde_x with ⟨m16', hm16', dvs, dd, hdvs, hdlook, _, hdbody⟩
+                    rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
+                    rcases evalListN_3_inv hdvs with ⟨_, m18, _, _, hm18, _, ds0, tx, dty, rfl, hds0, htx, hdty⟩
+                    cases evalN_var_eq hds0 rfl; cases evalN_var_eq hdty rfl
+                    rcases evalN_global_inv htx with ⟨m19, hm19, xvs, xd, hxvs, hxlook, _, hxbody⟩
+                    rw [hp.l_infer] at hxlook; injection hxlook with hxd'; subst hxd'
+                    rcases evalListN_2_inv hxvs with ⟨_, _, _, _, xs0, xx0, rfl, hxs0, hxx0⟩
+                    cases evalN_var_eq hxs0 rfl; cases evalN_var_eq hxx0 rfl
+                    have hx_ty : TT.HasType E Δ Γ x tx :=
+                      ih.infer (Nat.lt_trans hm19 (Nat.lt_trans hm18 (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm11lt)))) hws hwx hxbody
+                    have htx_wf : WFVal tx := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwx) hxbody
+                    have htx_eq : TT.DefEq E Δ Γ tx ty :=
+                      ih.defeq (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm11lt)) hws htx_wf hty_wf hdbody
+                    rcases evalN_global_inv hpart with ⟨m17', hm17', pvs, pd, hpvs, hplook, _, hpbody⟩
+                    rw [hp.l_eta_struct_partial_p] at hplook; injection hplook with hpd'; subst hpd'
+                    rcases evalListN_7_inv hpvs with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _,
+                      p1, p2, p3, p4, p5, p6, p7, rfl, hp1, hp2, hp3, hp4, hp5, hp6, hp7⟩
+                    cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl; cases evalN_var_eq hp3 rfl
+                    cases evalN_var_eq hp5 rfl; cases evalN_var_eq hp6 rfl; cases evalN_var_eq hp7 rfl
+                    rcases evalN_int_sub_inv hp4 with ⟨_, _, _, _, s1, s2, hs1, hs2, hsub⟩
+                    have hs1' := evalN_var_eq hs1 rfl; injection hs1' with hs1''; cases hs1''
+                    have hs2' := evalN_var_eq hs2 rfl; injection hs2' with hs2''; cases hs2''
+                    subst hsub
+                    rw [ht_eq] at hpbody
+                    have hpart_rel := evalN_eta_struct_partial_sound hp ih
+                      (Nat.le_of_lt (Nat.lt_trans hm17' (Nat.lt_trans hm17 hm11lt))) (nf := nf)
+                      hws hsname_wf hty_wf hwx (ht_eq ▸ hwt) (by omega) (by omega) hpbody
+                    exact TT.c_eta_struct_partial ht_eq (evalN_to_eval hkbody) (evalN_to_eval hslbody)
+                      hcur_lt ht_ty hx_ty htx_eq hpart_rel
+                  | conMiss _ _ _ _ _ _ _ _ _ hmlt_c2 =>
+                    cases hmlt_c2 with
+                    | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+                      rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+                    | conMiss _ _ _ _ _ _ _ _ _ hmlt_c3 => exact absurd hmlt_c3 matchClauseN_nil_false
+                | conMiss _ _ _ _ _ _ _ _ _ hmeq_c3 => exact absurd hmeq_c3 matchClauseN_nil_false
+            | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+              cases hmv32' with
+              | conHit m10 _ _ _ _ _ _ _ _ _ _ hand1 => -- format 3.1.0
+                rcases evalN_and_true_inv hand1 with ⟨_, m10a, _, hm10a, hleneq, hletty⟩
+                rcases evalN_int_eq_true_inv hleneq with ⟨_, _, _, _, c1, c2, hc1, hc2, hl_eq⟩
+                have hc1' := evalN_var_eq hc1 rfl; injection hc1' with hc1''; cases hc1''
+                have hc2' := evalN_var_eq hc2 rfl; injection hc2' with hc2''; cases hc2''
+                rcases evalN_letE_inv hletty with ⟨m11, hm11, ty, hty, hand2⟩
+                have hm11lt : m11 < n :=
+                  Nat.lt_trans hm11 (Nat.lt_trans hm10a (Nat.lt_trans (Nat.lt_succ_self _)
+                    (Nat.lt_trans (Nat.lt_succ_self _) hm9clt)))
+                rcases evalN_global_inv hty with ⟨m12, hm12, wvs, wd, hwvs, hwlook, _, hwbody⟩
+                rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
+                rcases evalListN_2_inv hwvs with ⟨_, m13, _, hm13, ws, wt, rfl, hws', hwt'⟩
+                cases evalN_var_eq hws' rfl
+                rcases evalN_global_inv hwt' with ⟨m14, hm14, ivs, id0, hivs, hilook, _, hibody⟩
+                rw [hp.l_infer] at hilook; injection hilook with hid0'; subst hid0'
+                rcases evalListN_2_inv hivs with ⟨_, _, _, _, is0, it0, rfl, his0, hit0⟩
+                cases evalN_var_eq his0 rfl; cases evalN_var_eq hit0 rfl
+                have ht_ty : TT.HasType E Δ Γ t wt :=
+                  ih.infer (Nat.lt_trans hm14 (Nat.lt_trans hm13 (Nat.lt_trans hm12 hm11lt))) hws hwt hibody
+                have hwt_wf : WFVal wt := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwt) hibody
+                have htt_eq : TT.DefEq E Δ Γ wt ty :=
+                  ih.whnf (Nat.lt_trans hm12 hm11lt) hws hwt_wf hwbody
+                have hty_wf : WFVal ty := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwt_wf) hwbody
+                rcases evalN_and_true_inv hand2 with ⟨_, m15, _, hm15, hnotsp, hand3⟩
+                rcases evalN_global_inv hnotsp with ⟨_, _, nvs, nd, hnvs, hnlook, _, hnbody⟩
+                rw [hp.l_not] at hnlook; injection hnlook with hnd'; subst hnd'
+                rcases evalListN_1_inv hnvs with ⟨_, _, vsp, rfl, hvsp⟩
+                have hvsp_f : vsp = Val.con "False" [] := by
+                  rcases evalN_not_inv hnbody with ⟨_, hc⟩ | ⟨hf, _⟩
+                  · simp at hc
+                  · exact hf
+                subst hvsp_f
+                rcases evalN_global_inv hvsp with ⟨_, _, spvs, spd, hspvs, hsplook, _, hspbody⟩
+                rw [hp.l_struct_prop_p] at hsplook; injection hsplook with hspd'; subst hspd'
+                rcases evalListN_2_inv hspvs with ⟨_, _, _, _, sp1, sp2, rfl, hsp1, hsp2⟩
+                cases evalN_var_eq hsp1 rfl; cases evalN_var_eq hsp2 rfl
+                rcases evalN_and_true_inv hand3 with ⟨m16, m17, hm16, hm17, hde_x, hprojs⟩
+                rcases evalN_global_inv hde_x with ⟨m16', hm16', dvs, dd, hdvs, hdlook, _, hdbody⟩
+                rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
+                rcases evalListN_3_inv hdvs with ⟨_, m18, _, _, hm18, _, ds0, tx, dty, rfl, hds0, htx, hdty⟩
+                cases evalN_var_eq hds0 rfl; cases evalN_var_eq hdty rfl
+                rcases evalN_global_inv htx with ⟨m19, hm19, xvs, xd, hxvs, hxlook, _, hxbody⟩
+                rw [hp.l_infer] at hxlook; injection hxlook with hxd'; subst hxd'
+                rcases evalListN_2_inv hxvs with ⟨_, _, _, _, xs0, xx0, rfl, hxs0, hxx0⟩
+                cases evalN_var_eq hxs0 rfl; cases evalN_var_eq hxx0 rfl
+                have hm15lt : m15 < n := Nat.lt_trans hm15 hm11lt
+                have hx_ty : TT.HasType E Δ Γ x tx :=
+                  ih.infer (Nat.lt_trans hm19 (Nat.lt_trans hm18 (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm15lt)))) hws hwx hxbody
+                have htx_wf : WFVal tx := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwx) hxbody
+                have htx_eq : TT.DefEq E Δ Γ tx ty :=
+                  ih.defeq (Nat.lt_trans hm16' (Nat.lt_trans hm16 hm15lt)) hws htx_wf hty_wf hdbody
+                rcases evalN_global_inv hprojs with ⟨m17', hm17', prvs, prd, hprvs, hprlook, _, hprbody⟩
+                rw [hp.l_projs_defeq_p] at hprlook; injection hprlook with hprd'; subst hprd'
+                rcases evalListN_5_inv hprvs with ⟨_, _, _, _, _, _, _, _, _, _, p1, p2, p3, p4, p5, rfl, hp1, hp2, hp3, hp4, hp5⟩
+                cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl; cases evalN_var_eq hp4 rfl
+                have hp3' := evalN_int_inv hp3; injection hp3' with hp3''; subst hp3''
+                rcases evalN_global_inv hp5 with ⟨_, _, drvs, drd, hdrvs, hdrlook, _, hdrbody⟩
+                rw [hp.l_drop] at hdrlook; injection hdrlook with hdrd'; subst hdrd'
+                rcases evalListN_2_inv hdrvs with ⟨_, _, _, _, dr1, dr2, rfl, hdr1, hdr2⟩
+                cases evalN_var_eq hdr1 rfl; cases evalN_var_eq hdr2 rfl
+                have hdr_eq := evalN_drop_inv hp hdrbody; subst hdr_eq
+                have hproj_all := evalN_projs_defeq_sound hp ih
+                  (Nat.le_of_lt (Nat.lt_trans hm17' (Nat.lt_trans hm17 hm15lt))) hws hsname_wf hwx (wf_dropList hargs_wf) hprbody
+                refine TT.c_eta_struct ht_eq (evalN_to_eval hkbody) (evalN_to_eval hslbody)
+                  hl_eq ht_ty htt_eq (Or.inr (evalN_to_eval hspbody)) hx_ty htx_eq ?_
+                intro j b hget; simpa using hproj_all j b hget
+              | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => exact absurd hmv32'' matchClauseN_nil_false
+          | conMiss _ _ _ _ _ _ _ _ _ hmp2 => exact absurd hmp2 matchClauseN_nil_false
         | conMiss _ _ _ _ _ _ _ _ _ hmsl2 =>
           cases hmsl2 with
           | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
@@ -4777,6 +6040,319 @@ private theorem evalN_eta_struct_sound {p : Prog} {TT : TypeTheory p} {WFVal : V
     rcases matchClauseN_default_inv hmh2 with ⟨_, _, hfalse⟩
     rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
 
+private theorem evalN_unit_like_type_and_fields_sound
+    {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
+    {n : Nat} (ih : CoreSound TT WFVal n) :
+    ∀ m : Nat, m ≤ n →
+      (∀ {E Δ : Val} {Γ : CtxData} {ty peeled : Val},
+        WFVal (mkScope E Δ Γ) → WFVal ty →
+        EvalN p m [("s", mkScope E Δ Γ), ("ty", ty), ("peeled", peeled)]
+          fn_unit_like_type_p.body (Result.val (Val.con "True" [])) →
+        UnitLikeTypeRel p TT.HasType TT.DefEq E Δ Γ ty) ∧
+      (∀ {E Δ : Val} {Γ : CtxData} {j nf : Int} {r : Val},
+        WFVal (mkScope E Δ Γ) → WFVal r →
+        EvalN p m [("s", mkScope E Δ Γ), ("j", Val.int j), ("nf", Val.int nf), ("r", r)]
+          fn_unit_like_fields_p.body (Result.val (Val.con "True" [])) →
+        UnitLikeFieldsRel p TT.HasType TT.DefEq E Δ Γ j nf r) := by
+  intro m
+  induction m using Nat.strongRecOn with
+  | ind m ihm =>
+    intro hm
+    constructor
+    · -- Part 1: unit-like-type?
+      intro E Δ Γ ty peeled hws hwty h
+      unfold fn_unit_like_type_p at h; dsimp only at h
+      rcases evalN_letE_inv h with ⟨m1, hm1, w, hw, hmatch⟩
+      rcases evalN_global_inv hw with ⟨m2, hm2, wvs, wd, hwvs, hwlook, _, hwbody⟩
+      rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
+      rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, wty, rfl, hws', hwty'⟩
+      cases evalN_var_eq hws' rfl; cases evalN_var_eq hwty' rfl
+      have hty_w : TT.DefEq E Δ Γ ty w :=
+        ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm2 hm1) hm) hws hwty hwbody
+      have hwf_w : WFVal w := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwty) hwbody
+      rcases evalN_matchE_inv hmatch with ⟨m3, hm3, vw, hvw, hmw⟩
+      cases evalN_var_eq hvw rfl
+      cases hmw with
+      | conHit m4 _ _ _ _ _ _ pvargs _ peq plen hletk => -- Pi d b
+        rcases vargs_2 plen with ⟨d, b, rfl⟩; subst peq
+        have hwd : WFVal d := wf_mem0 hp hwf_w
+        have hwb : WFVal b := wf_mem1 hp hwf_w
+        rcases evalN_letE_inv hletk with ⟨m5, hm5, kv, hkv, hlet_in⟩
+        rcases evalN_global_inv hkv with ⟨_, _, dkvs, dkd, hdkvs, hdklook, _, hdkbody⟩
+        rw [hp.l_scope_depth] at hdklook; injection hdklook with hdkd'; subst hdkd'
+        rcases evalListN_1_inv hdkvs with ⟨_, _, dk1, rfl, hdk1⟩; cases evalN_var_eq hdk1 rfl
+        cases evalN_scope_depth_inv hdkbody
+        rcases evalN_letE_inv hlet_in with ⟨m6, hm6, innerV, hinnerV, hrec⟩
+        rcases evalN_global_inv hinnerV with ⟨_, _, pvs, pd, hpvs, hplook, _, hpbody⟩
+        rw [hp.l_scope_push] at hplook; injection hplook with hpd'; subst hpd'
+        rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+        cases evalN_var_eq hp1 rfl
+        rcases evalN_con_inv hp2 with ⟨_, _, ldvs, hldvs, hldr⟩
+        rcases evalListN_1_inv hldvs with ⟨_, _, ld1, rfl, hld1⟩; cases evalN_var_eq hld1 rfl
+        injection hldr with hldr'; subst hldr'
+        cases evalN_scope_push_inv hpbody
+        rcases evalN_global_inv hrec with ⟨m7, hm7, rvs, rd, hrvs, hrlook, _, hrbody⟩
+        rw [hp.l_unit_like_type_p] at hrlook; injection hrlook with hrd'; subst hrd'
+        rcases evalListN_3_inv hrvs with ⟨_, _, _, _, _, _, r1, r2, r3, rfl, hr1, hr2, hr3⟩
+        cases evalN_var_eq hr1 rfl
+        rcases evalN_global_inv hr2 with ⟨_, _, obvs, obd, hobvs, hoblook, _, hobbody⟩
+        rw [hp.l_open_body] at hoblook; injection hoblook with hobd'; subst hobd'
+        rcases evalListN_2_inv hobvs with ⟨_, _, _, _, ob1, ob2, rfl, hob1, hob2⟩
+        cases evalN_var_eq hob1 rfl; cases evalN_var_eq hob2 rfl
+        have hwf_in : WFVal (mkScope E Δ (Γ.push (Val.con "LocalDecl" [d]))) :=
+          wf_scope_push hp hws (wf_con1 hp (by decide) (by decide) hwd)
+        have hwf_ob : WFVal r2 :=
+          hp.wf_eval hp.l_open_body (by simp) (wf_args2 hwb (hp.wf_int Γ.depth)) hobbody
+        have hm7lt : m7 < m :=
+          Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 (Nat.lt_trans (Nat.lt_succ_self _)
+            (Nat.lt_trans hm3 hm1))))
+        have hsub := (ihm m7 hm7lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm7lt hm))).1 hwf_in hwf_ob hrbody
+        exact UnitLikeTypeRel.pi hty_w (evalN_to_eval hobbody) hsub
+      | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
+        rcases matchClauseN_default_inv hmw2 with ⟨m4, hm4, hhd_m⟩
+        rcases evalN_matchE_inv hhd_m with ⟨m5, hm5, vh, hvh, hmh⟩
+        rcases evalN_global_inv hvh with ⟨_, _, hvs, hd, hhvs, hhlook, _, hhbody⟩
+        rw [hp.l_app_head] at hhlook; injection hhlook with hhd'; subst hhd'
+        rcases evalListN_1_inv hhvs with ⟨_, _, h1, rfl, hh1⟩; cases evalN_var_eq hh1 rfl
+        rcases evalN_app_head_exists hp hhbody with ⟨targs, hw_app, hnot_w⟩
+        cases hmh with
+        | conHit m6 _ _ _ _ _ _ cvargs _ ceq clen hsl =>
+          rcases vargs_2 clen with ⟨nm, ls, rfl⟩; subst ceq
+          rcases evalN_matchE_inv hsl with ⟨m7, hm7, vsl, hvsl, hmsl⟩
+          rcases evalN_global_inv hvsl with ⟨_, _, slvs, sld, hslvs, hsllook, _, hslbody⟩
+          rw [hp.l_structure_like_p] at hsllook; injection hsllook with hsld'; subst hsld'
+          rcases evalListN_2_inv hslvs with ⟨_, _, _, _, sl1, sl2, rfl, hsl1, hsl2⟩
+          rcases evalN_global_inv hsl1 with ⟨_, _, evs, ed, hevs, helook, _, hebody⟩
+          rw [hp.l_scope_env] at helook; injection helook with hed'; subst hed'
+          rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
+          cases evalN_scope_env_inv hebody; cases evalN_var_eq hsl2 rfl
+          have ⟨hhd_wf, htargs_wf⟩ := wf_applyArgs_inv hp (hw_app ▸ hwf_w)
+          have hnm_wf : WFVal nm := wf_mem0 hp hhd_wf
+          have hls_wf : WFVal ls := wf_mem1 hp hhd_wf
+          cases hmsl with
+          | conHit m8 _ _ _ _ _ _ pvargs _ peq plen hpair =>
+            rcases vargs_1 plen with ⟨pair, rfl⟩; subst peq
+            have hwf_pair : WFVal pair := evalN_structure_like_wf hp (wf_mem0 hp hws) hnm_wf hslbody
+            rcases evalN_matchE_inv hpair with ⟨m9, hm9, vp, hvp, hmp⟩
+            cases evalN_var_eq hvp rfl
+            cases hmp with
+            | conHit m10 _ _ _ _ _ _ mkvargs _ mkeq mklen hlet_nf =>
+              rcases vargs_2 mklen with ⟨ind, cinfo, rfl⟩; subst mkeq
+              have hwf_cinfo : WFVal cinfo := wf_mem1 hp hwf_pair
+              rcases evalN_letE_inv hlet_nf with ⟨m11, hm11, nfV, hnfV, hv32m⟩
+              rcases evalN_global_inv hnfV with ⟨_, _, nfvs, nfd, hnfvs, hnflook, _, hnfbody⟩
+              rw [hp.l_ctor_num_fields] at hnflook; injection hnflook with hnfd'; subst hnfd'
+              rcases evalListN_1_inv hnfvs with ⟨_, _, nf1, rfl, hnf1⟩; cases evalN_var_eq hnf1 rfl
+              rcases evalN_matchE_inv hv32m with ⟨m12, hm12, _, _, hmv32⟩
+              have hm12lt : m12 < m :=
+                Nat.lt_trans hm12 (Nat.lt_trans hm11 (Nat.lt_trans (Nat.lt_succ_self _)
+                  (Nat.lt_trans hm9 (Nat.lt_trans (Nat.lt_succ_self _)
+                    (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self _)
+                      (Nat.lt_trans hm5 (Nat.lt_trans hm4 (Nat.lt_trans (Nat.lt_succ_self _)
+                        (Nat.lt_trans hm3 hm1))))))))))
+              cases hmv32 with
+              | conHit m13 _ _ _ _ _ _ _ _ _ _ hif_nf0 => -- format 3.2.0
+                rcases evalN_matchE_inv hif_nf0 with ⟨m14, hm14, vnf0, hvnf0, hmnf0⟩
+                rcases evalN_prim_inv hvnf0 with ⟨_, _, eqvs, heqvs, hprim_eq⟩
+                rcases evalListN_2_inv heqvs with ⟨_, _, _, _, eq1, eq2, rfl, heq1, heq2⟩
+                cases evalN_var_eq heq1 rfl
+                have heq2' := evalN_int_inv heq2; injection heq2' with heq2''; subst heq2''
+                cases nfV with
+                | con _ _ => simp [evalPrim, typeError] at hprim_eq
+                | closure _ _ _ => simp [evalPrim, typeError] at hprim_eq
+                | int nfI =>
+                  simp only [evalPrim, Result.val.injEq] at hprim_eq; subst hprim_eq
+                  by_cases hnf0 : nfI = 0
+                  · subst hnf0
+                    exact UnitLikeTypeRel.structZero hty_w hw_app (evalN_to_eval hslbody) (evalN_to_eval hnfbody)
+                  · have hbeq : (nfI == 0) = false := beq_false_of_ne hnf0
+                    simp only [hbeq, boolVal] at hmnf0
+                    rcases matchClauseN_con_miss (by decide) hmnf0 with ⟨m15, hm15, hmnf0'⟩
+                    rcases matchClauseN_con_hit rfl hmnf0' with ⟨m16, hm16, hind_m⟩
+                    rcases evalN_matchE_inv hind_m with ⟨m17, hm17, vi, hvi, hmi⟩
+                    cases evalN_var_eq hvi rfl
+                    cases hmi with
+                    | conHit m18 _ _ _ _ _ _ ivargs _ ieq ilen hlet_args =>
+                      rcases vargs_7 ilen with ⟨p0v, nidx, all, ctors, isRec, flags, lvl, rfl⟩; subst ieq
+                      rcases evalN_letE_inv hlet_args with ⟨m19, hm19, argsV, hargsV, hand1⟩
+                      rcases evalN_global_inv hargsV with ⟨_, _, avs, ad, havs, halook, _, habody⟩
+                      rw [hp.l_app_args] at halook; injection halook with had'; subst had'
+                      rcases evalListN_1_inv havs with ⟨_, _, a1, rfl, ha1⟩; cases evalN_var_eq ha1 rfl
+                      rcases evalN_app_args_inv hp habody with ⟨hd2, args, rfl, hw_app2, hnot2⟩
+                      rcases applyArgs_inj hnot2 hnot_w (by rw [← hw_app2, hw_app]) with ⟨_, rfl⟩
+                      rcases evalN_and_true_inv hand1 with ⟨_, m20, _, hm20, hleneq, hand2⟩
+                      rcases evalN_int_eq_true_inv hleneq with ⟨_, _, _, _, l1, p0, hl1, hp0, hl_eq⟩
+                      rcases evalN_global_inv hl1 with ⟨_, _, l1vs, l1d, hl1vs, hl1look, _, hl1body⟩
+                      rw [hp.l_length] at hl1look; injection hl1look with hl1d'; subst hl1d'
+                      rcases evalListN_1_inv hl1vs with ⟨_, _, lv1, rfl, hlv1⟩; cases evalN_var_eq hlv1 rfl
+                      rcases evalN_length_inv hp hl1body with ⟨args', ha_eq, hl1_val⟩
+                      cases encodeValList_inj ha_eq; injection hl1_val with hl1_eq; cases hl1_eq
+                      cases evalN_var_eq hp0 rfl
+                      rcases evalN_and_true_inv hand2 with ⟨_, m21, _, hm21, hlen_ls, hlet_ct⟩
+                      rcases evalN_int_eq_true_inv hlen_ls with ⟨_, _, _, _, lls, lcus, hlls, hlcus, hlen_ls_eq⟩
+                      rcases evalN_global_inv hlls with ⟨_, _, lsvs, lsd, hlsvs, hlslook, _, hlsbody⟩
+                      rw [hp.l_length] at hlslook; injection hlslook with hlsd'; subst hlsd'
+                      rcases evalListN_1_inv hlsvs with ⟨_, _, lsv1, rfl, hlsv1⟩; cases evalN_var_eq hlsv1 rfl
+                      rcases evalN_length_inv hp hlsbody with ⟨lsL, hls_eq, hlls_val⟩
+                      injection hlls_val with hlls_eq; cases hlls_eq
+                      rcases evalN_global_inv hlcus with ⟨_, _, lcvs, lcd, hlcvs, hlclook, _, hlcbody⟩
+                      rw [hp.l_length] at hlclook; injection hlclook with hlcd'; subst hlcd'
+                      rcases evalListN_1_inv hlcvs with ⟨_, _, cus, rfl, hcus⟩
+                      rcases evalN_global_inv hcus with ⟨_, _, uvs, ud, huvs, hulook, _, hubody⟩
+                      rw [hp.l_constant_uparams] at hulook; injection hulook with hud'; subst hud'
+                      rcases evalListN_1_inv huvs with ⟨_, _, u1, rfl, hu1⟩; cases evalN_var_eq hu1 rfl
+                      rcases evalN_length_inv hp hlcbody with ⟨cusL, hcus_eq, hlcus_val⟩
+                      injection hlcus_val with hlcus_eq; cases hlcus_eq
+                      have hlen_nat : lsL.length = cusL.length := by omega
+                      rcases evalN_letE_inv hlet_ct with ⟨m22, hm22, ctyInst, hctyInst, hulf⟩
+                      rcases evalN_global_inv hctyInst with ⟨_, _, ilvs, ild, hilvs, hillook, _, hilbody⟩
+                      rw [hp.l_instantiate_levels] at hillook; injection hillook with hild'; subst hild'
+                      rcases evalListN_2_inv hilvs with ⟨_, _, _, _, ctype, substV, rfl, hctype, hsubstV⟩
+                      rcases evalN_global_inv hctype with ⟨_, _, ctvs, ctd, hctvs, hctlook, _, hctbody⟩
+                      rw [hp.l_constant_type] at hctlook; injection hctlook with hctd'; subst hctd'
+                      rcases evalListN_1_inv hctvs with ⟨_, _, ct1, rfl, hct1⟩; cases evalN_var_eq hct1 rfl
+                      rcases evalN_global_inv hsubstV with ⟨_, _, zvs, zd, hzvs, hzlook, _, hzbody⟩
+                      rw [hp.l_zip_pairs] at hzlook; injection hzlook with hzd'; subst hzd'
+                      rcases evalListN_2_inv hzvs with ⟨_, _, _, _, cus2, z2, rfl, hcus2, hz2⟩
+                      cases evalN_var_eq hz2 rfl
+                      rcases evalN_global_inv hcus2 with ⟨_, _, u2vs, u2d, hu2vs, hu2look, _, hu2body⟩
+                      rw [hp.l_constant_uparams] at hu2look; injection hu2look with hu2d'; subst hu2d'
+                      rcases evalListN_1_inv hu2vs with ⟨_, _, u2_1, rfl, hu2_1⟩; cases evalN_var_eq hu2_1 rfl
+                      have hcus_eq2 : cus2 = cus := by
+                        have := eval_det (evalN_to_eval hu2body) (evalN_to_eval hubody)
+                        injection this
+                      subst cus2
+                      have hwf_ctype : WFVal ctype := hp.wf_eval hp.l_constant_type (by simp) (wf_args1 hwf_cinfo) hctbody
+                      have hwf_cus : WFVal cus := hp.wf_eval hp.l_constant_uparams (by simp) (wf_args1 hwf_cinfo) hubody
+                      have hwf_subst : WFVal substV := hp.wf_eval hp.l_zip_pairs (by simp) (wf_args2 hwf_cus hls_wf) hzbody
+                      have hwf_ctyInst : WFVal ctyInst := hp.wf_eval hp.l_instantiate_levels (by simp) (wf_args2 hwf_ctype hwf_subst) hilbody
+                      rcases evalN_global_inv hulf with ⟨m23, hm23, ufvs, ufd, hufvs, huflook, _, hufbody⟩
+                      rw [hp.l_unit_like_fields_p] at huflook; injection huflook with hufd'; subst hufd'
+                      rcases evalListN_4_inv hufvs with ⟨_, _, _, m24, _, _, _, hm24,
+                        uf1, uf2, uf3, r0, rfl, huf1, huf2, huf3, hr0⟩
+                      cases evalN_var_eq huf1 rfl; cases evalN_var_eq huf3 rfl
+                      have huf2' := evalN_int_inv huf2; injection huf2' with huf2''; subst huf2''
+                      rcases evalN_global_inv hr0 with ⟨m25, hm25, pavs, pad, hpavs, hpalook, _, hpabody⟩
+                      rw [hp.l_proj_args] at hpalook; injection hpalook with hpad'; subst hpad'
+                      rcases evalListN_3_inv hpavs with ⟨_, _, _, _, _, _, pa1, pa2, pa3, rfl, hpa1, hpa2, hpa3⟩
+                      cases evalN_var_eq hpa1 rfl; cases evalN_var_eq hpa2 rfl; cases evalN_var_eq hpa3 rfl
+                      have hm23lt : m23 < m :=
+                        Nat.lt_trans hm23 (Nat.lt_trans hm22 (Nat.lt_trans hm21 (Nat.lt_trans hm20
+                          (Nat.lt_trans hm19 (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm17
+                            (Nat.lt_trans hm16 (Nat.lt_trans hm15 (Nat.lt_trans hm14
+                              (Nat.lt_trans (Nat.lt_succ_self _) hm12lt))))))))))
+                      have hpa_rel := evalN_proj_args_sound hp ih
+                        (Nat.le_of_lt (Nat.lt_of_lt_of_le (Nat.lt_trans hm25 (Nat.lt_trans hm24 hm23lt)) hm))
+                        hws hwf_ctyInst htargs_wf hpabody
+                      have hwf_r0 : WFVal r0 :=
+                        hp.wf_eval hp.l_proj_args (by simp)
+                          (wf_args3 hws hwf_ctyInst (wf_encodeValList hp htargs_wf)) hpabody
+                      have huf_rel := (ihm m23 hm23lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm23lt hm))).2
+                        hws hwf_r0 hufbody
+                      exact UnitLikeTypeRel.structFields hty_w hw_app (evalN_to_eval hslbody)
+                        (evalN_to_eval hnfbody) hl_eq (evalN_to_eval hubody) hls_eq hcus_eq hlen_nat
+                        (evalN_to_eval hctbody) (evalN_to_eval hzbody) (evalN_to_eval hilbody)
+                        hpa_rel huf_rel
+                    | conMiss _ _ _ _ _ _ _ _ _ hmi2 => exact absurd hmi2 matchClauseN_nil_false
+              | conMiss _ _ _ _ _ _ _ _ _ hmv32' =>
+                cases hmv32' with
+                | conHit _ _ _ _ _ _ _ _ _ _ _ hand_31 => -- format 3.1.0
+                  rcases evalN_and_true_inv hand_31 with ⟨_, _, _, _, _, hnf0⟩
+                  rcases evalN_int_eq_true_inv hnf0 with ⟨_, _, _, _, f1, f2, hf1, hf2, hf_eq⟩
+                  cases evalN_var_eq hf1 rfl
+                  have hf2' := evalN_int_inv hf2; injection hf2' with hf2''; injection hf2'' with hf2'''; cases hf2'''
+                  cases hf_eq
+                  exact UnitLikeTypeRel.structZero hty_w hw_app (evalN_to_eval hslbody) (evalN_to_eval hnfbody)
+                | conMiss _ _ _ _ _ _ _ _ _ hmv32'' => exact absurd hmv32'' matchClauseN_nil_false
+            | conMiss _ _ _ _ _ _ _ _ _ hmp2 => exact absurd hmp2 matchClauseN_nil_false
+          | conMiss _ _ _ _ _ _ _ _ _ hmsl2 =>
+            cases hmsl2 with
+            | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
+              rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+            | conMiss _ _ _ _ _ _ _ _ _ hmsl3 => exact absurd hmsl3 matchClauseN_nil_false
+        | conMiss _ _ _ _ _ _ _ _ _ hmh2 =>
+          rcases matchClauseN_default_inv hmh2 with ⟨_, _, hfalse⟩
+          rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+    · -- Part 2: unit-like-fields?
+      intro E Δ Γ j nf r hws hwr h
+      unfold fn_unit_like_fields_p at h; dsimp only at h
+      rcases evalN_matchE_inv h with ⟨m1, hm1, vc, hvc, hmc⟩
+      rcases evalN_int_lt_inv hvc with ⟨_, _, _, _, j', nf', hj', hnf', hlt_eq⟩
+      have hj'' := evalN_var_eq hj' rfl; injection hj'' with hj'''; cases hj'''
+      have hnf'' := evalN_var_eq hnf' rfl; injection hnf'' with hnf'''; cases hnf'''
+      by_cases hlt : j < nf
+      · simp only [hlt, boolVal] at hlt_eq; subst hlt_eq
+        rcases matchClauseN_con_hit rfl hmc with ⟨m2, hm2, hmw_e⟩
+        rcases evalN_matchE_inv hmw_e with ⟨m3, hm3, vw, hvw, hmw⟩
+        rcases evalN_global_inv hvw with ⟨m4, hm4, wvs, wd, hwvs, hwlook, _, hwbody⟩
+        rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
+        rcases evalListN_2_inv hwvs with ⟨_, _, _, _, w1, w2, rfl, hw1, hw2⟩
+        cases evalN_var_eq hw1 rfl; cases evalN_var_eq hw2 rfl
+        cases hmw with
+        | conHit m5 _ _ _ _ _ _ pvargs _ peq plen hand =>
+          rcases vargs_2 plen with ⟨d, b, rfl⟩; subst peq
+          have hr_pi : TT.DefEq E Δ Γ r (Val.con "Pi" [d, b]) :=
+            ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1))) hm) hws hwr hwbody
+          have hw_wf : WFVal (Val.con "Pi" [d, b]) := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hwr) hwbody
+          have hwd : WFVal d := wf_mem0 hp hw_wf
+          have hwb : WFVal b := wf_mem1 hp hw_wf
+          rcases evalN_and_true_inv hand with ⟨m6, m7, hm6, hm7, hor, hletk⟩
+          have hm5lt : m5 < m := Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1))
+          rcases evalN_letE_inv hletk with ⟨m8, hm8, kv, hkv, hlet_in⟩
+          rcases evalN_global_inv hkv with ⟨_, _, dkvs, dkd, hdkvs, hdklook, _, hdkbody⟩
+          rw [hp.l_scope_depth] at hdklook; injection hdklook with hdkd'; subst hdkd'
+          rcases evalListN_1_inv hdkvs with ⟨_, _, dk1, rfl, hdk1⟩; cases evalN_var_eq hdk1 rfl
+          cases evalN_scope_depth_inv hdkbody
+          rcases evalN_letE_inv hlet_in with ⟨m9, hm9, innerV, hinnerV, hrec⟩
+          rcases evalN_global_inv hinnerV with ⟨_, _, pvs, pd, hpvs, hplook, _, hpbody⟩
+          rw [hp.l_scope_push] at hplook; injection hplook with hpd'; subst hpd'
+          rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
+          cases evalN_var_eq hp1 rfl
+          rcases evalN_con_inv hp2 with ⟨_, _, ldvs, hldvs, hldr⟩
+          rcases evalListN_1_inv hldvs with ⟨_, _, ld1, rfl, hld1⟩; cases evalN_var_eq hld1 rfl
+          injection hldr with hldr'; subst hldr'
+          cases evalN_scope_push_inv hpbody
+          rcases evalN_global_inv hrec with ⟨m10, hm10, rvs, rd, hrvs, hrlook, _, hrbody⟩
+          rw [hp.l_unit_like_fields_p] at hrlook; injection hrlook with hrd'; subst hrd'
+          rcases evalListN_4_inv hrvs with ⟨_, _, _, _, _, _, _, _, r1, r2, r3, r4, rfl, hr1, hr2, hr3, hr4⟩
+          cases evalN_var_eq hr1 rfl; cases evalN_var_eq hr3 rfl
+          rcases evalN_int_add_inv hr2 with ⟨_, _, _, _, a1, a2, ha1, ha2, hadd⟩
+          have ha1' := evalN_var_eq ha1 rfl; injection ha1' with ha1''; cases ha1''
+          have ha2' := evalN_int_inv ha2; injection ha2' with ha2''; injection ha2'' with ha2'''; cases ha2'''
+          subst hadd
+          rcases evalN_global_inv hr4 with ⟨_, _, obvs, obd, hobvs, hoblook, _, hobbody⟩
+          rw [hp.l_open_body] at hoblook; injection hoblook with hobd'; subst hobd'
+          rcases evalListN_2_inv hobvs with ⟨_, _, _, _, ob1, ob2, rfl, hob1, hob2⟩
+          cases evalN_var_eq hob1 rfl; cases evalN_var_eq hob2 rfl
+          have hwf_in : WFVal (mkScope E Δ (Γ.push (Val.con "LocalDecl" [d]))) :=
+            wf_scope_push hp hws (wf_con1 hp (by decide) (by decide) hwd)
+          have hwf_ob : WFVal r4 :=
+            hp.wf_eval hp.l_open_body (by simp) (wf_args2 hwb (hp.wf_int Γ.depth)) hobbody
+          have hm10lt : m10 < m :=
+            Nat.lt_trans hm10 (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7 hm5lt)))
+          have hrest := (ihm m10 hm10lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm10lt hm))).2
+            hwf_in hwf_ob hrbody
+          rcases evalN_or_true_inv hor with ⟨m6a, hm6a, hprop⟩ | ⟨_, m6a, _, hm6a, _, hult⟩
+          · rcases evalN_global_inv hprop with ⟨m6b, hm6b, prvs, prd, hprvs, hprlook, _, hprbody⟩
+            rw [hp.l_proposition_p] at hprlook; injection hprlook with hprd'; subst hprd'
+            rcases evalListN_2_inv hprvs with ⟨_, _, _, _, pr1, pr2, rfl, hpr1, hpr2⟩
+            cases evalN_var_eq hpr1 rfl; cases evalN_var_eq hpr2 rfl
+            rcases evalN_proposition_sound hp ih
+              (Nat.le_of_lt (Nat.lt_of_lt_of_le (Nat.lt_trans hm6b (Nat.lt_trans hm6a (Nat.lt_trans hm6 hm5lt))) hm))
+              hws hwd hprbody with ⟨td, u, htd, htds, hlu⟩
+            exact UnitLikeFieldsRel.stepProp hlt hr_pi htd htds hlu (evalN_to_eval hobbody) hrest
+          · rcases evalN_global_inv hult with ⟨m6b, hm6b, ulvs, uld, hulvs, hullook, _, hulbody⟩
+            rw [hp.l_unit_like_type_p] at hullook; injection hullook with huld'; subst huld'
+            rcases evalListN_3_inv hulvs with ⟨_, _, _, _, _, _, ul1, ul2, ul3, rfl, hul1, hul2, hul3⟩
+            cases evalN_var_eq hul1 rfl; cases evalN_var_eq hul2 rfl
+            have hm6blt : m6b < m := Nat.lt_trans hm6b (Nat.lt_trans hm6a (Nat.lt_trans hm6 hm5lt))
+            have hdu := (ihm m6b hm6blt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm6blt hm))).1 hws hwd hulbody
+            exact UnitLikeFieldsRel.stepUnit hlt hr_pi hdu (evalN_to_eval hobbody) hrest
+        | conMiss _ _ _ _ _ _ _ _ _ hmw2 =>
+          rcases matchClauseN_default_inv hmw2 with ⟨_, _, hfalse⟩
+          rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+      · exact UnitLikeFieldsRel.done hlt
+
 private theorem evalN_unit_like_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
     {E Δ : Val} {Γ : CtxData} {a b : Val}
@@ -4785,80 +6361,35 @@ private theorem evalN_unit_like_sound {p : Prog} {TT : TypeTheory p} {WFVal : Va
       fn_unit_like_p.body (Result.val (Val.con "True" []))) :
     TT.DefEq E Δ Γ a b := by
   unfold fn_unit_like_p at h; dsimp only at h
-  rcases evalN_letE_inv h with ⟨m1, hm1, ta, hta, hmatch⟩
-  rcases evalN_global_inv hta with ⟨m2, hm2, wvs, wd, hwvs, hwlook, _, hwbody⟩
-  rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
-  rcases evalListN_2_inv hwvs with ⟨_, m3, _, hm3, ws, ta0, rfl, hws', hta0⟩
-  cases evalN_var_eq hws' rfl
-  rcases evalN_global_inv hta0 with ⟨m4, hm4, ivs, id0, hivs, hilook, _, hibody⟩
+  rcases evalN_letE_inv h with ⟨m1, hm1, ta, hta, hand⟩
+  rcases evalN_global_inv hta with ⟨m2, hm2, ivs, id0, hivs, hilook, _, hibody⟩
   rw [hp.l_infer] at hilook; injection hilook with hid0'; subst hid0'
   rcases evalListN_2_inv hivs with ⟨_, _, _, _, is0, ia, rfl, his0, hia⟩
   cases evalN_var_eq his0 rfl; cases evalN_var_eq hia rfl
-  have ha_ty : TT.HasType E Δ Γ a ta0 :=
-    ih.infer (Nat.lt_of_lt_of_le (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1))) hm) hws hwa hibody
-  have hta0_wf : WFVal ta0 := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwa) hibody
-  have hta_eq : TT.DefEq E Δ Γ ta0 ta :=
-    ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm2 hm1) hm) hws hta0_wf hwbody
-  have hta_wf : WFVal ta := hp.wf_eval hp.l_whnf (by simp) (wf_args2 hws hta0_wf) hwbody
-  rcases evalN_matchE_inv hmatch with ⟨m5, hm5, vh, hvh, hmh⟩
-  rcases evalN_global_inv hvh with ⟨_, _, hvs, hd, hhvs, hhlook, _, hhbody⟩
-  rw [hp.l_app_head] at hhlook; injection hhlook with hhd'; subst hhd'
-  rcases evalListN_1_inv hhvs with ⟨_, _, h1, rfl, hh1⟩; cases evalN_var_eq hh1 rfl
-  rcases evalN_app_head_exists hp hhbody with ⟨targs, hta_app, _⟩
-  cases hmh with
-  | conHit m6 _ _ _ _ _ _ cvargs _ ceq clen hsl =>
-    rcases vargs_2 clen with ⟨nm, ls, rfl⟩; subst ceq
-    rcases evalN_matchE_inv hsl with ⟨m7, hm7, vsl, hvsl, hmsl⟩
-    rcases evalN_global_inv hvsl with ⟨_, _, slvs, sld, hslvs, hsllook, _, hslbody⟩
-    rw [hp.l_structure_like_p] at hsllook; injection hsllook with hsld'; subst hsld'
-    rcases evalListN_2_inv hslvs with ⟨_, _, _, _, sl1, sl2, rfl, hsl1, hsl2⟩
-    rcases evalN_global_inv hsl1 with ⟨_, _, evs, ed, hevs, helook, _, hebody⟩
-    rw [hp.l_scope_env] at helook; injection helook with hed'; subst hed'
-    rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
-    cases evalN_scope_env_inv hebody; cases evalN_var_eq hsl2 rfl
-    cases hmsl with
-    | conHit m8 _ _ _ _ _ _ pvargs _ peq plen hpair =>
-      rcases vargs_1 plen with ⟨pair, rfl⟩; subst peq
-      rcases evalN_matchE_inv hpair with ⟨m9, hm9, vp, hvp, hmp⟩
-      cases evalN_var_eq hvp rfl
-      cases hmp with
-      | conHit m10 _ _ _ _ _ _ mkvargs _ mkeq mklen hand =>
-        rcases vargs_2 mklen with ⟨ind, cinfo, rfl⟩; subst mkeq
-        rcases evalN_and_true_inv hand with ⟨_, m11, _, hm11, hnf0, hde⟩
-        rcases evalN_int_eq_true_inv hnf0 with ⟨_, _, _, _, f1, f2, hf1, hf2, hf_eq⟩
-        rcases evalN_global_inv hf1 with ⟨_, _, nfvs, nfd, hnfvs, hnflook, _, hnfbody⟩
-        rw [hp.l_ctor_num_fields] at hnflook; injection hnflook with hnfd'; subst hnfd'
-        rcases evalListN_1_inv hnfvs with ⟨_, _, nf1, rfl, hnf1⟩; cases evalN_var_eq hnf1 rfl
-        have hf2' := evalN_int_inv hf2; injection hf2' with hf2''; injection hf2'' with hf2'''; cases hf2'''
-        cases hf_eq
-        rcases evalN_global_inv hde with ⟨m12, hm12, dvs, dd, hdvs, hdlook, _, hdbody⟩
-        rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
-        rcases evalListN_3_inv hdvs with ⟨_, _, m13, _, _, hm13, ds0, dta, tb, rfl, hds0, hdta, htb⟩
-        cases evalN_var_eq hds0 rfl; cases evalN_var_eq hdta rfl
-        rcases evalN_global_inv htb with ⟨m14, hm14, bvs, bd, hbvs, hblook, _, hbbody⟩
-        rw [hp.l_infer] at hblook; injection hblook with hbd'; subst hbd'
-        rcases evalListN_2_inv hbvs with ⟨_, _, _, _, bs0, bb0, rfl, hbs0, hbb0⟩
-        cases evalN_var_eq hbs0 rfl; cases evalN_var_eq hbb0 rfl
-        have hm11lt : m11 < n :=
-          Nat.lt_of_lt_of_le
-            (Nat.lt_trans hm11 (Nat.lt_trans (Nat.lt_succ_self _)
-              (Nat.lt_trans hm9 (Nat.lt_trans (Nat.lt_succ_self _)
-                (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self _)
-                  (Nat.lt_trans hm5 hm1))))))) hm
-        have hb_ty : TT.HasType E Δ Γ b tb :=
-          ih.infer (Nat.lt_trans hm14 (Nat.lt_trans hm13 (Nat.lt_trans hm12 hm11lt))) hws hwb hbbody
-        have htb_wf : WFVal tb := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwb) hbbody
-        have htatb : TT.DefEq E Δ Γ ta tb := ih.defeq (Nat.lt_trans hm12 hm11lt) hws hta_wf htb_wf hdbody
-        exact TT.c_unit ha_ty hta_eq hta_app (evalN_to_eval hslbody) (evalN_to_eval hnfbody) hb_ty htatb
-      | conMiss _ _ _ _ _ _ _ _ _ hmp2 => exact absurd hmp2 matchClauseN_nil_false
-    | conMiss _ _ _ _ _ _ _ _ _ hmsl2 =>
-      cases hmsl2 with
-      | conHit _ _ _ _ _ _ _ _ _ _ _ hfalse =>
-        rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
-      | conMiss _ _ _ _ _ _ _ _ _ hmsl3 => exact absurd hmsl3 matchClauseN_nil_false
-  | conMiss _ _ _ _ _ _ _ _ _ hmh2 =>
-    rcases matchClauseN_default_inv hmh2 with ⟨_, _, hfalse⟩
-    rcases evalN_con_inv hfalse with ⟨_, _, _, _, hr⟩; simp at hr
+  have hm1lt : m1 < n := Nat.lt_of_lt_of_le hm1 hm
+  have ha_ty : TT.HasType E Δ Γ a ta := ih.infer (Nat.lt_trans hm2 hm1lt) hws hwa hibody
+  have hta_wf : WFVal ta := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwa) hibody
+  rcases evalN_and_true_inv hand with ⟨m3, m4, hm3, hm4, hult, hde⟩
+  rcases evalN_global_inv hult with ⟨m3', hm3', ulvs, uld, hulvs, hullook, _, hulbody⟩
+  rw [hp.l_unit_like_type_p] at hullook; injection hullook with huld'; subst huld'
+  rcases evalListN_3_inv hulvs with ⟨_, _, _, _, _, _, ul1, ul2, ul3, rfl, hul1, hul2, hul3⟩
+  cases evalN_var_eq hul1 rfl; cases evalN_var_eq hul2 rfl
+  have hult_rel := (evalN_unit_like_type_and_fields_sound hp ih m3'
+    (Nat.le_of_lt (Nat.lt_trans hm3' (Nat.lt_trans hm3 hm1lt)))).1 hws hta_wf hulbody
+  rcases evalN_global_inv hde with ⟨m4', hm4', dvs, dd, hdvs, hdlook, _, hdbody⟩
+  rw [hp.l_defeq] at hdlook; injection hdlook with hdd'; subst hdd'
+  rcases evalListN_3_inv hdvs with ⟨_, _, m5, _, _, hm5, ds0, dta, tb, rfl, hds0, hdta, htb⟩
+  cases evalN_var_eq hds0 rfl; cases evalN_var_eq hdta rfl
+  rcases evalN_global_inv htb with ⟨m6, hm6, bvs, bd, hbvs, hblook, _, hbbody⟩
+  rw [hp.l_infer] at hblook; injection hblook with hbd'; subst hbd'
+  rcases evalListN_2_inv hbvs with ⟨_, _, _, _, bs0, bb0, rfl, hbs0, hbb0⟩
+  cases evalN_var_eq hbs0 rfl; cases evalN_var_eq hbb0 rfl
+  have hb_ty : TT.HasType E Δ Γ b tb :=
+    ih.infer (Nat.lt_trans hm6 (Nat.lt_trans hm5 (Nat.lt_trans hm4' (Nat.lt_trans hm4 hm1lt)))) hws hwb hbbody
+  have htb_wf : WFVal tb := hp.wf_eval hp.l_infer (by simp) (wf_args2 hws hwb) hbbody
+  have htatb : TT.DefEq E Δ Γ ta tb :=
+    ih.defeq (Nat.lt_trans hm4' (Nat.lt_trans hm4 hm1lt)) hws hta_wf htb_wf hdbody
+  exact TT.c_unit_like ha_ty hult_rel hb_ty htatb
 
 private theorem evalN_structural_rest_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
@@ -4908,49 +6439,58 @@ private theorem evalN_structural_rest_sound {p : Prog} {TT : TypeTheory p} {WFVa
             (Nat.lt_trans hm3 (Nat.lt_trans hm2 (Nat.lt_trans (Nat.lt_succ_self _) hm1))))) hm))
         hws (wf_mem1 hp hwb) (wf_mem0 hp hwb) hwa hebody)
     | conMiss _ _ _ _ _ _ _ _ _ hmb2 =>
-      rcases matchClauseN_default_inv hmb2 with ⟨m4, hm4, hcond⟩
-      rcases evalN_matchE_inv hcond with ⟨m5, hm5, _, _, hmc⟩
-      have hm5lt : m5 < n :=
+      rcases matchClauseN_default_inv hmb2 with ⟨m4, hm4, hor0⟩
+      have hm4lt : m4 < n :=
         Nat.lt_of_lt_of_le
-          (Nat.lt_trans hm5 (Nat.lt_trans hm4 (Nat.lt_trans (Nat.lt_succ_self _)
-            (Nat.lt_trans hm3 (Nat.lt_trans hm2 (Nat.lt_trans (Nat.lt_succ_self _) hm1)))))) hm
-      cases hmc with
-      | conHit m6 _ _ _ _ _ _ _ _ _ _ hlit =>
+          (Nat.lt_trans hm4 (Nat.lt_trans (Nat.lt_succ_self _)
+            (Nat.lt_trans hm3 (Nat.lt_trans hm2 (Nat.lt_trans (Nat.lt_succ_self _) hm1))))) hm
+      rcases evalN_or_true_inv hor0 with ⟨m5, hm5, hlit_and⟩ | ⟨_, m5, _, hm5, _, hor1⟩
+      · rcases evalN_and_true_inv hlit_and with ⟨_, m6, _, hm6, _, hlit⟩
         rcases evalN_global_inv hlit with ⟨m7, hm7, lvs, ld, hlvs, hllook, hllen, hlbody⟩
         rcases evalListN_3_inv hlvs with ⟨_, _, _, _, _, _, l1, l2, l3, rfl, hl1, hl2, hl3⟩
         cases evalN_var_eq hl1 rfl; cases evalN_var_eq hl2 rfl; cases evalN_var_eq hl3 rfl
         exact hp.literalDefeqSound hllook hllen hws hwa hwb
-          (fun hm' hws' hwa' hwb' hd => ih.defeq (Nat.lt_trans hm' (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self m6) hm5lt))) hws' hwa' hwb' hd)
+          (fun hm' hws' hwa' hwb' hd => ih.defeq (Nat.lt_trans hm' (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 hm4lt)))) hws' hwa' hwb' hd)
           hlbody
-      | conMiss _ _ _ _ _ _ _ _ _ hmc2 =>
-        cases hmc2 with
-        | conHit m6 _ _ _ _ _ _ _ _ _ _ hor1 =>
-          rcases evalN_or_true_inv hor1 with ⟨m7, hm7, hes1⟩ | ⟨_, m7, _, hm7, _, hor2⟩
-          · rcases evalN_global_inv hes1 with ⟨m8, hm8, evs, ed, hevs, helook, _, hebody⟩
-            rw [hp.l_eta_struct_p] at helook; injection helook with hed'; subst hed'
+      · rcases evalN_or_true_inv hor1 with ⟨m6, hm6, her1⟩ | ⟨_, m6, _, hm6, _, hor2⟩
+        · rcases evalN_global_inv her1 with ⟨m7, hm7, evs, ed, hevs, helook, _, hebody⟩
+          rw [hp.l_eta_rec_p] at helook; injection helook with hed'; subst hed'
+          rcases evalListN_3_inv hevs with ⟨_, _, _, _, _, _, e1, e2, e3, rfl, he1, he2, he3⟩
+          cases evalN_var_eq he1 rfl; cases evalN_var_eq he2 rfl; cases evalN_var_eq he3 rfl
+          exact evalN_eta_rec_sound hp ih
+            (Nat.le_of_lt (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 hm4lt))))
+            hws hwa hwb hebody
+        · rcases evalN_or_true_inv hor2 with ⟨m7, hm7, her2⟩ | ⟨_, m7, _, hm7, _, hor3⟩
+          · rcases evalN_global_inv her2 with ⟨m8, hm8, evs, ed, hevs, helook, _, hebody⟩
+            rw [hp.l_eta_rec_p] at helook; injection helook with hed'; subst hed'
             rcases evalListN_3_inv hevs with ⟨_, _, _, _, _, _, e1, e2, e3, rfl, he1, he2, he3⟩
             cases evalN_var_eq he1 rfl; cases evalN_var_eq he2 rfl; cases evalN_var_eq he3 rfl
-            exact evalN_eta_struct_sound hp ih
-              (Nat.le_of_lt (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm5lt)))))
-              hws hwa hwb hebody
-          · rcases evalN_or_true_inv hor2 with ⟨m8, hm8, hes2⟩ | ⟨_, m8, _, hm8, _, hunit⟩
-            · rcases evalN_global_inv hes2 with ⟨m9, hm9, evs, ed, hevs, helook, _, hebody⟩
+            exact TT.defeq_symm (evalN_eta_rec_sound hp ih
+              (Nat.le_of_lt (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 hm4lt)))))
+              hws hwb hwa hebody)
+          · rcases evalN_or_true_inv hor3 with ⟨m8, hm8, hes1⟩ | ⟨_, m8, _, hm8, _, hor4⟩
+            · rcases evalN_global_inv hes1 with ⟨m9, hm9, evs, ed, hevs, helook, _, hebody⟩
               rw [hp.l_eta_struct_p] at helook; injection helook with hed'; subst hed'
               rcases evalListN_3_inv hevs with ⟨_, _, _, _, _, _, e1, e2, e3, rfl, he1, he2, he3⟩
               cases evalN_var_eq he1 rfl; cases evalN_var_eq he2 rfl; cases evalN_var_eq he3 rfl
-              exact TT.defeq_symm (evalN_eta_struct_sound hp ih
-                (Nat.le_of_lt (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7
-                  (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm5lt))))))
-                hws hwb hwa hebody)
-            · rcases evalN_global_inv hunit with ⟨m9, hm9, uvs, ud, huvs, hulook, _, hubody⟩
-              rw [hp.l_unit_like_p] at hulook; injection hulook with hud'; subst hud'
-              rcases evalListN_3_inv huvs with ⟨_, _, _, _, _, _, u1, u2, u3, rfl, hu1, hu2, hu3⟩
-              cases evalN_var_eq hu1 rfl; cases evalN_var_eq hu2 rfl; cases evalN_var_eq hu3 rfl
-              exact evalN_unit_like_sound hp ih
-                (Nat.le_of_lt (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7
-                  (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm5lt))))))
-                hws hwa hwb hubody
-        | conMiss _ _ _ _ _ _ _ _ _ hmc3 => exact absurd hmc3 matchClauseN_nil_false
+              exact evalN_eta_struct_sound hp ih
+                (Nat.le_of_lt (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 hm4lt))))))
+                hws hwa hwb hebody
+            · rcases evalN_or_true_inv hor4 with ⟨m9, hm9, hes2⟩ | ⟨_, m9, _, hm9, _, hunit⟩
+              · rcases evalN_global_inv hes2 with ⟨m10, hm10, evs, ed, hevs, helook, _, hebody⟩
+                rw [hp.l_eta_struct_p] at helook; injection helook with hed'; subst hed'
+                rcases evalListN_3_inv hevs with ⟨_, _, _, _, _, _, e1, e2, e3, rfl, he1, he2, he3⟩
+                cases evalN_var_eq he1 rfl; cases evalN_var_eq he2 rfl; cases evalN_var_eq he3 rfl
+                exact TT.defeq_symm (evalN_eta_struct_sound hp ih
+                  (Nat.le_of_lt (Nat.lt_trans hm10 (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 hm4lt)))))))
+                  hws hwb hwa hebody)
+              · rcases evalN_global_inv hunit with ⟨m10, hm10, uvs, ud, huvs, hulook, _, hubody⟩
+                rw [hp.l_unit_like_p] at hulook; injection hulook with hud'; subst hud'
+                rcases evalListN_3_inv huvs with ⟨_, _, _, _, _, _, u1, u2, u3, rfl, hu1, hu2, hu3⟩
+                cases evalN_var_eq hu1 rfl; cases evalN_var_eq hu2 rfl; cases evalN_var_eq hu3 rfl
+                exact evalN_unit_like_sound hp ih
+                  (Nat.le_of_lt (Nat.lt_trans hm10 (Nat.lt_trans hm9 (Nat.lt_trans hm8 (Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm5 hm4lt)))))))
+                  hws hwa hwb hubody
 
 private theorem evalN_structural_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
@@ -6154,76 +7694,6 @@ private theorem evalN_ensure_defeq_sound {p : Prog} {TT : TypeTheory p} {WFVal :
     | conHit _ _ _ _ _ _ _ _ _ _ _ hab => exact absurd hab evalN_abort_val_false
     | conMiss _ _ _ _ _ _ _ _ _ hmd3 => exact absurd hmd3 matchClauseN_nil_false
 
-private theorem evalN_proj_pi_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
-    {n m : Nat} (ih : CoreSound TT WFVal n) (hm : m ≤ n)
-    {E Δ : Val} {Γ : CtxData} {ty r : Val}
-    (hws : WFVal (mkScope E Δ Γ)) (hwty : WFVal ty)
-    (h : EvalN p m [("s", mkScope E Δ Γ), ("ty", ty)] fn_proj_pi.body (Result.val r)) :
-    ∃ d b, r = Val.con "Pi" [d, b] ∧ TT.DefEq E Δ Γ ty (Val.con "Pi" [d, b]) := by
-  unfold fn_proj_pi at h; dsimp only at h
-  rcases evalN_letE_inv h with ⟨m1, hm1, w, hw, hmatch⟩
-  rcases evalN_global_inv hw with ⟨m2, hm2, wvs, wd, hwvs, hwlook, _, hwbody⟩
-  rw [hp.l_whnf] at hwlook; injection hwlook with hwd'; subst hwd'
-  rcases evalListN_2_inv hwvs with ⟨_, _, _, _, ws, wty, rfl, hws', hwty'⟩
-  cases evalN_var_eq hws' rfl; cases evalN_var_eq hwty' rfl
-  rcases evalN_matchE_inv hmatch with ⟨_, _, vw, hvw, hmw⟩
-  cases evalN_var_eq hvw rfl
-  cases hmw with
-  | conHit _ _ _ _ _ _ _ pvargs _ peq plen hret =>
-    rcases vargs_2 plen with ⟨d, b, rfl⟩; subst peq
-    cases evalN_var_eq hret rfl
-    exact ⟨d, b, rfl, ih.whnf (Nat.lt_of_lt_of_le (Nat.lt_trans hm2 hm1) hm) hws hwty hwbody⟩
-  | conMiss _ _ _ _ _ _ _ _ _ hmw2 => exact absurd hmw2 matchClauseN_nil_false
-
-private theorem evalN_proj_args_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
-    {n : Nat} (ih : CoreSound TT WFVal n) :
-    ∀ {m : Nat}, m ≤ n → ∀ {E Δ : Val} {Γ : CtxData} {ctype res : Val} {args : List Val},
-      WFVal (mkScope E Δ Γ) → WFVal ctype → (∀ a ∈ args, WFVal a) →
-      EvalN p m [("s", mkScope E Δ Γ), ("ctype", ctype), ("args", encodeValList args)]
-        fn_proj_args.body (Result.val res) →
-      ProjArgsRel p TT.DefEq E Δ Γ ctype args res := by
-  intro m
-  induction m using Nat.strongRecOn with
-  | ind m ihm =>
-    intro hm E Δ Γ ctype res args hws hwct hwargs h
-    unfold fn_proj_args at h; dsimp only at h
-    rcases evalN_matchE_inv h with ⟨m1, hm1, va, hva, hma⟩
-    cases evalN_var_eq hva rfl
-    cases args with
-    | nil =>
-      rcases matchClauseN_con_hit rfl hma with ⟨_, _, hret⟩
-      cases evalN_var_eq hret rfl
-      exact ProjArgsRel.nil ctype
-    | cons a rest =>
-      rcases matchClauseN_con_miss (by decide) hma with ⟨m2, hm2, hma2⟩
-      rcases matchClauseN_con_hit rfl hma2 with ⟨m3, hm3, hmpi_e⟩
-      rcases evalN_matchE_inv hmpi_e with ⟨m4, hm4, vpi, hvpi, hmpi⟩
-      rcases evalN_global_inv hvpi with ⟨m5, hm5, pvs, pd, hpvs, hplook, _, hpbody⟩
-      rw [hp.l_proj_pi] at hplook; injection hplook with hpd'; subst hpd'
-      rcases evalListN_2_inv hpvs with ⟨_, _, _, _, p1, p2, rfl, hp1, hp2⟩
-      cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl
-      have hm5lt : m5 < m := Nat.lt_trans hm5 (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1)))
-      rcases evalN_proj_pi_sound hp ih (Nat.le_of_lt (Nat.lt_of_lt_of_le hm5lt hm)) hws hwct hpbody
-        with ⟨d, b, rfl, hpi_de⟩
-      have hpi_wf : WFVal (Val.con "Pi" [d, b]) := hp.wf_eval hp.l_proj_pi (by simp) (wf_args2 hws hwct) hpbody
-      have hb_wf : WFVal b := wf_mem1 hp hpi_wf
-      have ha_wf : WFVal a := hwargs a (List.mem_cons_self ..)
-      have hrest_wf : ∀ v ∈ rest, WFVal v := fun v hv => hwargs v (List.mem_cons_of_mem _ hv)
-      rcases matchClauseN_con_hit rfl hmpi with ⟨m6, hm6, hrec⟩
-      rcases evalN_global_inv hrec with ⟨m7, hm7, rvs, rd, hrvs, hrlook, _, hrbody⟩
-      rw [hp.l_proj_args] at hrlook; injection hrlook with hrd'; subst hrd'
-      rcases evalListN_3_inv hrvs with ⟨_, _, _, _, _, _, r1, r2, r3, rfl, hr1, hr2, hr3⟩
-      cases evalN_var_eq hr1 rfl; cases evalN_var_eq hr3 rfl
-      rcases evalN_global_inv hr2 with ⟨_, _, ivs, id0, hivs, hilook, _, hibody⟩
-      rw [hp.l_instantiate] at hilook; injection hilook with hid0'; subst hid0'
-      rcases evalListN_2_inv hivs with ⟨_, _, _, _, i1, i2, rfl, hi1, hi2⟩
-      cases evalN_var_eq hi1 rfl; cases evalN_var_eq hi2 rfl
-      have hr2_wf : WFVal r2 := hp.wf_eval hp.l_instantiate (by simp) (wf_args2 hb_wf ha_wf) hibody
-      have hm7lt : m7 < m :=
-        Nat.lt_trans hm7 (Nat.lt_trans hm6 (Nat.lt_trans hm4 (Nat.lt_trans hm3 (Nat.lt_trans hm2 hm1))))
-      have hrest := ihm m7 hm7lt (Nat.le_of_lt (Nat.lt_of_lt_of_le hm7lt hm)) hws hr2_wf hrest_wf hrbody
-      exact ProjArgsRel.cons hpi_de (evalN_to_eval hibody) hrest
-
 private theorem evalN_proj_fields_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val → Prop} (hp : CoreProg p TT WFVal)
     {n : Nat} (ih : CoreSound TT WFVal n) :
     ∀ {m : Nat}, m ≤ n → ∀ {E Δ : Val} {Γ : CtxData} {sn x r res : Val} {isProp : Bool} {j i : Int},
@@ -7161,22 +8631,45 @@ private theorem evalN_infer_in_sound {p : Prog} {TT : TypeTheory p} {WFVal : Val
                         | conMiss _ _ _ _ _ _ _ _ _ hmss3 => exact absurd hmss3 matchClauseN_nil_false
                     | conMiss _ _ _ _ _ _ _ _ _ hme11 =>
                       cases hme11 with
-                      | conHit m2 _ _ _ _ _ _ pvargs _ peq plen hproj => -- Proj sn i x (T-PROJ)
-                        rcases vargs_3 plen with ⟨sn, i, x, rfl⟩; subst peq
-                        rcases evalN_global_inv hproj with ⟨m3, hm3, pvs, pd, hpvs, hplook, _, hpbody⟩
-                        rw [hp.l_infer_proj] at hplook; injection hplook with hpd'; subst hpd'
-                        rcases evalListN_4_inv hpvs with ⟨_, _, _, _, _, _, _, _, p1, p2, p3, p4, rfl, hp1, hp2, hp3, hp4⟩
-                        cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl
-                        cases evalN_var_eq hp3 rfl; cases evalN_var_eq hp4 rfl
-                        have hm3le : m3 ≤ n :=
-                          Nat.le_of_lt (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _)
-                            (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
+                      | conHit _ _ _ _ _ _ _ bavargs _ baeq balen hba => -- ByteArrayLit bs (T-BYTEARRAYLIT)
+                        rcases vargs_1 balen with ⟨bs, rfl⟩; subst baeq
+                        rcases evalN_matchE_inv hba with ⟨_, _, vbs, hvbs, hmbs⟩
+                        rcases evalN_global_inv hvbs with ⟨_, _, bsvs, bsd, hbsvs, hbslook, hbslen, hbsbody⟩
+                        rcases evalListN_1_inv hbsvs with ⟨_, _, bs1, rfl, hbs1⟩
+                        rcases evalN_global_inv hbs1 with ⟨_, _, evs, ed, hevs, helook, _, hebody⟩
+                        rw [hp.l_scope_env] at helook; injection helook with hed'; subst hed'
+                        rcases evalListN_1_inv hevs with ⟨_, _, e1, rfl, he1⟩; cases evalN_var_eq he1 rfl
+                        cases evalN_scope_env_inv hebody
+                        cases hmbs with
+                        | conHit _ _ _ _ _ _ _ bvargs _ beq blen hbt =>
+                          rw [vargs_0 blen] at beq; subst beq
+                          rcases evalN_global_inv hbt with ⟨_, _, btvs, btd, hbtvs, hbtlook, hbtlen, hbtbody⟩
+                          rw [evalListN_nil_inv hbtvs] at hbtlen hbtbody
+                          exact hp.byteArrayShapeSound hbslook hbslen (evalN_to_eval hbsbody) hbtlook hbtlen
+                            (by simpa using evalN_to_eval hbtbody)
+                        | conMiss _ _ _ _ _ _ _ _ _ hmbs2 =>
+                          cases hmbs2 with
+                          | conHit _ _ _ _ _ _ _ _ _ _ _ hab => exact absurd hab evalN_abort_val_false
+                          | conMiss _ _ _ _ _ _ _ _ _ hmbs3 => exact absurd hmbs3 matchClauseN_nil_false
+                      | conMiss _ _ _ _ _ _ _ _ _ hme12 =>
+                        cases hme12 with
+                        | conHit m2 _ _ _ _ _ _ pvargs _ peq plen hproj => -- Proj sn i x (T-PROJ)
+                          rcases vargs_3 plen with ⟨sn, i, x, rfl⟩; subst peq
+                          rcases evalN_global_inv hproj with ⟨m3, hm3, pvs, pd, hpvs, hplook, _, hpbody⟩
+                          rw [hp.l_infer_proj] at hplook; injection hplook with hpd'; subst hpd'
+                          rcases evalListN_4_inv hpvs with ⟨_, _, _, _, _, _, _, _, p1, p2, p3, p4, rfl, hp1, hp2, hp3, hp4⟩
+                          cases evalN_var_eq hp1 rfl; cases evalN_var_eq hp2 rfl
+                          cases evalN_var_eq hp3 rfl; cases evalN_var_eq hp4 rfl
+                          have hm3le : m3 ≤ n :=
+                            Nat.le_of_lt (Nat.lt_trans hm3 (Nat.lt_trans (Nat.lt_succ_self _)
                               (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
                                 (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
                                   (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
-                                    (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _) hm1lt))))))))))))
-                        exact evalN_infer_proj_sound hp ih hm3le hws (wf_mem0 hp hwe) (wf_mem2 hp hwe) hpbody
-                      | conMiss _ _ _ _ _ _ _ _ _ hme12 => exact absurd hme12 matchClauseN_nil_false
+                                    (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
+                                      (Nat.lt_trans (Nat.lt_succ_self _) (Nat.lt_trans (Nat.lt_succ_self _)
+                                        (Nat.lt_trans (Nat.lt_succ_self _) hm1lt)))))))))))))
+                          exact evalN_infer_proj_sound hp ih hm3le hws (wf_mem0 hp hwe) (wf_mem2 hp hwe) hpbody
+                        | conMiss _ _ _ _ _ _ _ _ _ hme13 => exact absurd hme13 matchClauseN_nil_false
 
 /-! ### 7. Simultaneous induction and top-level theorems (O-RED-1, O-CONV-1, O-INF-1) -/
 

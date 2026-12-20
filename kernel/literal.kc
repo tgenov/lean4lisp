@@ -93,6 +93,27 @@
 ;;   uses: none
 (define (list-of u a) (App (Const (Str (Anon) "List") (list u)) a))
 
+;; CONTRACT  array-of
+;;   pre:  u a level; a an expression
+;;   post: the expression Array.{u} a
+;;   rule: BYTEARRAY-SHAPE
+;;   uses: none
+(define (array-of u a) (App (Const (Str (Anon) "Array") (list u)) a))
+
+;; CONTRACT  uint8-type
+;;   pre:  none
+;;   post: the expression UInt8
+;;   rule: BYTEARRAY-SHAPE
+;;   uses: none
+(define (uint8-type) (Const (Str (Anon) "UInt8") (Nil)))
+
+;; CONTRACT  byte-array-type
+;;   pre:  none
+;;   post: the expression ByteArray
+;;   rule: BYTEARRAY-SHAPE, T-BYTEARRAYLIT
+;;   uses: none
+(define (byte-array-type) (Const (Str (Anon) "ByteArray") (Nil)))
+
 ; ------------------------------------------------------------------
 ; Shape checks (NAT-SHAPE, BOOL-SHAPE, STR-SHAPE)
 ;
@@ -215,6 +236,111 @@
                 ((Nil) (False))))
     ((None) (False))))
 
+;; CONTRACT  byte-array-base-shape?
+;;   pre:  env an environment
+;;   post: (True) iff NAT-SHAPE, UInt8 : Sort 1, List.nil / List.cons /
+;;         Array.mk (CtorK) have their exact shapes, and ByteArray : Sort 1
+;;         is a structure-like inductive with constructor ByteArray.mk :
+;;         Array.{0} UInt8 → ByteArray (does not require UInt8.ofNat yet,
+;;         which is declared after ByteArray.size / ByteArray.getAsNat!)
+;;   rule: BYTEARRAY-SHAPE, BYTEARRAYOP-VALID
+;;   uses: array-of, byte-array-type, enumeration-shape?,
+;;         list-ctor-shape?, list-of, lookup-kind, nat-shape?, nm2,
+;;         structure-like?, type-1, typed-constant?, uint8-type
+(define (byte-array-base-shape? env)
+  (let u8 (uint8-type)
+    (and (nat-shape? env)
+         (and (typed-constant? env (Str (Anon) "UInt8") (type-1) (False))
+              (and (list-ctor-shape? env (nm2 "List" "nil")
+                                     (lambda (u) (Pi (Sort (Succ u)) (list-of u (BVar 0)))))
+                   (and (list-ctor-shape? env (nm2 "List" "cons")
+                                          (lambda (u) (Pi (Sort (Succ u))
+                                                          (Pi (BVar 0)
+                                                              (Pi (list-of u (BVar 1))
+                                                                  (list-of u (BVar 2)))))))
+                        (and (list-ctor-shape? env (nm2 "Array" "mk")
+                                               (lambda (u) (Pi (Sort (Succ u))
+                                                               (Pi (list-of u (BVar 0))
+                                                                   (array-of u (BVar 1))))))
+                             (and (match (lookup-kind env (nm2 "Array" "mk"))
+                                    ((Some k) (match k ((CtorK i ci np nf) (True)) (_ (False))))
+                                    ((None) (False)))
+                                  (and (enumeration-shape? env (Str (Anon) "ByteArray")
+                                                           (list (nm2 "ByteArray" "mk"))
+                                                           (list (Pi (array-of (Zero) u8) (byte-array-type))))
+                                       (match (structure-like? env (Str (Anon) "ByteArray"))
+                                         ((Some pr) (True))
+                                         ((None) (False))))))))))))
+
+;; CONTRACT  byte-array-shape?
+;;   pre:  env an environment
+;;   post: (True) iff BYTEARRAY-SHAPE holds: byte-array-base-shape? and
+;;         UInt8.ofNat : Nat → UInt8
+;;   rule: BYTEARRAY-SHAPE, T-BYTEARRAYLIT (Lean PR #16917)
+;;   uses: byte-array-base-shape?, nat-type, nm2, typed-constant?,
+;;         uint8-type
+(define-memo (byte-array-shape? env)
+  (and (byte-array-base-shape? env)
+       (typed-constant? env (nm2 "UInt8" "ofNat") (Pi (nat-type) (uint8-type)) (False))))
+
+;; CONTRACT  str-v32?
+;;   pre:  env an environment
+;;   post: (True) iff String is declared in env as a format 3.2.0 inductive
+;;         with IndFlags
+;;   rule: T-STRLIT, R-PROJ (Lean PR #16917)
+;;   uses: inductive-v32?, lookup-kind
+(define (str-v32? env)
+  (match (lookup-kind env (Str (Anon) "String"))
+    ((Some k) (inductive-v32? k))
+    ((None) (False))))
+
+;; CONTRACT  str-shape-32?
+;;   pre:  env an environment
+;;   post: (True) iff STR-SHAPE-32 holds: BYTEARRAY-SHAPE, and String :
+;;         Sort 1 is a format 3.2.0 structure-like inductive alone in its
+;;         block with constructor String.ofByteArray : Π (b : ByteArray)
+;;         (_ : p), String
+;;   rule: STR-SHAPE-32, T-STRLIT (Lean PR #16917)
+;;   uses: byte-array-shape?, byte-array-type, constant-kind,
+;;         constant-type, constant-uparams, nm2,
+;;         structure-like?, type-1, typed-constant?
+(define-memo (str-shape-32? env)
+  (and (byte-array-shape? env)
+       (and (typed-constant? env (Str (Anon) "String") (type-1) (False))
+            (match (structure-like? env (Str (Anon) "String"))
+              ((Some pair)
+               (match pair
+                 ((MkPair ind cinfo)
+                  (match ind
+                    ((InductiveK p nidx all ctors is-rec flags lvl)
+                     (and (= p 0)
+                          (and (= nidx 0)
+                               (and (equal all (list (Str (Anon) "String")))
+                                    (and (equal ctors (list (nm2 "String" "ofByteArray")))
+                                         (and (equal (constant-uparams cinfo) (Nil))
+                                              (match (constant-kind cinfo)
+                                                ((CtorK ci ccidx cnp cnf)
+                                                 (and (= cnf 2)
+                                                      (match (constant-type cinfo)
+                                                        ((Pi d1 b1)
+                                                         (and (equal d1 (byte-array-type))
+                                                              (match b1
+                                                                ((Pi d2 b2)
+                                                                 (equal b2 (Const (Str (Anon) "String") (Nil))))
+                                                                (_ (False)))))
+                                                        (_ (False)))))
+                                                (_ (False)))))))))))))
+              ((None) (False))))))
+
+;; CONTRACT  str-any-shape?
+;;   pre:  env an environment
+;;   post: (True) iff STR-SHAPE-32 holds (when String is a 3.2.0 inductive)
+;;         or STR-SHAPE holds (otherwise)
+;;   rule: T-STRLIT
+;;   uses: str-shape-32?, str-shape?, str-v32?
+(define (str-any-shape? env)
+  (if (str-v32? env) (str-shape-32? env) (str-shape? env)))
+
 ; ------------------------------------------------------------------
 ; Expansion (C-NATLIT, C-STRLIT)
 
@@ -256,6 +382,69 @@
                  (App (Const (nm2 "Char" "ofNat") (Nil)) (NatLit c)))
             (char-list rest))))))
 
+;; CONTRACT  utf8-encode
+;;   pre:  cs a list of Unicode scalar values (0 ≤ c ≤ 0x10FFFF)
+;;   post: the list of UTF-8 byte values (0 … 255) encoding cs
+;;   rule: R-PROJ (String.toByteArray, Lean PR #16917)
+;;   uses: utf8-encode-cp
+(define (utf8-encode cs)
+  (match cs
+    ((Nil) (Nil))
+    ((Cons c rest) (utf8-encode-cp c (utf8-encode rest)))))
+
+;; CONTRACT  utf8-encode-cp
+;;   pre:  c a Unicode scalar value; tail the remaining UTF-8 bytes
+;;   post: the UTF-8 byte(s) of c prepended to tail
+;;   rule: R-PROJ (String.toByteArray, Lean PR #16917)
+;;   uses: none
+(define (utf8-encode-cp c tail)
+  (cond
+    ((< c 128) (Cons c tail))
+    ((< c 2048)
+     (Cons (+ 192 (div c 64)) (Cons (+ 128 (mod c 64)) tail)))
+    ((< c 65536)
+     (Cons (+ 224 (div c 4096))
+           (Cons (+ 128 (mod (div c 64) 64))
+                 (Cons (+ 128 (mod c 64)) tail))))
+    (else
+     (Cons (+ 240 (div c 262144))
+           (Cons (+ 128 (mod (div c 4096) 64))
+                 (Cons (+ 128 (mod (div c 64) 64))
+                       (Cons (+ 128 (mod c 64)) tail)))))))
+
+;; CONTRACT  uint8-list
+;;   pre:  bs a list of byte values (0 … 255)
+;;   post: List.cons.{0} UInt8 (UInt8.ofNat (NatLit b₁)) (… (List.nil.{0} UInt8))
+;;   rule: R-PROJ (ByteArray.data, Lean PR #16917)
+;;   uses: nm2, uint8-type
+(define (uint8-list bs)
+  (let u8 (uint8-type)
+    (match bs
+      ((Nil) (App (Const (nm2 "List" "nil") (list (Zero))) u8))
+      ((Cons b rest)
+       (App (App (App (Const (nm2 "List" "cons") (list (Zero))) u8)
+                 (App (Const (nm2 "UInt8" "ofNat") (Nil)) (NatLit b)))
+            (uint8-list rest))))))
+
+;; CONTRACT  byte-array-data-expand
+;;   pre:  bs a list of byte values (0 … 255)
+;;   post: Array.mk.{0} UInt8 (uint8-list bs)
+;;   rule: R-PROJ (ByteArray.data, Lean PR #16917)
+;;   uses: nm2, uint8-list, uint8-type
+(define (byte-array-data-expand bs)
+  (let u8 (uint8-type)
+    (App (App (Const (nm2 "Array" "mk") (list (Zero))) u8) (uint8-list bs))))
+
+;; CONTRACT  nth-byte
+;;   pre:  bs a list of byte values; i ≥ 0
+;;   post: the i-th element of bs if i < length bs, else 0
+;;   rule: R-NATOP (ByteArray.getAsNat!, Lean PR #16917)
+;;   uses: none
+(define (nth-byte bs i)
+  (match bs
+    ((Nil) 0)
+    ((Cons b rest) (if (= i 0) b (nth-byte rest (- i 1))))))
+
 ;; CONTRACT  whnf-nat-value
 ;;   pre:  e well typed in s
 ;;   post: (Some n) if whnf e is natLit n, or Nat.zero (n = 0); else (None)
@@ -269,6 +458,60 @@
 
 ; ------------------------------------------------------------------
 ; Dependencies (axiom and extension tracking, SPEC §4.8, §9.5)
+
+;; CONTRACT  expr-dependencies-in
+;;   pre:  env an environment; e an expression; acc strictly increasing
+;;   post: acc united with the constants of e and the constants that the
+;;         literals of e abbreviate in env (format 3.1.0 String.ofList vs
+;;         format 3.2.0 ByteArray / String.ofByteArray)
+;;   rule: T-NATLIT, T-STRLIT, T-BYTEARRAYLIT (SPEC §9.5)
+;;   uses: constants-of, has-byte-array-lit?, literal-ba-constants,
+;;         literal-constants, literal-kinds, literal-str32-constants,
+;;         name-union, str-v32?
+(define (expr-dependencies-in env e acc)
+  (let* ((k (literal-kinds e))
+         (has-ba (has-byte-array-lit? e))
+         (v32 (str-v32? env))
+         (lit-names (if (and (= k 2) v32)
+                        (literal-str32-constants)
+                        (name-union (literal-constants k)
+                                    (if has-ba (literal-ba-constants) (Nil))))))
+    (name-union (constants-of e) (name-union lit-names acc))))
+
+;; CONTRACT  literal-ba-constants
+;;   pre:  none
+;;   post: strictly increasing list of the constants of BYTEARRAY-SHAPE
+;;   rule: T-BYTEARRAYLIT
+;;   uses: names-sorted, nat-name, nm2
+(define (literal-ba-constants)
+  (names-sorted (list (nat-name) (nm2 "Nat" "zero") (nm2 "Nat" "succ")
+                      (nm2 "List" "nil") (nm2 "List" "cons") (nm2 "Array" "mk")
+                      (Str (Anon) "UInt8") (nm2 "UInt8" "ofNat")
+                      (Str (Anon) "ByteArray") (nm2 "ByteArray" "mk"))))
+
+;; CONTRACT  literal-str32-constants
+;;   pre:  none
+;;   post: strictly increasing list of the constants of STR-SHAPE-32
+;;   rule: T-STRLIT (format 3.2.0)
+;;   uses: append, literal-ba-constants, names-sorted, nm2
+(define (literal-str32-constants)
+  (names-sorted (append (literal-ba-constants)
+                        (list (Str (Anon) "String") (nm2 "String" "ofByteArray")))))
+
+;; CONTRACT  has-byte-array-lit?
+;;   pre:  e an expression
+;;   post: (True) iff e contains a ByteArrayLit node
+;;   rule: T-BYTEARRAYLIT
+;;   uses: none
+(define-memo (has-byte-array-lit? e)
+  (match e
+    ((ByteArrayLit bs) (True))
+    ((App f a) (or (has-byte-array-lit? f) (has-byte-array-lit? a)))
+    ((Lam d b) (or (has-byte-array-lit? d) (has-byte-array-lit? b)))
+    ((Pi d b) (or (has-byte-array-lit? d) (has-byte-array-lit? b)))
+    ((Let t v b) (or (has-byte-array-lit? t) (or (has-byte-array-lit? v) (has-byte-array-lit? b))))
+    ((Proj sn i x) (has-byte-array-lit? x))
+    (_ (False))))
 
 ;; CONTRACT  expr-dependencies
 ;;   pre:  e an expression; acc strictly increasing (ENC-7)
@@ -328,12 +571,12 @@
 ;;   pre:  a, b well typed in s and in whnf; a or b is a literal
 ;;   post: (True) only if E; Δ; Γ ⊢ a ≡ b.  Two literals of the same kind:
 ;;         (True) iff their values are equal.  A Nat literal against another
-;;         whnf: nat-lit-vs.  A string literal against another term: its
-;;         expansion, compared again (no rule folds an expansion back, so
-;;         this does not loop).  This answer is final: the caller tries no
-;;         other rule (SPEC §6.1, literals in step 4).
+;;         whnf: nat-lit-vs.  A format 3.1.0 string literal against another
+;;         term: its expansion, compared again.  A ByteArrayLit or format
+;;         3.2.0 StrLit against a non-literal returns (False) so the caller
+;;         tries C-ETA-STRUCT.
 ;;   rule: C-NATLIT, C-STRLIT
-;;   uses: nat-lit-vs, str-vs
+;;   uses: nat-lit-vs, scope-env, str-v32?, str-vs
 (define (literal-defeq s a b)
   (match a
     ((NatLit m) (match b
@@ -342,10 +585,14 @@
     ((StrLit cs) (match b
                    ((StrLit ds) (equal cs ds))
                    ((NatLit n) (nat-lit-vs s n a))
-                   (_ (str-vs s cs b (True)))))
+                   (_ (if (str-v32? (scope-env s)) (False) (str-vs s cs b (True))))))
+    ((ByteArrayLit bs) (match b
+                         ((ByteArrayLit ds) (equal bs ds))
+                         (_ (False))))
     (_ (match b
          ((NatLit n) (nat-lit-vs s n a))
-         ((StrLit cs) (str-vs s cs a (False)))))))
+         ((StrLit cs) (if (str-v32? (scope-env s)) (False) (str-vs s cs a (False))))
+         ((ByteArrayLit bs) (False))))))
 
 ;; CONTRACT  str-vs
 ;;   pre:  strLit cs and other well typed in s; first a Bool
@@ -389,13 +636,14 @@
 ;; CONTRACT  nat-step
 ;;   pre:  e well typed in s and in whnf-core
 ;;   post: (Some e') with e ~> e' by the succ folding of C-NATLIT
-;;         (Nat.succ a ~> natLit (n+1) when whnf a is natLit n or Nat.zero)
-;;         or by R-NATOP; else (None).  May abort (Unsupported) (size
-;;         guard) or (NeedExtension) (an unvalidated operation in the mode
-;;         NatAssume whose ID is not allowed).
-;;   rule: C-NATLIT, R-NATOP
-;;   uses: app-head, app-args, succ-step, natop-of, natop-step, env-mode,
-;;         scope-env, nm2
+;;         (Nat.succ a ~> natLit (n+1) when whnf a is natLit n or Nat.zero),
+;;         by R-NATOP, or by validated ByteArray.size / ByteArray.getAsNat!;
+;;         else (None).  May abort (Unsupported) (size guard) or
+;;         (NeedExtension) (an unvalidated Nat operation in mode NatAssume
+;;         whose ID is not allowed).
+;;   rule: C-NATLIT, R-NATOP (Lean PR #16917)
+;;   uses: app-args, app-head, byte-array-op-step, env-mode, natop-of,
+;;         natop-step, nm2, scope-env, succ-step
 (define (nat-step s e)
   (match (app-head e)
     ((Const c ls)
@@ -405,8 +653,53 @@
            ((NatOff) (None))
            (_ (match (natop-of c)
                 ((Some op) (natop-step s op c ls (app-args e)))
-                ((None) (None)))))))
+                ((None) (byte-array-op-step s c ls (app-args e))))))))
     (_ (None))))
+
+;; CONTRACT  byte-array-op-step
+;;   pre:  c.{ls} args well typed in s; mode is not (NatOff)
+;;   post: (Some (NatLit n)) for validated ByteArray.size b or validated
+;;         ByteArray.getAsNat! b i (with validated UInt8.ofNat) on a
+;;         ByteArrayLit b; else (None)
+;;   rule: R-NATOP (ByteArray.size, ByteArray.getAsNat!, Lean PR #16917)
+;;   uses: byte-array-shape?, byte-array-type, constant-validated?,
+;;         env-lookup, length, nat-type, nm2, nth, nth-byte, scope-env,
+;;         typed-constant?, whnf, whnf-nat-value
+(define (byte-array-op-step s c ls args)
+  (let env (scope-env s)
+    (cond
+      ((and (equal c (nm2 "ByteArray" "size"))
+            (and (equal ls (Nil))
+                 (and (= (length args) 1) (byte-array-shape? env))))
+       (match (env-lookup env c)
+         ((Some info)
+          (if (and (constant-validated? info)
+                   (typed-constant? env c (Pi (byte-array-type) (nat-type)) (True)))
+              (match (whnf s (nth args 0))
+                ((ByteArrayLit bs) (Some (NatLit (length bs))))
+                (_ (None)))
+              (None)))
+         ((None) (None))))
+      ((and (equal c (nm2 "ByteArray" "getAsNat!"))
+            (and (equal ls (Nil))
+                 (and (= (length args) 2) (byte-array-shape? env))))
+       (match (env-lookup env c)
+         ((Some info)
+          (match (env-lookup env (nm2 "UInt8" "ofNat"))
+            ((Some uinfo)
+             (if (and (constant-validated? info)
+                      (and (constant-validated? uinfo)
+                           (typed-constant? env c (Pi (byte-array-type) (Pi (nat-type) (nat-type))) (True))))
+                 (match (whnf s (nth args 0))
+                   ((ByteArrayLit bs)
+                    (match (whnf-nat-value s (nth args 1))
+                      ((Some idx) (Some (NatLit (nth-byte bs idx))))
+                      ((None) (None))))
+                   (_ (None)))
+                 (None)))
+            ((None) (None))))
+         ((None) (None))))
+      (else (None)))))
 
 ;; CONTRACT  succ-step
 ;;   pre:  Nat.succ.{ls} applied to args is well typed in s
@@ -667,21 +960,19 @@
 ;; CONTRACT  natop-valid?
 ;;   pre:  env an environment; c the checked constant of a new definition
 ;;         (not in env, every check passed)
-;;   post: (True) only if c is one of the 14 operations of natop-of,
-;;         NAT-SHAPE (and BOOL-SHAPE) hold, c has the exact
-;;         type of R-NATOP, the operations that the equations use are
-;;         validated in env, and each defining equation of SPEC §7.3 holds
-;;         by the core rules: in env plus c, with the mode (NatOff), for
-;;         fresh variables x, y : Nat.  Then R-NATOP on c agrees with the
-;;         core rules on all literals (O-LIT-2).
-;;   rule: NATOP-VALID
-;;   uses: bool-shape?, constant-name, empty-context, env-insert,
-;;         env-with-mode, nat-shape?, nat-type, natop-bool?,
+;;   post: (True) only if c is one of the 14 operations of natop-of (or
+;;         ByteArray.size / ByteArray.getAsNat! / UInt8.ofNat), the required
+;;         shapes hold, c has the exact type, prerequisites are validated,
+;;         and each defining equation holds by the core rules with mode
+;;         (NatOff).
+;;   rule: NATOP-VALID, BYTEARRAYOP-VALID
+;;   uses: bool-shape?, byte-array-op-valid?, constant-name, empty-context,
+;;         env-insert, env-with-mode, nat-shape?, nat-type, natop-bool?,
 ;;         natop-equations-hold?, natop-needs, natop-of, natop-type, not,
 ;;         push-locals, typed-constant?, validated-ops?
 (define (natop-valid? env c)
   (match (natop-of (constant-name c))
-    ((None) (False))
+    ((None) (byte-array-op-valid? env c))
     ((Some op)
      (let* ((name (constant-name c))
             (env0 (env-insert (env-with-mode env (NatOff)) name c))
@@ -691,6 +982,85 @@
                  (and (or (not (natop-bool? op)) (bool-shape? env0))
                       (and (validated-ops? env0 (natop-needs op))
                            (natop-equations-hold? s op name)))))))))
+
+;; CONTRACT  ba-wrap
+;;   pre:  lst an expression of type List.{0} UInt8
+;;   post: ByteArray.mk (Array.mk.{0} UInt8 lst)
+;;   rule: BYTEARRAYOP-VALID
+;;   uses: nm2, uint8-type
+(define (ba-wrap lst)
+  (App (Const (nm2 "ByteArray" "mk") (Nil))
+       (App (App (Const (nm2 "Array" "mk") (list (Zero))) (uint8-type)) lst)))
+
+;; CONTRACT  uint8-val-proj
+;;   pre:  u an expression of type UInt8
+;;   post: Proj Fin 0 (Proj BitVec 0 (Proj UInt8 0 u))
+;;   rule: BYTEARRAYOP-VALID
+;;   uses: none
+(define (uint8-val-proj u)
+  (Proj (Str (Anon) "Fin") 0
+        (Proj (Str (Anon) "BitVec") 0
+              (Proj (Str (Anon) "UInt8") 0 u))))
+
+;; CONTRACT  byte-array-op-valid?
+;;   pre:  env an environment; c a newly checked DefK constant
+;;   post: (True) only if c is ByteArray.size, ByteArray.getAsNat! or
+;;         UInt8.ofNat and satisfies its defining equations under (NatOff)
+;;   rule: BYTEARRAYOP-VALID (Lean PR #16917)
+;;   uses: ba-wrap, byte-array-base-shape?, byte-array-type, constant-name,
+;;         defeq, empty-context, env-insert, env-with-mode, list-of,
+;;         nat-shape?, nat-succ, nat-type, nat-zero, nm2, projectable?,
+;;         push-locals, typed-constant?, uint8-type, uint8-val-proj,
+;;         validated-ops?
+(define (byte-array-op-valid? env c)
+  (let name (constant-name c)
+    (cond
+      ((equal name (nm2 "ByteArray" "size"))
+       (let* ((env0 (env-insert (env-with-mode env (NatOff)) name c))
+              (u8 (uint8-type))
+              (lu8 (list-of (Zero) u8))
+              (f (Const name (Nil)))
+              (nil-u8 (App (Const (nm2 "List" "nil") (list (Zero))) u8))
+              (cons-u8 (App (Const (nm2 "List" "cons") (list (Zero))) u8))
+              (s (push-locals (Scope env0 (Nil) (empty-context)) (list u8 lu8))))
+         (and (byte-array-base-shape? env0)
+              (and (typed-constant? env0 name (Pi (byte-array-type) (nat-type)) (True))
+                   (and (defeq s (App f (ba-wrap nil-u8)) (nat-zero))
+                        (defeq s (App f (ba-wrap (App (App cons-u8 (FVar 0)) (FVar 1))))
+                               (nat-succ (App f (ba-wrap (FVar 1))))))))))
+      ((equal name (nm2 "ByteArray" "getAsNat!"))
+       (let* ((env0 (env-insert (env-with-mode env (NatOff)) name c))
+              (u8 (uint8-type))
+              (lu8 (list-of (Zero) u8))
+              (f (Const name (Nil)))
+              (nil-u8 (App (Const (nm2 "List" "nil") (list (Zero))) u8))
+              (cons-u8 (App (Const (nm2 "List" "cons") (list (Zero))) u8))
+              (s (push-locals (Scope env0 (Nil) (empty-context)) (list u8 lu8 (nat-type)))))
+         (and (byte-array-base-shape? env0)
+              (and (typed-constant? env0 name (Pi (byte-array-type) (Pi (nat-type) (nat-type))) (True))
+                   (and (match (projectable? env0 (Str (Anon) "UInt8")) ((Some p) (True)) ((None) (False)))
+                        (and (match (projectable? env0 (Str (Anon) "BitVec")) ((Some p) (True)) ((None) (False)))
+                             (and (match (projectable? env0 (Str (Anon) "Fin")) ((Some p) (True)) ((None) (False)))
+                                  (and (defeq s (App (App f (ba-wrap nil-u8)) (FVar 2)) (nat-zero))
+                                       (and (defeq s (App (App f (ba-wrap (App (App cons-u8 (FVar 0)) (FVar 1))))
+                                                          (nat-zero))
+                                                   (uint8-val-proj (FVar 0)))
+                                            (defeq s (App (App f (ba-wrap (App (App cons-u8 (FVar 0)) (FVar 1))))
+                                                          (nat-succ (FVar 2)))
+                                                   (App (App f (ba-wrap (FVar 1))) (FVar 2))))))))))))
+      ((equal name (nm2 "UInt8" "ofNat"))
+       (let* ((env0 (env-insert (env-with-mode env (NatOff)) name c))
+              (s (push-locals (Scope env0 (Nil) (empty-context)) (list (nat-type)))))
+         (and (nat-shape? env0)
+              (and (typed-constant? env0 name (Pi (nat-type) (uint8-type)) (True))
+                   (and (validated-ops? env0 (list (nm2 "Nat" "mod")))
+                        (and (match (projectable? env0 (Str (Anon) "UInt8")) ((Some p) (True)) ((None) (False)))
+                             (and (match (projectable? env0 (Str (Anon) "BitVec")) ((Some p) (True)) ((None) (False)))
+                                  (and (match (projectable? env0 (Str (Anon) "Fin")) ((Some p) (True)) ((None) (False)))
+                                       (defeq s (uint8-val-proj (App (Const name (Nil)) (FVar 0)))
+                                              (App (App (Const (nm2 "Nat" "mod") (Nil)) (FVar 0))
+                                                   (NatLit 256)))))))))))
+      (else (False)))))
 
 ;; CONTRACT  natop-equations-hold?
 ;;   pre:  s the scope of the validation: env plus the operation name, the

@@ -61,9 +61,18 @@ exact original expression on demand (Q-3)."
 
 ;;; Derived data (SPECIFICATION.md §7.7).  inductive.lisp builds these values
 ;;; only from checked declarations.  reduce.lisp and infer.lisp read them.
+(defstruct (ind-flags (:constructor make-ind-flags
+                          (&key is-impredicative is-k has-projections has-eta has-large-elim))
+                      (:copier nil))
+  (is-impredicative nil :type boolean :read-only t)
+  (is-k nil :type boolean :read-only t)
+  (has-projections nil :type boolean :read-only t)
+  (has-eta nil :type boolean :read-only t)
+  (has-large-elim nil :type boolean :read-only t))
+
 (defstruct (inductive-val (:constructor %make-inductive-val
                               (num-params num-indices all ctors is-rec is-reflexive
-                               result-level))
+                               result-level &optional flags))
                           (:copier nil))
   (num-params 0 :type (integer 0) :read-only t)
   (num-indices 0 :type (integer 0) :read-only t)
@@ -71,7 +80,8 @@ exact original expression on demand (Q-3)."
   (ctors nil :type list :read-only t)      ; constructor names, in order
   (is-rec nil :type boolean :read-only t)
   (is-reflexive nil :type boolean :read-only t)
-  (result-level nil :type level :read-only t))
+  (result-level nil :type level :read-only t)
+  (flags nil :type (or null ind-flags) :read-only t))
 
 (defstruct (constructor-val (:constructor %make-constructor-val
                                 (induct cidx num-params num-fields))
@@ -102,14 +112,17 @@ exact original expression on demand (Q-3)."
 
 (defun projectable-val (env name)
   "If NAME is a projectable inductive type (SPECIFICATION.md §4.9, T-PROJ):
-it has zero indices and exactly one constructor, return its INDUCTIVE-VAL and
-the CONSTANT-INFO of the constructor.  Else NIL.  The block may be recursive
+it has zero indices, exactly one constructor, and (under format 3.2.0
+IND-FLAGS) HAS-PROJECTIONS = T, return its INDUCTIVE-VAL and the
+CONSTANT-INFO of the constructor.  Else NIL.  The block may be recursive
 (ADR-033).  While a block is staged (inductive.lisp), its constructors are
 not yet in the environment; then the answer is NIL."
   (let ((info (env-lookup env name)))
     (when (and info (eq (constant-kind info) :inductive))
       (let ((iv (constant-extra info)))
         (when (and (inductive-val-p iv)
+                   (or (null (inductive-val-flags iv))
+                       (ind-flags-has-projections (inductive-val-flags iv)))
                    (zerop (inductive-val-num-indices iv))
                    (= (length (inductive-val-ctors iv)) 1))
           (let ((cinfo (env-lookup env (first (inductive-val-ctors iv)))))
@@ -118,11 +131,15 @@ not yet in the environment; then the answer is NIL."
 
 (defun structure-like-val (env name)
   "If NAME is a structure-like inductive type (SPECIFICATION.md §4.9):
-projectable and its block is not recursive, return its INDUCTIVE-VAL and the
-CONSTANT-INFO of the constructor.  Else NIL, which only disables rules (the
-eta rules C-ETA-STRUCT, C-UNIT and R-IOTA-ETA)."
+projectable, its block is not recursive, and (under format 3.2.0 IND-FLAGS)
+HAS-ETA = T, return its INDUCTIVE-VAL and the CONSTANT-INFO of the
+constructor.  Else NIL, which only disables rules (the eta rules
+C-ETA-STRUCT, C-UNIT and R-IOTA-ETA)."
   (multiple-value-bind (iv cinfo) (projectable-val env name)
-    (when (and iv (not (inductive-val-is-rec iv)))
+    (when (and iv
+               (not (inductive-val-is-rec iv))
+               (or (null (inductive-val-flags iv))
+                   (ind-flags-has-eta (inductive-val-flags iv))))
       (values iv cinfo))))
 
 (defun inductive-prop-p (env name levels)

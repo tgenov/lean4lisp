@@ -87,7 +87,7 @@ plus SELF if SELF is non-NIL.  The constants that a literal abbreviates
 count as constants of EXPRS (EXPR-DEPENDENCIES, literal.lisp)."
   (let ((acc (if self (list self) '())))
     (dolist (e exprs)
-      (dolist (c (expr-dependencies e))
+      (dolist (c (expr-dependencies-in env e))
         (let ((info (env-lookup env c)))
           (unless info
             (invariant "axiom tracking: constant ~A not in environment" (name-to-string c)))
@@ -102,7 +102,7 @@ as for axioms: a constant whose check assumed an extension passes the
 assumption to every constant that uses it."
   (let ((acc (copy-list used)))
     (dolist (e exprs)
-      (dolist (c (expr-dependencies e))
+      (dolist (c (expr-dependencies-in env e))
         (let ((info (env-lookup env c)))
           (unless info
             (invariant "extension tracking: constant ~A not in environment" (name-to-string c)))

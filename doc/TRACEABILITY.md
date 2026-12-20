@@ -12,6 +12,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | Rule | Spec | Judgment | Implementation |
 |---|---|---|---|
 | `infer-app` | SPEC §4.6 T-APP | Γ ⊢ f : Πx:A. B,   Γ ⊢ a : A',   Γ ⊢ A ≡ A'   ⟹   Γ ⊢ f a : B[a/x] | `src/kernel/infer.lisp` `RULE/INFER-APP` |
+| `infer-byte-array-lit` | SPEC §4.8 T-BYTEARRAYLIT | BYTEARRAY-SHAPE(E)   ⟹   Γ ⊢ byteArrayLit bs : ByteArray | `src/kernel/infer.lisp` `RULE/INFER-BYTE-ARRAY-LIT` |
 | `infer-const` | SPEC §4.2 T-CONST | (c.{us} : T) ∈ E,  \|ls\| = \|us\|,  params(ls) ⊆ Δ   ⟹   Γ ⊢ c.{ls} : T[ls/us] | `src/kernel/infer.lisp` `RULE/INFER-CONST` |
 | `infer-fvar` | SPEC §4.3 T-VAR | (x : A) ∈ Γ   ⟹   Γ ⊢ x : A | `src/kernel/infer.lisp` `RULE/INFER-FVAR` |
 | `infer-lam` | SPEC §4.5 T-LAM | Γ ⊢ A : Sort u,   Γ, x:A ⊢ b : B   ⟹   Γ ⊢ (λx:A. b) : (Πx:A. B) | `src/kernel/infer.lisp` `RULE/INFER-LAM` |
@@ -20,7 +21,7 @@ Each row is one rule. The **Spec** column names the section and tag in
 | `infer-pi` | SPEC §4.4 T-PI | Γ ⊢ A : Sort u,   Γ, x:A ⊢ B : Sort v   ⟹   Γ ⊢ (Πx:A. B) : Sort (imax u v) | `src/kernel/infer.lisp` `RULE/INFER-PI` |
 | `infer-proj` | SPEC §4.9 T-PROJ | Γ ⊢ e : S.{ls} ps,  S has one constructor and no indices,  i < n,  c.{ls} ps : Π (b₀:F₀)…(bₙ₋₁:Fₙ₋₁), _  ⟹  Γ ⊢ proj S i e : Fᵢ[proj S j e / bⱼ]   (if S ps is a proposition: Fᵢ and every Fⱼ (j<i) used later are proofs) | `src/kernel/infer.lisp` `RULE/INFER-PROJ` |
 | `infer-sort` | SPEC §4.1 T-SORT | params(u) ⊆ Δ   ⟹   Γ ⊢ Sort u : Sort (succ u) | `src/kernel/infer.lisp` `RULE/INFER-SORT` |
-| `infer-str-lit` | SPEC §4.8 T-STRLIT | STR-SHAPE(E)   ⟹   Γ ⊢ strLit s : String | `src/kernel/infer.lisp` `RULE/INFER-STR-LIT` |
+| `infer-str-lit` | SPEC §4.8 T-STRLIT | STR-SHAPE(E) ∨ STR-SHAPE-32(E)   ⟹   Γ ⊢ strLit s : String | `src/kernel/infer.lisp` `RULE/INFER-STR-LIT` |
 
 ## Reduction rules
 

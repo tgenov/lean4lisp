@@ -57,6 +57,7 @@ theorem lookup_eq_refl_type : lookupProg prog "eq-refl-type" = some fn_eq_refl_t
 theorem lookup_eq_shape_ok_p : lookupProg prog "eq-shape-ok?" = some fn_eq_shape_ok_p := rfl
 theorem lookup_rel_type : lookupProg prog "rel-type" = some fn_rel_type := rfl
 theorem lookup_quot_app : lookupProg prog "quot-app" = some fn_quot_app := rfl
+theorem lookup_quot_type_for : lookupProg prog "quot-type-for" = some fn_quot_type_for := rfl
 theorem lookup_quot_type : lookupProg prog "quot-type" = some fn_quot_type := rfl
 theorem lookup_check_quot : lookupProg prog "check-quot" = some fn_check_quot := rfl
 
@@ -454,12 +455,19 @@ def quotAppVal (u a r : Val) : Val :=
       a],
     r]
 
-/-- Canonical `Quot.{u}` type (SPEC §7.6). -/
+/-- Canonical `Quot.{u}` type (SPEC §7.6, format 3.1.0). -/
 def quotTypeQType (un : Val) : Val :=
   let u := Val.con "Param" [un]
   Val.con "Pi" [Val.con "Sort" [u],
     Val.con "Pi" [relTypeVal 0,
       Val.con "Sort" [u]]]
+
+/-- Canonical `Quot.{u}` type in format 3.2.0 (`Sort (max 1 u)`). -/
+def quotTypeQTypeV32 (un : Val) : Val :=
+  let u := Val.con "Param" [un]
+  Val.con "Pi" [Val.con "Sort" [u],
+    Val.con "Pi" [relTypeVal 0,
+      Val.con "Sort" [Val.con "Max" [Val.con "Succ" [Val.con "Zero" []], u]]]]
 
 /-- Canonical `Quot.mk.{u}` type (SPEC §7.6). -/
 def quotTypeQCtor (un : Val) : Val :=
@@ -521,7 +529,7 @@ def quotTypeQInd (un : Val) : Val :=
 /-- Canonical quotient type indexed by `q` and universe parameter list `us`. -/
 def HasCanonicalQuotType (q : MQuotKind) (us ty : Val) : Prop :=
   match q with
-  | .qType => ∃ u, us = encodeValList [u] ∧ ty = quotTypeQType u
+  | .qType => ∃ u, us = encodeValList [u] ∧ (ty = quotTypeQType u ∨ ty = quotTypeQTypeV32 u)
   | .qCtor => ∃ u, us = encodeValList [u] ∧ ty = quotTypeQCtor u
   | .qLift => ∃ u v, us = encodeValList [u, v] ∧ ty = quotTypeQLift u v
   | .qInd  => ∃ u, us = encodeValList [u] ∧ ty = quotTypeQInd u
@@ -587,6 +595,7 @@ structure QuotProg (p : Prog) : Prop where
   l_eq_shape_ok      : lookupProg p "eq-shape-ok?" = some fn_eq_shape_ok_p
   l_rel_type         : lookupProg p "rel-type" = some fn_rel_type
   l_quot_app         : lookupProg p "quot-app" = some fn_quot_app
+  l_quot_type_for    : lookupProg p "quot-type-for" = some fn_quot_type_for
   l_quot_type        : lookupProg p "quot-type" = some fn_quot_type
   l_env_lookup       : lookupProg p "env-lookup" = some fn_env_lookup
   envLookupSound     : ∀ (t : MTree) (m : Val) (name : MName) (r : Val),
@@ -631,6 +640,7 @@ theorem quotProg_KCSlice : QuotProg prog where
   l_eq_shape_ok      := lookup_eq_shape_ok_p
   l_rel_type         := lookup_rel_type
   l_quot_app         := lookup_quot_app
+  l_quot_type_for    := lookup_quot_type_for
   l_quot_type        := lookup_quot_type
   l_env_lookup       := lookup_env_lookup
   envLookupSound     := env_lookup_sound_KCSlice
@@ -1786,14 +1796,16 @@ private theorem eval_sort_var {p : Prog} {env : Env} {x : String} {u r : Val}
   rcases evalList_1_inv hvs with ⟨v, rfl, hv⟩
   cases eval_var_eq hv hx; injection hr
 
-theorem eval_quot_type_inv {p : Prog} (hp : QuotProg p) (q : MQuotKind) (us : Val) {r : Val}
-    (h : Eval p [("q", encodeQuotKind q), ("us", us)] fn_quot_type.body (Result.val r)) :
+theorem eval_quot_type_for_inv {p : Prog} (hp : QuotProg p) (v32 : Val) (q : MQuotKind) (us : Val) {r : Val}
+    (h : Eval p [("v32", v32), ("q", encodeQuotKind q), ("us", us)] fn_quot_type_for.body (Result.val r)) :
     match q with
-    | .qType => ∃ u more, us = Val.con "Cons" [u, more] ∧ r = quotTypeQType u
+    | .qType => ∃ u more, us = Val.con "Cons" [u, more] ∧
+        ((v32 = Val.con "False" [] ∧ r = quotTypeQType u) ∨
+         (v32 = Val.con "True" [] ∧ r = quotTypeQTypeV32 u))
     | .qCtor => ∃ u more, us = Val.con "Cons" [u, more] ∧ r = quotTypeQCtor u
     | .qLift => ∃ u v rest, us = Val.con "Cons" [u, Val.con "Cons" [v, rest]] ∧ r = quotTypeQLift u v
     | .qInd  => ∃ u more, us = Val.con "Cons" [u, more] ∧ r = quotTypeQInd u := by
-  unfold fn_quot_type at h; dsimp only at h
+  unfold fn_quot_type_for at h; dsimp only at h
   rcases eval_matchE_inv h with ⟨vus, hvus, hmus⟩
   cases eval_var_eq hvus rfl
   cases hmus with
@@ -1817,10 +1829,41 @@ theorem eval_quot_type_inv {p : Prog} (hp : QuotProg p) (q : MQuotKind) (us : Va
       rcases eval_con_inv hb1 with ⟨vs2, hvs2, hb1'⟩
       rcases evalList_2_inv hvs2 with ⟨a2, b2, rfl, ha2, hb2⟩
       have := eval_rel_type_0_call hp ha2; subst this
-      have := eval_sort_var rfl hb2; subst this
-      injection hb1' with hb1''; subst hb1''
-      injection hr1 with hr1'; subst hr1'
-      exact ⟨un, more, rfl, rfl⟩
+      rcases eval_matchE_inv hb2 with ⟨vv32, hvv32, hmv32⟩
+      cases eval_var_eq hvv32 rfl
+      cases hmv32 with
+      | conHit _ _ _ _ _ _ va _ hveq hvlen hbt =>
+        cases va with
+        | cons _ _ => cases hvlen
+        | nil =>
+          subst hveq
+          rcases eval_con_inv hbt with ⟨vs3, hvs3, hbt'⟩
+          rcases evalList_1_inv hvs3 with ⟨vl, rfl, hvl⟩
+          rcases eval_con_inv hvl with ⟨vs4, hvs4, hvl'⟩
+          rcases evalList_2_inv hvs4 with ⟨m1, m2, rfl, hm1, hm2⟩
+          rcases eval_con_inv hm1 with ⟨vs5, hvs5, hm1'⟩
+          rcases evalList_1_inv hvs5 with ⟨z1, rfl, hz1⟩
+          rcases eval_con_inv hz1 with ⟨vs6, hvs6, hz1'⟩
+          rw [evalList_nil_inv hvs6] at hz1'; injection hz1' with hz1''; subst hz1''
+          injection hm1' with hm1''; subst hm1''
+          cases eval_var_eq hm2 rfl
+          injection hvl' with hvl''; subst hvl''
+          injection hbt' with hbt''; subst hbt''
+          injection hb1' with hb1''; subst hb1''
+          injection hr1 with hr1'; subst hr1'
+          exact ⟨un, more, rfl, Or.inr ⟨rfl, rfl⟩⟩
+      | conMiss _ _ _ _ _ _ _ _ hmv32' =>
+        cases hmv32' with
+        | conHit _ _ _ _ _ _ va _ hveq hvlen hbf =>
+          cases va with
+          | cons _ _ => cases hvlen
+          | nil =>
+            subst hveq
+            have := eval_sort_var rfl hbf; subst this
+            injection hb1' with hb1''; subst hb1''
+            injection hr1 with hr1'; subst hr1'
+            exact ⟨un, more, rfl, Or.inl ⟨rfl, rfl⟩⟩
+        | conMiss _ _ _ _ _ _ _ _ hmv32'' => exact absurd hmv32'' matchClause_nil_false
     | qCtor =>
       have hmq := matchClause_con_miss (by decide) hmq
       have hb := matchClause_con_hit rfl hmq
@@ -2016,6 +2059,30 @@ theorem eval_quot_type_inv {p : Prog} (hp : QuotProg p) (q : MQuotKind) (us : Va
       injection hb1' with hb1''; subst hb1''
       injection hr1 with hr1'; subst hr1'
       exact ⟨un, more, rfl, rfl⟩
+
+theorem eval_quot_type_inv {p : Prog} (hp : QuotProg p) (q : MQuotKind) (us : Val) {r : Val}
+    (h : Eval p [("q", encodeQuotKind q), ("us", us)] fn_quot_type.body (Result.val r)) :
+    match q with
+    | .qType => ∃ u more, us = Val.con "Cons" [u, more] ∧ r = quotTypeQType u
+    | .qCtor => ∃ u more, us = Val.con "Cons" [u, more] ∧ r = quotTypeQCtor u
+    | .qLift => ∃ u v rest, us = Val.con "Cons" [u, Val.con "Cons" [v, rest]] ∧ r = quotTypeQLift u v
+    | .qInd  => ∃ u more, us = Val.con "Cons" [u, more] ∧ r = quotTypeQInd u := by
+  unfold fn_quot_type at h; dsimp only at h
+  rcases eval_global_inv h with ⟨vs, d, hvs, hlook, _, hbody⟩
+  rw [hp.l_quot_type_for] at hlook; injection hlook with hd; subst hd
+  rcases evalList_3_inv hvs with ⟨vf, vq, vus, rfl, hvf, hvq, hvus⟩
+  rcases eval_con_inv hvf with ⟨vfs, hvfs, hvf'⟩
+  rw [evalList_nil_inv hvfs] at hvf'; injection hvf' with hvf''; subst hvf''
+  cases eval_var_eq hvq rfl; cases eval_var_eq hvus rfl
+  have hres := eval_quot_type_for_inv hp (Val.con "False" []) q us hbody
+  cases q with
+  | qType =>
+    rcases hres with ⟨u, more, heq, ⟨_, hr⟩ | ⟨hbad, _⟩⟩
+    · exact ⟨u, more, heq, hr⟩
+    · simp at hbad
+  | qCtor => exact hres
+  | qLift => exact hres
+  | qInd  => exact hres
 
 /-! ### 9. Soundness of `quot-has-kind?`, `quot-prereqs-ok?`, `eq-shape-ok?`, `check-fresh` -/
 
@@ -2541,22 +2608,24 @@ theorem O_QUOT_1_check_quot_sound {p : Prog} (hp : QuotProg p)
   rcases evalList_2_inv hpvs with ⟨pe, pq, rfl, hpe, hpq⟩
   cases eval_var_eq hpe rfl; cases eval_var_eq hpq rfl
   have hprereqs : QuotPrereqsOk t q := eval_quot_prereqs_ok_sound hp t m q hpbody
-  -- 7. Guard 5: equal type (quot-type q us)
+  -- 7. Guard 5: equal type (quot-type-for q us (eq-v32? env))
   rcases eval_guard_not_abort_inv hp hcond5 with ⟨hg5, helse⟩
   rcases eval_equal_true_inv hg5 with ⟨t1, t2, ht1, ht2, hteq⟩
   cases eval_var_eq ht1 rfl
   rcases eval_global_inv ht2 with ⟨tvs, td, htvs, htlook, _, htbody⟩
-  rw [hp.l_quot_type] at htlook; injection htlook with htd; subst htd
-  rcases evalList_2_inv htvs with ⟨tq, tus, rfl, htq, htus⟩
+  rw [hp.l_quot_type_for] at htlook; injection htlook with htd; subst htd
+  rcases evalList_3_inv htvs with ⟨tv32, tq, tus, rfl, _, htq, htus⟩
   cases eval_var_eq htq rfl; cases eval_var_eq htus rfl
   have hcanty : HasCanonicalQuotType q us ty := by
-    have hqt := eval_quot_type_inv hp q us htbody
+    have hqt := eval_quot_type_for_inv hp tv32 q us htbody
     cases q with
     | qType =>
       rcases huparams with ⟨u, rfl, _⟩
-      rcases hqt with ⟨u', _, heq, hr⟩
-      simp only [encodeValList] at heq; injection heq with _ hargs; injection hargs with hu _
-      subst hu; exact ⟨u, rfl, hteq.trans hr⟩
+      rcases hqt with ⟨u', _, heq, ⟨_, hr⟩ | ⟨_, hr⟩⟩
+      · simp only [encodeValList] at heq; injection heq with _ hargs; injection hargs with hu _
+        subst hu; exact ⟨u, rfl, Or.inl (hteq.trans hr)⟩
+      · simp only [encodeValList] at heq; injection heq with _ hargs; injection hargs with hu _
+        subst hu; exact ⟨u, rfl, Or.inr (hteq.trans hr)⟩
     | qCtor =>
       rcases huparams with ⟨u, rfl, _⟩
       rcases hqt with ⟨u', _, heq, hr⟩

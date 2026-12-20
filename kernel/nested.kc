@@ -664,6 +664,20 @@
     ((Cons a rest) (match a ((Aux an key j ty cs)
                              (if (equal (rec-name an) n) (Some k) (aux-rec-index n rest (+ k 1))))))))
 
+;; CONTRACT  aux-jname
+;;   pre:  a an auxiliary type
+;;   post: the name J of the container inductive it copies
+;;   rule: none (accessor)
+;;   uses: none
+(define (aux-jname a) (match a ((Aux an key j ty cs) j)))
+
+;; CONTRACT  tr-orig-count
+;;   pre:  tr a translation
+;;   post: the number of original types in the block
+;;   rule: none (accessor)
+;;   uses: length
+(define (tr-orig-count tr) (match tr ((Translation sp origs auxes types bodies) (length origs))))
+
 ;; CONTRACT  tr-auxes
 ;;   pre:  tr a translation
 ;;   post: its auxiliary types
@@ -729,21 +743,22 @@
 ;;   rule: I-NESTED, I-CTOR, I-REC, I-EXPORT
 ;;   uses: block-axioms, check-bodies, check-original-ctors,
 ;;         compare-claims, length, original-view, restore-gens, self-check,
-;;         stage-ctors, stage-recs, stage-types, type-names
+;;         stage-ctors, stage-recs, stage-types, take, type-names
 (define (finish-nested env tr blk gens is-rec is-refl k claims)
   (match tr
     ((Translation sp origs auxes types bodies)
      (let* ((names (type-names origs))
             (oblk (original-view blk origs))
-            (env4t (stage-types env oblk is-rec is-refl (Nil)))
+            (orefl (match is-refl ((Cons f frest) (take (length origs) is-refl)) (_ is-refl)))
+            (env4t (stage-types env oblk is-rec orefl (Nil)))
             (ctors-ok (check-original-ctors env4t oblk sp origs))  ; I-CTOR in E, I (R-NEST-1)
             (axioms (block-axioms env origs names))
-            (env4 (stage-ctors (stage-types env oblk is-rec is-refl axioms) oblk axioms))
+            (env4 (stage-ctors (stage-types env oblk is-rec orefl axioms) oblk axioms))
             (bodies-ok (check-bodies tr bodies))
             (ogens (restore-gens tr gens 0 (length origs) axioms))
             (env5 (stage-recs env4 ogens))
             (sane (self-check env5 ogens))
-            (exported (compare-claims env5 oblk claims ogens is-rec is-refl k (length auxes))))
+            (exported (compare-claims env5 oblk claims ogens is-rec orefl k (length auxes))))
        (Ok env5)))))
 
 ;; CONTRACT  original-view

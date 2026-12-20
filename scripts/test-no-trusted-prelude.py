@@ -130,18 +130,28 @@ def main():
             print(f"FAIL {cid}: expected={exp}, kc={s_kc}, cl={s_cl}\n  KC: {okc}\n  CL: {ocl}", file=sys.stderr)
         return 1
 
-    # Verify format 3.2.0 Arena PR #1 exports are never false-accepted (exit 2 decline on 3.1.0, exit 1 reject on 3.2.0).
+    # Verify format 3.2.0 Arena PR #1 exports are natively supported and soundly REJECTED (exit 1),
+    # while unsupported future minor version 3.3.0 is cleanly DECLINED (exit 2, Q-12).
     sample_320 = pathlib.Path(arena_bundle["dir"]) / "forged-nat-div-false.ndjson"
     p_kc_320 = subprocess.run([KC_ARENA, str(sample_320)], env=env_kc, capture_output=True, text=True)
     p_cl_320 = subprocess.run([L4L_BIN, "check", "--format", "ndjson", "--quiet", str(sample_320)],
                               capture_output=True, text=True)
-    if p_kc_320.returncode not in (1, 2) or p_cl_320.returncode not in (1, 2):
-        print(f"FAIL 3.2.0 check: kc_rc={p_kc_320.returncode}, cl_rc={p_cl_320.returncode}",
+    if p_kc_320.returncode != 1 or p_cl_320.returncode != 1:
+        print(f"FAIL 3.2.0 rejection check: kc_rc={p_kc_320.returncode}, cl_rc={p_cl_320.returncode}",
+              file=sys.stderr)
+        return 1
+
+    sample_330 = ROOT / "test" / "data" / "export" / "version" / "unsupported-3.3.0.ndjson"
+    p_kc_330 = subprocess.run([KC_ARENA, str(sample_330)], env=env_kc, capture_output=True, text=True)
+    p_cl_330 = subprocess.run([L4L_BIN, "check", "--format", "ndjson", "--quiet", str(sample_330)],
+                              capture_output=True, text=True)
+    if p_kc_330.returncode != 2 or p_cl_330.returncode != 2:
+        print(f"FAIL Q-12 3.3.0 decline check: kc_rc={p_kc_330.returncode}, cl_rc={p_cl_330.returncode}",
               file=sys.stderr)
         return 1
 
     print(f"  PASS: all {len(results)} 3.1.0 cases matched expected verdicts on both lean4lisp-kc (C11) and lean4lisp-cl.")
-    print(f"  PASS: {arena_bundle['count']} format 3.2.0 Arena PR #1 test pairs generated and non-accept verified.")
+    print(f"  PASS: {arena_bundle['count']} format 3.2.0 Arena PR #1 test pairs rejected (exit 1) and format 3.3.0 Q-12 decline (exit 2) verified.")
     if divergences:
         print(f"  Peer findings: leanchecker diverged on {len(divergences)} adversarial case(s):")
         for d in divergences:

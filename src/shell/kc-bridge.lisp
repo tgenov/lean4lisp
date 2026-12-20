@@ -89,6 +89,9 @@ control stack (cli.lisp)."
                 (let-expr (kc-value "Let" (enc (let-type e)) (enc (let-value e)) (enc (let-body e))))
                 (nat-lit (kc-value "NatLit" (nat-lit-value e)))
                 (str-lit (kc-value "StrLit" (kc-codepoints (str-lit-value e))))
+                (byte-array-lit
+                 (kc-value "ByteArrayLit"
+                           (lean4lisp.kc:kc-list (coerce (byte-array-lit-value e) 'list))))
                 (proj (kc-value "Proj" (kc-encode-name (proj-struct-name e)) (proj-index e)
                                 (enc (proj-struct e)))))))))
 
@@ -145,6 +148,14 @@ control stack (cli.lisp)."
              (k "NoClaims")
              (kc-encode-claims cl memo))))))
 
+(defun kc-encode-ind-flags (fl)
+  (kc-value "IndFlags"
+            (kc-encode-bool (ind-flags-is-impredicative fl))
+            (kc-encode-bool (ind-flags-is-k fl))
+            (kc-encode-bool (ind-flags-has-projections fl))
+            (kc-encode-bool (ind-flags-has-eta fl))
+            (kc-encode-bool (ind-flags-has-large-elim fl))))
+
 (defun kc-encode-claims (cl memo)
   "(Claims types ctors recs): every redundant datum of the export record."
   (flet ((cexpr (e) (kc-encode-claim-expr e memo))
@@ -162,7 +173,10 @@ control stack (cli.lisp)."
                  (kc-encode-names (lean4lisp.kernel::type-claim-ctors tc))
                  (kc-encode-nat (lean4lisp.kernel::type-claim-num-nested tc))
                  (kc-encode-bool (lean4lisp.kernel::type-claim-is-rec tc))
-                 (kc-encode-bool (lean4lisp.kernel::type-claim-is-reflexive tc))))
+                 (let ((fl (lean4lisp.kernel::type-claim-flags tc)))
+                   (if fl
+                       (kc-encode-ind-flags fl)
+                       (kc-encode-bool (lean4lisp.kernel::type-claim-is-reflexive tc))))))
             (lean4lisp.kernel::inductive-claims-types cl))
        (lst (lambda (cc)
               (k "CtorClaim"

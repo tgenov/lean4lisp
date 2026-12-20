@@ -37,7 +37,7 @@
   "α → α → Prop"
   (mk-pi (anonymous-name) alpha (mk-pi (anonymous-name) (lift alpha 1) (mk-sort (level-zero)))))
 
-(defun quot-fixed-type (kind us)
+(defun quot-fixed-type (kind us &optional v32-p)
   "The fixed type of the quotient constant KIND, with universe parameter
 names US (one name; two for :LIFT)."
   (let* ((u (mk-param (first us)))
@@ -45,7 +45,8 @@ names US (one name; two for :LIFT)."
          (r (fresh-local (%n "r") (%rel-type alpha)))
          (quot (lambda (a rel) (mk-app* (mk-const (%n "Quot") (list u)) a rel))))
     (ecase kind
-      (:type (%mk-pis (list alpha r) (mk-sort u)))
+      (:type (%mk-pis (list alpha r)
+                      (mk-sort (if v32-p (mk-max (level-of-nat 1) u) u))))
       (:ctor (let ((a (fresh-local (%n "a") alpha)))
                (%mk-pis (list alpha r a) (funcall quot alpha r))))
       (:lift (let* ((v (mk-param (second us)))
@@ -133,8 +134,10 @@ signal a condition."
       (with-checking-context (env us :fuel fuel)
         (%check-eq-shape env)
         (%check-quot-prereqs env kind)
-        (unless (expr-equal (quot-decl-type decl) (quot-fixed-type kind us))
-          (reject "the type of ~A is not the fixed quotient type" (name-to-string name)))
+        (let* ((eq (env-lookup env (%n "Eq")))
+               (v32-p (and eq (inductive-val-flags (constant-extra eq)))))
+          (unless (expr-equal (quot-decl-type decl) (quot-fixed-type kind us v32-p))
+            (reject "the type of ~A is not the fixed quotient type" (name-to-string name))))
         ;; The fixed type is well typed when the constants it uses exist
         ;; (Quot before Quot.mk, and so on); this checks that they do.
         (ensure-sort (infer-type (quot-decl-type decl)))))

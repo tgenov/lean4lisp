@@ -224,12 +224,12 @@
 ;;         strictly increasing (ENC-7)
 ;;   rule: SPEC §9.5 (transitive axiom and extension tracking), T-NATLIT,
 ;;         T-STRLIT (the expansion counts)
-;;   uses: expr-dependencies, axioms-of-names, allowed-assumptions,
+;;   uses: allowed-assumptions, axioms-of-names, expr-dependencies-in,
 ;;         name-insert
 (define (decl-axioms env kind name type value)
   (let* ((names (match value
-                  ((None) (expr-dependencies type (Nil)))
-                  ((Some v) (expr-dependencies v (expr-dependencies type (Nil))))))
+                  ((None) (expr-dependencies-in env type (Nil)))
+                  ((Some v) (expr-dependencies-in env v (expr-dependencies-in env type (Nil))))))
          (deps (allowed-assumptions env (axioms-of-names env names (Nil)))))
     (match kind
       ((AxiomK) (name-insert name deps))
