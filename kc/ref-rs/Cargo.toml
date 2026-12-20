@@ -1,0 +1,11 @@
+[package]
+name = "kc-interp-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal zero-unsafe, zero-dependency, Aeneas-friendly Rust KC reference interpreter (IP-8 Stage 1)"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+overflow-checks = true

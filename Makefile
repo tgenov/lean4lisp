@@ -13,7 +13,7 @@ SBCL ?= sbcl --dynamic-space-size 4096
 # make exe EXE_HEAP=49152.
 EXE_HEAP ?= 8192
 
-.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-c-san kc-diff limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
+.PHONY: all build test comprehension-test exe rules tcb-size traceability mutants clean fetch-arena arena kc-test kc-c kc-rs kc-c-san kc-diff kc-diff-rs limit-ladder recursion-audit nesting-floor kc-bench kc-kernel-bench kc-reader-diff meta-audit meta-export-lean meta-proofs-lean meta-self-verify meta-trace meta-mutate meta-opt-bench
 
 all: test
 
@@ -135,10 +135,12 @@ build/O_NEST_1.olean: meta/proofs/O_NEST_1.lean build/KCNestSlice.olean
 	$(LEAN_CMD) -o $@ $<
 build/O_END_TO_END.olean: meta/proofs/O_END_TO_END.lean build/KCModel.olean build/O_DECL_1.olean build/O_READ_1.olean build/O_LIT_1_2.olean build/O_CORE.olean build/O_IND.olean build/O_NEST_1.olean
 	$(LEAN_CMD) -o $@ $<
+build/O_INT_1.olean: meta/proofs/O_INT_1.lean build/KCBase.olean
+	$(LEAN_CMD) -o $@ $<
 build/DeclTTBridge.olean: meta/proofs/DeclTTBridge.lean build/O_END_TO_END.olean
 	$(LEAN_CMD) -o $@ $<
 
-meta-proofs-lean: build/DeclTTBridge.olean
+meta-proofs-lean: build/DeclTTBridge.olean build/O_INT_1.olean
 
 meta-self-verify: meta-proofs-lean exe kc-c
 	LEAN_PATH=build elan run $(LEAN_TOOLCHAIN) leanexport O_LVL_2 -- \
@@ -312,6 +314,15 @@ kc-test:
 kc-c:
 	mkdir -p build
 	$(CC) -std=c11 -O3 -pthread -Wall -Wextra -D_POSIX_C_SOURCE=200809L kc/ref/interp.c -o build/kc-interp
+
+# Zero-unsafe, zero-dependency, Aeneas-friendly Rust KC reference interpreter (IP-8 Stage 1).
+kc-rs:
+	mkdir -p build
+	cargo build --release --manifest-path kc/ref-rs/Cargo.toml
+	cp kc/ref-rs/target/release/kc-interp-rs build/kc-interp-rs
+
+kc-diff-rs: kc-rs
+	KC_C_INTERP=$(CURDIR)/build/kc-interp-rs python3 kc/test/diff.py --c-vs-py --fail-fast
 
 # Standing ASan+UBSan + 64 KiB GC + narrowed-counter + C TCB audit gate (IP-3, R-KC-10).
 kc-c-san:
