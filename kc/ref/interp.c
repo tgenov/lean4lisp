@@ -2642,6 +2642,15 @@ static inline Result apply_prim(uint32_t sym, uint32_t n, const Val *vals) {
 static _Thread_local int64_t g_native_fuel;
 static _Thread_local jmp_buf g_abort_jmp;
 static _Thread_local Result g_abort_res;
+static _Thread_local uintptr_t g_stack_limit = 0;
+
+static void init_native_stack_limit(size_t stack_bytes) {
+    volatile char probe = 0;
+    uintptr_t sp = (uintptr_t)&probe;
+    size_t margin = 2ULL << 20;
+    size_t usable = (stack_bytes > margin) ? (stack_bytes - margin) : (1ULL << 20);
+    g_stack_limit = (sp > usable) ? (sp - usable) : 0;
+}
 
 static _Noreturn void kc_native_abort(Val tag, Val payload) {
     g_abort_res = (Result){ true, tag, payload };
@@ -2649,7 +2658,8 @@ static _Noreturn void kc_native_abort(Val tag, Val payload) {
 }
 
 #define KC_TICK() do { \
-    if (__builtin_expect(g_native_fuel <= 0, 0)) \
+    volatile char _sp_probe; \
+    if (__builtin_expect(g_native_fuel <= 0 || (g_stack_limit && (uintptr_t)&_sp_probe < g_stack_limit), 0)) \
         kc_native_abort(g_val_oof, VAL_SMALL(0)); \
     g_native_fuel--; \
 } while (0)
@@ -3739,6 +3749,9 @@ typedef struct {
 
 static void *par_worker_main(void *arg) {
     ParPool *pool = (ParPool *)arg;
+#ifdef KC_NATIVE_GENERATED
+    init_native_stack_limit(32ULL << 20);
+#endif
     g_alloc_pad = 2;
     g_no_midrun_gc = false;
     g_gc_threshold = (128ULL << 20);
@@ -5839,13 +5852,18 @@ int main(int argc, char **argv) {
 #ifdef KC_NATIVE_GENERATED
     {
         struct rlimit rl;
+        size_t stack_sz = 8ULL << 20;
         if (getrlimit(RLIMIT_STACK, &rl) == 0) {
             rlim_t want = 64ULL << 20;
             if (rl.rlim_cur < want) {
                 rl.rlim_cur = (rl.rlim_max != RLIM_INFINITY && want > rl.rlim_max) ? rl.rlim_max : want;
                 (void)setrlimit(RLIMIT_STACK, &rl);
+                (void)getrlimit(RLIMIT_STACK, &rl);
             }
+            if (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > want) stack_sz = (size_t)want;
+            else stack_sz = (size_t)rl.rlim_cur;
         }
+        init_native_stack_limit(stack_sz);
     }
     (void)files; (void)nfiles;
     kc_native_init();
